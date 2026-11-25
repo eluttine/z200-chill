@@ -99,8 +99,10 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
 
 ## 4. LLVM roadmap after handoff
 
-- [ ] LLVM target skeleton and C ABI shim.
-- [ ] Scalar modes, variables, expressions, calls, `IF`/`DO`/`CASE`.
+- [x] LLVM target skeleton using textual LLVM IR and `clang`.
+- [x] Scalar modes, variables, expressions, calls, procedures, `IF`/`DO`, assertions,
+      and simple output.
+- [ ] `CASE`, runtime checks, and LLVM-side runtime ABI linkage.
 - [ ] Arrays, slices, structures, strings, powersets, references, text.
 - [ ] Module linking, grants, and package ABI.
 - [ ] Exception frames and runtime range/overflow checks.

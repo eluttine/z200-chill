@@ -1,0 +1,46 @@
+# LLVM Backend
+
+`z200c compile --llvm [path]` emits textual LLVM IR and invokes `clang` to produce
+`target/z200c/<package>-llvm`. The default `z200c compile [path]` still uses the C
+backend.
+
+## Current scope
+
+- scalar integer modes (`SHORT_INT`, `INT`, `LONG_INT`) represented as `i64`
+- `BOOL` (`i1`), `CHAR` (`i32`), `FLOAT` (`double`), and string literals (`ptr`)
+- module and local variables and initializers
+- integer/float arithmetic, comparisons, boolean operators, unary negation/not
+- integer and `FLOAT(...)` conversions
+- procedures with `IN` scalar parameters and scalar results
+- procedure calls
+- `ASSERT`
+- `IF` / `ELSE`
+- `DO WHILE`, `DO FOR`, `DO FOR EVER`
+- unlabelled and labelled `EXIT`
+- `BEGIN` blocks and local declarations
+- `WRITE` / `WRITELINE` for string, integer, boolean, character, and float values
+
+The backend lowers typed IR bodies (`ir::lower`) and uses AST declarations for globals,
+procedures, and local declaration structure.
+
+## Explicitly unsupported for now
+
+- `CASE`
+- arrays, slices, structures, sets, powersets, references
+- strings beyond literals and output; no concatenation, assignment expressions, or text
+  locations
+- `OUT` / `INOUT` / `LOC` parameters
+- exceptions and handlers
+- runtime range/overflow checks
+- modules beyond simple global/procedure symbol separation
+- moreta, generics, processes, signals, timing, and concurrency
+
+Unsupported constructs return a diagnostic containing the backend name and the
+unsupported construct.
+
+## Tests
+
+LLVM CLI tests are skipped when `clang` is not on `PATH`.
+
+The first vertical slice covers hello-world output, scalar arithmetic/control flow,
+procedures, calls, assertions, and diagnostic behavior for unsupported constructs.

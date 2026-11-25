@@ -38,8 +38,19 @@ where
             run_package(Path::new(&target))
         }
         Some("compile") => {
-            let target = args.next().unwrap_or_else(|| ".".to_owned());
-            compile_package(Path::new(&target))
+            let mut llvm = false;
+            let mut target = None;
+            for arg in args {
+                if arg == "--llvm" {
+                    llvm = true;
+                } else if target.is_none() {
+                    target = Some(arg);
+                } else {
+                    eprintln!("error: unexpected compile argument `{arg}`");
+                    return 2;
+                }
+            }
+            compile_package(Path::new(target.as_deref().unwrap_or(".")), llvm)
         }
         Some("grant") | Some("build") => {
             let target = args.next().unwrap_or_else(|| ".".to_owned());
@@ -77,8 +88,8 @@ fn run_package(target: &Path) -> i32 {
     }
 }
 
-fn compile_package(target: &Path) -> i32 {
-    match compile_impl(target) {
+fn compile_package(target: &Path, llvm: bool) -> i32 {
+    match compile_impl(target, llvm) {
         Ok(path) => {
             println!("wrote {}", path.display());
             0
@@ -90,7 +101,7 @@ fn compile_package(target: &Path) -> i32 {
     }
 }
 
-fn compile_impl(target: &Path) -> Result<PathBuf, String> {
+fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
     let package = load_package(target, false)?;
     let check = sema::analyze_with_externals(
         &package.program,
@@ -110,6 +121,48 @@ fn compile_impl(target: &Path) -> Result<PathBuf, String> {
         .iter()
         .map(|interface| interface.modes.clone())
         .collect();
+    if llvm {
+        let llvm_source = crate::llvm_backend::generate(
+            &package.program,
+            &check,
+            &package.manifest.package.name,
+            &module_modes,
+        )?;
+        let out_dir = package.package_dir.join("target").join("z200c");
+        std::fs::create_dir_all(&out_dir).map_err(|error| {
+            format!(
+                "error[E0600]: cannot create output directory {}: {error}",
+                out_dir.display()
+            )
+        })?;
+        let llvm_path = out_dir.join(format!("{}.ll", package.manifest.package.name));
+        std::fs::write(&llvm_path, llvm_source).map_err(|error| {
+            format!(
+                "error[E0600]: cannot write {}: {error}",
+                llvm_path.display()
+            )
+        })?;
+        let binary = out_dir.join(format!("{}-llvm", package.manifest.package.name));
+        let compiler = std::env::var("Z200C_LLVM_CC")
+            .or_else(|_| std::env::var("CLANG"))
+            .unwrap_or_else(|_| "clang".to_owned());
+        let output = std::process::Command::new(&compiler)
+            .arg("-O2")
+            .arg("-o")
+            .arg(&binary)
+            .arg(&llvm_path)
+            .output()
+            .map_err(|error| {
+                format!("error[E0600]: cannot run LLVM compiler `{compiler}`: {error}")
+            })?;
+        if !output.status.success() {
+            return Err(format!(
+                "error[E0601]: LLVM compilation failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        return Ok(binary);
+    }
     let c_source = crate::backend::generate(
         &package.program,
         &check,
@@ -1025,7 +1078,8 @@ fn print_help() {
 Usage:
   z200c check [path]    Parse and mode-check a package
   z200c run [path]      Execute a package
-  z200c compile [path]  Compile a supported subset to a native executable
+  z200c compile [--llvm] [path]
+                        Compile a supported subset with the C or LLVM backend
   z200c grant [path]    Parse, check, and write the package grant file
   z200c build [path]    Alias for `grant`
   z200c --version

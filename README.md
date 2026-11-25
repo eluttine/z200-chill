@@ -10,6 +10,7 @@ Early development. `z200c` currently provides:
 
 - **Packages and CLI** — `Chill.toml` loading, multi-file packages, package-directory and grant-file dependencies, and single-file `.ch` scripts without a manifest.
 - **Frontend** — lexer, parser, AST, and a typed expression/statement IR for the supported CHILL subset.
+- **LLVM backend** — `z200c compile --llvm` emits textual LLVM IR for a scalar/core subset; see [docs/llvm.md](docs/llvm.md).
 - **Native backend** — `z200c compile` emits C for a sequential subset, including procedures, arrays, structures, powersets, scalar references, runtime checks, and exception handlers, and builds a native executable; the interpreter remains the reference for unsupported features.
 - **Modes and checks** — mode checking, static exception-flow checks, and stable diagnostic codes with multiple errors reported together; see [docs/diagnostics.md](docs/diagnostics.md).
 - **Modules and interfaces** — `GRANT`/`SEIZE`, qualified names, `GRANT ALL`/`SEIZE ALL`, `PREFIXED`, `TO` friends, structure-mode `FORBID`, `SPEC MODULE` body validation, and TOML grant files.
@@ -21,6 +22,7 @@ Early development. `z200c` currently provides:
 cargo run -- check examples/hello
 cargo run -- run examples/hello
 cargo run -- compile examples/hello
+cargo run -- compile --llvm examples/hello
 cargo run -- grant examples/spec
 ```
 
