@@ -602,6 +602,12 @@ impl<'a> Generator<'a> {
                 self.start_block(&end);
             }
             Stmt::Do { control, body, .. } => self.do_loop(control, body)?,
+            Stmt::Case {
+                selectors,
+                alternatives,
+                else_actions,
+                ..
+            } => self.case_stmt(selectors, alternatives, else_actions.as_deref())?,
             Stmt::Exit { label, .. } => {
                 let target = if let Some(label) = label {
                     self.labels
@@ -646,6 +652,208 @@ impl<'a> Generator<'a> {
             }
         }
         Ok(())
+    }
+
+    fn case_stmt(
+        &mut self,
+        selectors: &[Node],
+        alternatives: &[ir::CaseAlternativeIr],
+        else_actions: Option<&[Stmt]>,
+    ) -> Result<(), String> {
+        let mut values = Vec::with_capacity(selectors.len());
+        for selector in selectors {
+            values.push(self.expr(selector)?);
+        }
+        let mut explicit = Vec::with_capacity(values.len());
+        for (index, value) in values.iter().enumerate() {
+            let mut groups = Vec::new();
+            for alternative in alternatives {
+                let Some(labels) = alternative.labels.get(index) else {
+                    continue;
+                };
+                let mut conditions = Vec::new();
+                let mut complete = true;
+                for label in labels {
+                    match self.label_condition(label, value, None)? {
+                        Some(condition) => conditions.push(condition),
+                        None => {
+                            complete = false;
+                            break;
+                        }
+                    }
+                }
+                if complete && !conditions.is_empty() {
+                    groups.push(self.or_conditions(conditions));
+                }
+            }
+            explicit.push(if groups.is_empty() {
+                None
+            } else {
+                Some(self.or_conditions(groups))
+            });
+        }
+
+        let end = self.new_label("case_end");
+        for alternative in alternatives {
+            let next = self.new_label("case_next");
+            let body = self.new_label("case_body");
+            let mut groups = Vec::new();
+            for (index, value) in values.iter().enumerate() {
+                let Some(labels) = alternative.labels.get(index) else {
+                    return Err("llvm backend: CASE label/selector mismatch".to_owned());
+                };
+                let mut conditions = Vec::new();
+                for label in labels {
+                    if let Some(condition) =
+                        self.label_condition(label, value, explicit[index].as_deref())?
+                    {
+                        conditions.push(condition);
+                    }
+                }
+                groups.push(if conditions.is_empty() {
+                    "true".to_owned()
+                } else {
+                    self.or_conditions(conditions)
+                });
+            }
+            let condition = self.and_conditions(groups);
+            self.inst(&format!(
+                "br i1 {}, label %{}, label %{}",
+                condition, body, next
+            ));
+            self.terminated = true;
+            self.start_block(&body);
+            self.scopes.push(HashMap::new());
+            self.stmts(&alternative.body)?;
+            self.scopes.pop();
+            if !self.terminated {
+                self.br(&end);
+            }
+            self.start_block(&next);
+        }
+        if let Some(actions) = else_actions {
+            self.scopes.push(HashMap::new());
+            self.stmts(actions)?;
+            self.scopes.pop();
+        }
+        if !self.terminated {
+            self.br(&end);
+        }
+        self.start_block(&end);
+        Ok(())
+    }
+
+    fn label_condition(
+        &mut self,
+        label: &crate::ast::CaseLabel,
+        selector: &Value,
+        explicit: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        use crate::ast::CaseLabel;
+        match label {
+            CaseLabel::Any => Ok(Some("true".to_owned())),
+            CaseLabel::Else => Ok(Some(match explicit {
+                Some(condition) => {
+                    let tmp = self.temp("case_else");
+                    self.inst(&format!("{} = xor i1 {}, true", tmp, condition));
+                    tmp
+                }
+                None => return Ok(None),
+            })),
+            CaseLabel::Value(value) => {
+                if selector.ty != LlvmType::I64 {
+                    return Err(
+                        "llvm backend: integer CASE label requires an integer selector".to_owned(),
+                    );
+                }
+                let tmp = self.temp("case_value");
+                self.inst(&format!(
+                    "{} = icmp eq i64 {}, {}",
+                    tmp, selector.repr, value
+                ));
+                Ok(Some(tmp))
+            }
+            CaseLabel::Bool(value) => {
+                if selector.ty != LlvmType::I1 {
+                    return Err("llvm backend: BOOL CASE label requires a BOOL selector".to_owned());
+                }
+                let tmp = self.temp("case_bool");
+                self.inst(&format!(
+                    "{} = icmp eq i1 {}, {}",
+                    tmp,
+                    selector.repr,
+                    if *value { "true" } else { "false" }
+                ));
+                Ok(Some(tmp))
+            }
+            CaseLabel::Char(value) => {
+                if selector.ty != LlvmType::I32 {
+                    return Err("llvm backend: CHAR CASE label requires a CHAR selector".to_owned());
+                }
+                let tmp = self.temp("case_char");
+                self.inst(&format!(
+                    "{} = icmp eq i32 {}, {}",
+                    tmp, selector.repr, *value as u32
+                ));
+                Ok(Some(tmp))
+            }
+            CaseLabel::Range { low, high } => {
+                if selector.ty != LlvmType::I64 {
+                    return Err(
+                        "llvm backend: integer CASE range requires an integer selector".to_owned(),
+                    );
+                }
+                self.range_condition(selector, "i64", *low, *high)
+            }
+            CaseLabel::CharRange { low, high } => {
+                if selector.ty != LlvmType::I32 {
+                    return Err("llvm backend: CHAR CASE range requires a CHAR selector".to_owned());
+                }
+                self.range_condition(selector, "i32", *low as i128, *high as i128)
+            }
+        }
+    }
+
+    fn range_condition(
+        &mut self,
+        selector: &Value,
+        ty: &str,
+        low: i128,
+        high: i128,
+    ) -> Result<Option<String>, String> {
+        let low_ok = self.temp("case_low");
+        let high_ok = self.temp("case_high");
+        self.inst(&format!(
+            "{} = icmp sge {} {}, {}",
+            low_ok, ty, selector.repr, low
+        ));
+        self.inst(&format!(
+            "{} = icmp sle {} {}, {}",
+            high_ok, ty, selector.repr, high
+        ));
+        let both = self.temp("case_range");
+        self.inst(&format!("{} = and i1 {}, {}", both, low_ok, high_ok));
+        Ok(Some(both))
+    }
+
+    fn or_conditions(&mut self, mut conditions: Vec<String>) -> String {
+        let mut result = conditions.remove(0);
+        for condition in conditions {
+            let tmp = self.temp("case_or");
+            self.inst(&format!("{} = or i1 {}, {}", tmp, result, condition));
+            result = tmp;
+        }
+        result
+    }
+
+    fn and_conditions(&mut self, mut conditions: Vec<String>) -> String {
+        let mut result = conditions.remove(0);
+        for condition in conditions {
+            let tmp = self.temp("case_and");
+            self.inst(&format!("{} = and i1 {}, {}", tmp, result, condition));
+            result = tmp;
+        }
+        result
     }
 
     fn do_loop(&mut self, control: &DoControlIr, body: &[Stmt]) -> Result<(), String> {

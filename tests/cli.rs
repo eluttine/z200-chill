@@ -3564,6 +3564,77 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_case() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-case");
+    let package = "llvmcase";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL x INT INIT := 2;
+  DCL found INT INIT := 0;
+  DCL b BOOL INIT := TRUE;
+
+  CASE x OF
+    (1): found := 1;
+    (2): found := 2;
+    (3:4): found := 34;
+    (ELSE): found := 99;
+  ESAC;
+  ASSERT found = 2;
+
+  CASE x, b OF
+    (1), (TRUE): found := 12;
+    (2), (FALSE): found := 22;
+    (2), (TRUE): found := 32;
+    (ELSE), (ELSE): found := 99;
+  ESAC;
+  ASSERT found = 32;
+  WRITELINE("llvm case ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm case ok
+"
+    );
+}
+
+#[test]
 fn llvm_reports_unsupported_constructs() {
     if !llvm_compiler_available() {
         return;

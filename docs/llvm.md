@@ -15,6 +15,7 @@ backend.
 - procedure calls
 - `ASSERT`
 - `IF` / `ELSE`
+- `CASE` with one or more selectors, ranges, typed labels, `ELSE`, and `(*)`
 - `DO WHILE`, `DO FOR`, `DO FOR EVER`
 - unlabelled and labelled `EXIT`
 - `BEGIN` blocks and local declarations
@@ -25,7 +26,6 @@ procedures, and local declaration structure.
 
 ## Explicitly unsupported for now
 
-- `CASE`
 - arrays, slices, structures, sets, powersets, references
 - strings beyond literals and output; no concatenation, assignment expressions, or text
   locations
