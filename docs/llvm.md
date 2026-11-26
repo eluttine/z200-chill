@@ -16,6 +16,11 @@ backend.
 - `ASSERT`
 - `IF` / `ELSE`
 - `CASE` with one or more selectors, ranges, typed labels, `ELSE`, and `(*)`
+- string variables and literals:
+  - assignment, concatenation, and `//:=`,
+  - equality and ordering comparisons,
+  - string arrays,
+  - `READLINE`,
 - one- and multidimensional scalar arrays:
   - array literals and initializers,
   - indexed reads and writes,
@@ -35,8 +40,9 @@ procedures, and local declaration structure.
 
 - array slices, structures, sets, powersets, references
 - array parameters/results and array equality
-- strings beyond literals and output; no concatenation, assignment expressions, or text
-  locations
+- text locations and formatting,
+- string ownership reclamation; LLVM concatenation and `READLINE` currently allocate
+  through the runtime without generated drops
 - `OUT` / `INOUT` / `LOC` parameters
 - exceptions and handlers
 - array/bounds/range checks beyond scalar integer overflow and division by zero

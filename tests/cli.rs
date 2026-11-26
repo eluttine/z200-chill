@@ -3809,6 +3809,140 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_strings() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-strings");
+    let package = "llvmstrings";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL s CHARS;
+  DCL t CHARS;
+  DCL a ARRAY(1:2) CHARS;
+
+  Join: PROC (x CHARS, y CHARS) RETURNS (CHARS);
+    RETURN x // y;
+  END Join;
+
+  s := "hello";
+  t := s // " world";
+  ASSERT t = "hello world";
+  ASSERT t > "abc";
+  ASSERT t /= "other";
+  t //:= "!";
+  ASSERT t = "hello world!";
+  ASSERT Join("a", "b") = "ab";
+  a := ["x", "y"];
+  ASSERT a(2) = "y";
+  WRITELINE(t);
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello world!
+"
+    );
+}
+
+#[test]
+fn llvm_readline() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    use std::io::Write as _;
+    let dir = TempDir::new("z200c-llvm-readline");
+    let package = "llvmreadline";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL s CHARS;
+  s := READLINE();
+  ASSERT s = "hello";
+  WRITELINE(s);
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let mut child = std::process::Command::new(binary)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            b"hello
+",
+        )
+        .unwrap();
+    let run = child.wait_with_output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello
+"
+    );
+}
+
+#[test]
 fn llvm_runtime_checks_fail_cleanly() {
     if !llvm_compiler_available() {
         return;
@@ -3908,9 +4042,8 @@ entry = "src/main.ch"
         dir.join("src/main.ch"),
         r#"
 M: MODULE
-  DCL s CHARS;
-  s := "a" // "b";
-  WRITELINE(s);
+  DCL t TEXT(10);
+  WRITETEXT(t, "x");
 END M;
 "#,
     )
