@@ -10,7 +10,7 @@ use crate::types::Type;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LlvmType {
+enum ArrayElement {
     I1,
     I32,
     I64,
@@ -18,7 +18,7 @@ enum LlvmType {
     Ptr,
 }
 
-impl LlvmType {
+impl ArrayElement {
     fn text(self) -> &'static str {
         match self {
             Self::I1 => "i1",
@@ -26,6 +26,52 @@ impl LlvmType {
             Self::I64 => "i64",
             Self::Double => "double",
             Self::Ptr => "ptr",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LlvmType {
+    I1,
+    I32,
+    I64,
+    Double,
+    Ptr,
+    Array(ArrayElement, usize),
+}
+
+impl ArrayElement {
+    fn llvm_type(self) -> LlvmType {
+        match self {
+            Self::I1 => LlvmType::I1,
+            Self::I32 => LlvmType::I32,
+            Self::I64 => LlvmType::I64,
+            Self::Double => LlvmType::Double,
+            Self::Ptr => LlvmType::Ptr,
+        }
+    }
+}
+
+impl LlvmType {
+    fn text(self) -> String {
+        match self {
+            Self::I1 => "i1".to_owned(),
+            Self::I32 => "i32".to_owned(),
+            Self::I64 => "i64".to_owned(),
+            Self::Double => "double".to_owned(),
+            Self::Ptr => "ptr".to_owned(),
+            Self::Array(element, len) => format!("[{} x {}]", len, element.text()),
+        }
+    }
+
+    fn is_array(self) -> bool {
+        matches!(self, Self::Array(_, _))
+    }
+
+    fn array_parts(self) -> Option<(ArrayElement, usize)> {
+        match self {
+            Self::Array(element, len) => Some((element, len)),
+            _ => None,
         }
     }
 }
@@ -93,7 +139,9 @@ pub fn generate(
     out.push_str("declare i64 @z_div(i64, i64)\n");
     out.push_str("declare i64 @z_mod(i64, i64)\n");
     out.push_str("declare i64 @z_neg(i64)\n");
-    out.push_str("declare void @z_fail(ptr, ptr)\n\n");
+    out.push_str("declare void @z_fail(ptr, ptr)\n");
+    out.push_str("declare i64 @z_check_index(i64, i64, i64)\n");
+    out.push_str("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n\n");
 
     let mut globals = HashMap::new();
     let mut procs = HashMap::new();
@@ -273,10 +321,43 @@ fn llvm_type(ty: &Type) -> Result<LlvmType, String> {
         Type::String | Type::BoundedString { .. } | Type::WString | Type::WBoundedString { .. } => {
             Ok(LlvmType::Ptr)
         }
+        Type::Array(array) => {
+            let element = llvm_array_element(array.element.ty())?;
+            Ok(LlvmType::Array(element, array_len(array.low, array.high)))
+        }
         other => Err(format!(
             "llvm backend: mode `{}` is not supported yet",
             other.describe()
         )),
+    }
+}
+
+fn llvm_array_element(ty: Type) -> Result<ArrayElement, String> {
+    match ty {
+        Type::Int(_) | Type::IntLiteral | Type::Set(_) => Ok(ArrayElement::I64),
+        Type::Bool => Ok(ArrayElement::I1),
+        Type::Char | Type::WChar => Ok(ArrayElement::I32),
+        Type::Float => Ok(ArrayElement::Double),
+        Type::String | Type::BoundedString { .. } | Type::WString | Type::WBoundedString { .. } => {
+            Ok(ArrayElement::Ptr)
+        }
+        other => Err(format!(
+            "llvm backend: array element mode `{}` is not supported yet",
+            other.describe()
+        )),
+    }
+}
+
+fn array_len(low: i128, high: i128) -> usize {
+    (high - low + 1).max(0) as usize
+}
+
+fn llvm_size(ty: LlvmType) -> usize {
+    match ty {
+        LlvmType::I1 => 1,
+        LlvmType::I32 => 4,
+        LlvmType::I64 | LlvmType::Double | LlvmType::Ptr => 8,
+        LlvmType::Array(element, len) => llvm_size(element.llvm_type()) * len,
     }
 }
 
@@ -322,14 +403,18 @@ impl<'a> Generator<'a> {
                     .exprs
                     .get(init.value.span())
                     .ok_or_else(|| "llvm backend: missing initializer expression".to_owned())?;
-                let value = self.expr(&expr)?;
-                let converted = self.convert(value, global.ty)?;
-                self.inst(&format!(
-                    "store {} {}, ptr {}",
-                    global.ty.text(),
-                    converted.repr,
-                    global.symbol
-                ));
+                if global.ty.is_array() {
+                    self.store_array(&global.symbol, global.ty, &expr)?;
+                } else {
+                    let value = self.expr(&expr)?;
+                    let converted = self.convert(value, global.ty)?;
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        global.ty.text(),
+                        converted.repr,
+                        global.symbol
+                    ));
+                }
             }
         }
         let body = self.lowered.bodies.get(module.span).ok_or_else(|| {
@@ -418,7 +503,9 @@ impl<'a> Generator<'a> {
         }
         Ok(format!(
             "define internal {} {}({}) {{\n{}}}\n",
-            sig.result.map(LlvmType::text).unwrap_or("void"),
+            sig.result
+                .map(LlvmType::text)
+                .unwrap_or_else(|| "void".to_owned()),
             sig.symbol,
             params,
             self.body
@@ -473,12 +560,57 @@ impl<'a> Generator<'a> {
     fn stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::Assign {
+                target:
+                    ir::AssignTarget::Index {
+                        name,
+                        indices,
+                        array,
+                        ty,
+                    },
+                op,
+                value,
+                ..
+            } => {
+                if *op != crate::ast::AssignOp::Assign {
+                    return Err(
+                        "llvm backend: compound array element assignment is not supported yet"
+                            .to_owned(),
+                    );
+                }
+                let Type::Array(array_info) = array else {
+                    return Err(
+                        "llvm backend: multidimensional array assignment is not supported yet"
+                            .to_owned(),
+                    );
+                };
+                let pointer = self.array_index_pointer(name, indices, array_info)?;
+                let element_ty = llvm_type(ty)?;
+                let value = self.expr(value)?;
+                let value = self.convert(value, element_ty)?;
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    element_ty.text(),
+                    value.repr,
+                    pointer
+                ));
+            }
+            Stmt::Assign {
                 target: ir::AssignTarget::Var(name),
                 op,
                 value,
                 ..
             } => {
                 let local = self.local(name)?;
+                if local.ty.is_array() {
+                    if *op != crate::ast::AssignOp::Assign {
+                        return Err(
+                            "llvm backend: compound array assignment is not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    self.store_array(&local.symbol, local.ty, value)?;
+                    return Ok(());
+                }
                 let mut value = self.expr(value)?;
                 if *op != crate::ast::AssignOp::Assign {
                     let current = self.temp("assign_old");
@@ -865,6 +997,93 @@ impl<'a> Generator<'a> {
         result
     }
 
+    fn array_index_pointer(
+        &mut self,
+        name: &str,
+        indices: &[Node],
+        array: &crate::types::ArrayType,
+    ) -> Result<String, String> {
+        if indices.len() != 1 {
+            return Err("llvm backend: array indexing requires one index".to_owned());
+        }
+        let local = self.local(name)?;
+        let (element, len) = local
+            .ty
+            .array_parts()
+            .ok_or_else(|| format!("llvm backend: `{name}` is not an array"))?;
+        let index = self.expr(&indices[0])?;
+        let checked = self.temp("index");
+        self.inst(&format!(
+            "{} = call i64 @z_check_index(i64 {}, i64 {}, i64 {})",
+            checked, index.repr, array.low, array.high
+        ));
+        let offset = self.temp("index_offset");
+        self.inst(&format!("{} = sub i64 {}, {}", offset, checked, array.low));
+        let pointer = self.temp("array_element");
+        self.inst(&format!(
+            "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+            pointer,
+            len,
+            element.text(),
+            local.symbol,
+            offset
+        ));
+        Ok(pointer)
+    }
+
+    fn store_array(
+        &mut self,
+        target: &str,
+        target_ty: LlvmType,
+        value: &ir::Expr,
+    ) -> Result<(), String> {
+        let (element, len) = target_ty
+            .array_parts()
+            .ok_or_else(|| "llvm backend: expected an array target".to_owned())?;
+        match value {
+            ir::Expr::ArrayLiteral { values, .. } => {
+                for (index, value) in values.iter().enumerate() {
+                    let pointer = self.temp("array_init_ptr");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        pointer,
+                        len,
+                        element.text(),
+                        target,
+                        index
+                    ));
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, element.llvm_type())?;
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        element.text(),
+                        value.repr,
+                        pointer
+                    ));
+                }
+            }
+            ir::Expr::Name { name, .. } => {
+                let source = self.local(name)?;
+                if source.ty != target_ty {
+                    return Err("llvm backend: array assignment mode mismatch".to_owned());
+                }
+                self.inst(&format!(
+                    "call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)",
+                    target,
+                    source.symbol,
+                    llvm_size(target_ty)
+                ));
+            }
+            other => {
+                return Err(format!(
+                    "llvm backend: array value `{}` is not supported yet",
+                    expression_name(other)
+                ))
+            }
+        }
+        Ok(())
+    }
+
     fn do_loop(&mut self, control: &DoControlIr, body: &[Stmt]) -> Result<(), String> {
         let end = self.new_label("loop_end");
         self.break_labels.push(end.clone());
@@ -980,7 +1199,7 @@ impl<'a> Generator<'a> {
                 ty: LlvmType::I64,
             }),
             ir::Expr::Float { value, .. } => Ok(Value {
-                repr: format!("{value:e}"),
+                repr: llvm_float(*value),
                 ty: LlvmType::Double,
             }),
             ir::Expr::Bool { value, .. } => Ok(Value {
@@ -1053,6 +1272,36 @@ impl<'a> Generator<'a> {
                     ty: LlvmType::Double,
                 })
             }
+            ir::Expr::Index {
+                name,
+                indices,
+                array,
+                ..
+            } => {
+                let Type::Array(array_info) = array else {
+                    return Err(
+                        "llvm backend: multidimensional array indexing is not supported yet"
+                            .to_owned(),
+                    );
+                };
+                let pointer = self.array_index_pointer(name, indices, array_info)?;
+                let element_ty = llvm_array_element(array_info.element.ty())?.llvm_type();
+                let tmp = self.temp("array_load");
+                self.inst(&format!(
+                    "{} = load {}, ptr {}",
+                    tmp,
+                    element_ty.text(),
+                    pointer
+                ));
+                Ok(Value {
+                    repr: tmp,
+                    ty: element_ty,
+                })
+            }
+            ir::Expr::ArrayLiteral { .. } => Err(
+                "llvm backend: array literals are only supported in array assignment/initialization yet"
+                    .to_owned(),
+            ),
             ir::Expr::Call {
                 name,
                 args,
@@ -1269,6 +1518,11 @@ impl<'a> Generator<'a> {
                                 fmt, value.repr
                             ));
                         }
+                        LlvmType::Array(_, _) => {
+                            return Err(
+                                "llvm backend: arrays cannot be passed to WRITE yet".to_owned()
+                            )
+                        }
                     }
                 } else if newline {
                     let fmt = self.string_constant("\n");
@@ -1296,6 +1550,12 @@ impl<'a> Generator<'a> {
                 })
         });
         if let Some(local) = local {
+            if local.ty.is_array() {
+                return Ok(Value {
+                    repr: local.symbol,
+                    ty: local.ty,
+                });
+            }
             let tmp = self.temp("load");
             self.inst(&format!(
                 "{} = load {}, ptr {}",
@@ -1314,6 +1574,12 @@ impl<'a> Generator<'a> {
                     .globals
                     .get(&(symbol.module, symbol.name.clone()))
                     .ok_or_else(|| format!("llvm backend: unknown imported variable `{name}`"))?;
+                if global.ty.is_array() {
+                    return Ok(Value {
+                        repr: global.symbol.clone(),
+                        ty: global.ty,
+                    });
+                }
                 let tmp = self.temp("load_import");
                 self.inst(&format!(
                     "{} = load {}, ptr {}",
@@ -1438,12 +1704,35 @@ impl<'a> Generator<'a> {
     }
 }
 
-fn zero(ty: LlvmType) -> &'static str {
+fn llvm_float(value: f64) -> String {
+    if value.is_nan() {
+        return "0x7FF8000000000000".to_owned();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "0xFFF0000000000000".to_owned()
+        } else {
+            "0x7FF0000000000000".to_owned()
+        };
+    }
+    let mut text = format!("{value:e}");
+    if let Some(index) = text.find('e') {
+        if !text[..index].contains('.') {
+            text.insert_str(index, ".0");
+        }
+    } else if !text.contains('.') {
+        text.push_str(".0");
+    }
+    text
+}
+
+fn zero(ty: LlvmType) -> String {
     match ty {
-        LlvmType::I1 => "false",
-        LlvmType::I32 | LlvmType::I64 => "0",
-        LlvmType::Double => "0.0",
-        LlvmType::Ptr => "null",
+        LlvmType::I1 => "false".to_owned(),
+        LlvmType::I32 | LlvmType::I64 => "0".to_owned(),
+        LlvmType::Double => "0.0".to_owned(),
+        LlvmType::Ptr => "null".to_owned(),
+        LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
     }
 }
 

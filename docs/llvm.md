@@ -16,6 +16,11 @@ backend.
 - `ASSERT`
 - `IF` / `ELSE`
 - `CASE` with one or more selectors, ranges, typed labels, `ELSE`, and `(*)`
+- one-dimensional scalar arrays:
+  - array literals and initializers,
+  - indexed reads and writes,
+  - whole-array copying,
+  - runtime bounds checks,
 - `DO WHILE`, `DO FOR`, `DO FOR EVER`
 - unlabelled and labelled `EXIT`
 - `BEGIN` blocks and local declarations
@@ -28,7 +33,8 @@ procedures, and local declaration structure.
 
 ## Explicitly unsupported for now
 
-- arrays, slices, structures, sets, powersets, references
+- multidimensional arrays, slices, structures, sets, powersets, references
+- array parameters/results and array equality
 - strings beyond literals and output; no concatenation, assignment expressions, or text
   locations
 - `OUT` / `INOUT` / `LOC` parameters
