@@ -3635,6 +3635,85 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_runtime_checks_fail_cleanly() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let cases = [
+        (
+            "divzero",
+            r#"
+M: MODULE
+  DCL x INT INIT := 1;
+  DCL y INT INIT := 0;
+  x := x / y;
+END M;
+"#,
+            "OVERFLOW: division by zero",
+        ),
+        (
+            "overflow",
+            r#"
+M: MODULE
+  DCL x LONG_INT INIT := 9223372036854775807;
+  x := x + 1;
+END M;
+"#,
+            "OVERFLOW: integer overflow",
+        ),
+        (
+            "assert",
+            r#"
+M: MODULE
+  ASSERT 1 = 2;
+END M;
+"#,
+            "ASSERTFAIL: assertion failed",
+        ),
+    ];
+    for (name, source, expected) in cases {
+        let dir = TempDir::new(&format!("z200c-llvm-{name}"));
+        let package = format!("llvmrt{name}");
+        std::fs::write(
+            dir.join("Chill.toml"),
+            format!(
+                r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/main.ch"), source).unwrap();
+        let output = z200c()
+            .arg("compile")
+            .arg("--llvm")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{name}: compile failed
+stdout: {}
+stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let binary = dir.join(format!("target/z200c/{package}-llvm"));
+        let run = std::process::Command::new(binary).output().unwrap();
+        assert!(
+            !run.status.success(),
+            "llvm run `{name}` unexpectedly succeeded"
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains(expected), "{name}: stderr: {stderr}");
+    }
+}
+
+#[test]
 fn llvm_reports_unsupported_constructs() {
     if !llvm_compiler_available() {
         return;

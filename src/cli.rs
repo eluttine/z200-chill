@@ -121,6 +121,9 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
         .iter()
         .map(|interface| interface.modes.clone())
         .collect();
+    let out_dir = package.package_dir.join("target").join("z200c");
+    let runtime_lib = prepare_native_runtime(&out_dir)?;
+
     if llvm {
         let llvm_source = crate::llvm_backend::generate(
             &package.program,
@@ -128,13 +131,6 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
             &package.manifest.package.name,
             &module_modes,
         )?;
-        let out_dir = package.package_dir.join("target").join("z200c");
-        std::fs::create_dir_all(&out_dir).map_err(|error| {
-            format!(
-                "error[E0600]: cannot create output directory {}: {error}",
-                out_dir.display()
-            )
-        })?;
         let llvm_path = out_dir.join(format!("{}.ll", package.manifest.package.name));
         std::fs::write(&llvm_path, llvm_source).map_err(|error| {
             format!(
@@ -151,6 +147,7 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
             .arg("-o")
             .arg(&binary)
             .arg(&llvm_path)
+            .arg(&runtime_lib)
             .output()
             .map_err(|error| {
                 format!("error[E0600]: cannot run LLVM compiler `{compiler}`: {error}")
@@ -163,6 +160,7 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
         }
         return Ok(binary);
     }
+
     let c_source = crate::backend::generate(
         &package.program,
         &check,
@@ -171,16 +169,48 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
         &info.modes,
         &module_modes,
     )?;
-    let out_dir = package.package_dir.join("target").join("z200c");
-    std::fs::create_dir_all(&out_dir).map_err(|error| {
+    let c_path = out_dir.join(format!("{}.c", package.manifest.package.name));
+    std::fs::write(&c_path, c_source)
+        .map_err(|error| format!("error[E0600]: cannot write {}: {error}", c_path.display()))?;
+    let binary = out_dir.join(format!(
+        "{}{}",
+        package.manifest.package.name,
+        std::env::consts::EXE_SUFFIX
+    ));
+    let compiler = c_compiler();
+    let output = std::process::Command::new(&compiler)
+        .arg("-std=c11")
+        .arg("-O2")
+        .arg("-Wall")
+        .arg("-Wextra")
+        .arg("-o")
+        .arg(&binary)
+        .arg(&c_path)
+        .arg(&runtime_lib)
+        .output()
+        .map_err(|error| format!("error[E0600]: cannot run C compiler `{compiler}`: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "error[E0601]: C compilation failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(binary)
+}
+
+fn c_compiler() -> String {
+    std::env::var("Z200C_CC")
+        .or_else(|_| std::env::var("CC"))
+        .unwrap_or_else(|_| "cc".to_owned())
+}
+
+fn prepare_native_runtime(out_dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(out_dir).map_err(|error| {
         format!(
             "error[E0600]: cannot create output directory {}: {error}",
             out_dir.display()
         )
     })?;
-    let c_path = out_dir.join(format!("{}.c", package.manifest.package.name));
-    std::fs::write(&c_path, c_source)
-        .map_err(|error| format!("error[E0600]: cannot write {}: {error}", c_path.display()))?;
     let runtime_path = out_dir.join("z200rt.h");
     std::fs::write(&runtime_path, crate::backend::RUNTIME_HEADER).map_err(|error| {
         format!(
@@ -195,20 +225,7 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
             runtime_source_path.display()
         )
     })?;
-    let binary = out_dir.join(format!(
-        "{}{}",
-        package.manifest.package.name,
-        std::env::consts::EXE_SUFFIX
-    ));
-    let compiler = std::env::var("Z200C_CC")
-        .or_else(|_| std::env::var("CC"))
-        .unwrap_or_else(|_| {
-            if cfg!(windows) {
-                "gcc".to_owned()
-            } else {
-                "cc".to_owned()
-            }
-        });
+    let compiler = c_compiler();
     let runtime_object_path = out_dir.join("z200rt.o");
     let runtime_lib_path = out_dir.join("libz200rt.a");
     let output = std::process::Command::new(&compiler)
@@ -228,7 +245,6 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-
     let archiver = std::env::var("Z200C_AR")
         .or_else(|_| std::env::var("AR"))
         .unwrap_or_else(|_| "ar".to_owned());
@@ -244,25 +260,7 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-
-    let output = std::process::Command::new(&compiler)
-        .arg("-std=c11")
-        .arg("-O2")
-        .arg("-Wall")
-        .arg("-Wextra")
-        .arg("-o")
-        .arg(&binary)
-        .arg(&c_path)
-        .arg(&runtime_lib_path)
-        .output()
-        .map_err(|error| format!("error[E0600]: cannot run C compiler `{compiler}`: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "error[E0601]: C compilation failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    Ok(binary)
+    Ok(runtime_lib_path)
 }
 
 fn grant_package(target: &Path) -> i32 {

@@ -103,7 +103,9 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
 - [x] Scalar modes, variables, expressions, calls, procedures, `IF`/`DO`, assertions,
       and simple output.
 - [x] `CASE` with multiple selectors and typed labels.
-- [ ] Runtime checks and LLVM-side runtime ABI linkage.
+- [x] LLVM scalar runtime ABI linkage for checked arithmetic, division/modulo, and
+      assertion failures.
+- [ ] LLVM array/bounds checks and exception-frame integration.
 - [ ] Arrays, slices, structures, strings, powersets, references, text.
 - [ ] Module linking, grants, and package ABI.
 - [ ] Exception frames and runtime range/overflow checks.

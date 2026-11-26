@@ -20,6 +20,8 @@ backend.
 - unlabelled and labelled `EXIT`
 - `BEGIN` blocks and local declarations
 - `WRITE` / `WRITELINE` for string, integer, boolean, character, and float values
+- linkage against `libz200rt.a` for checked integer arithmetic, division/modulo,
+  assertion failures, and runtime diagnostics
 
 The backend lowers typed IR bodies (`ir::lower`) and uses AST declarations for globals,
 procedures, and local declaration structure.
@@ -31,7 +33,7 @@ procedures, and local declaration structure.
   locations
 - `OUT` / `INOUT` / `LOC` parameters
 - exceptions and handlers
-- runtime range/overflow checks
+- array/bounds/range checks beyond scalar integer overflow and division by zero
 - modules beyond simple global/procedure symbol separation
 - moreta, generics, processes, signals, timing, and concurrency
 
