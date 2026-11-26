@@ -5,9 +5,10 @@
 
 use crate::ast::{BinaryOp, Declaration, ModeRef, Module, Passing, ProcDef, Program, UnaryOp};
 use crate::ir::{self, DoControlIr, Lowered, Node, Stmt};
+use crate::modes::ModeTable;
 use crate::sema::{CheckResult, ImportedKind};
-use crate::types::Type;
-use std::collections::HashMap;
+use crate::types::{ModeId, Type};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArrayElement {
@@ -16,16 +17,18 @@ enum ArrayElement {
     I64,
     Double,
     Ptr,
+    Struct(ModeId),
 }
 
 impl ArrayElement {
-    fn text(self) -> &'static str {
+    fn text(self) -> String {
         match self {
-            Self::I1 => "i1",
-            Self::I32 => "i32",
-            Self::I64 => "i64",
-            Self::Double => "double",
-            Self::Ptr => "ptr",
+            Self::I1 => "i1".to_owned(),
+            Self::I32 => "i32".to_owned(),
+            Self::I64 => "i64".to_owned(),
+            Self::Double => "double".to_owned(),
+            Self::Ptr => "ptr".to_owned(),
+            Self::Struct(id) => format!("%struct.{}", id.0),
         }
     }
 }
@@ -37,6 +40,7 @@ enum LlvmType {
     I64,
     Double,
     Ptr,
+    Struct(ModeId),
     Array(ArrayElement, usize),
 }
 
@@ -48,6 +52,7 @@ impl ArrayElement {
             Self::I64 => LlvmType::I64,
             Self::Double => LlvmType::Double,
             Self::Ptr => LlvmType::Ptr,
+            Self::Struct(id) => LlvmType::Struct(id),
         }
     }
 }
@@ -60,6 +65,7 @@ impl LlvmType {
             Self::I64 => "i64".to_owned(),
             Self::Double => "double".to_owned(),
             Self::Ptr => "ptr".to_owned(),
+            Self::Struct(id) => format!("%struct.{}", id.0),
             Self::Array(element, len) => format!("[{} x {}]", len, element.text()),
         }
     }
@@ -104,6 +110,7 @@ struct ProcSig {
 struct Generator<'a> {
     check: &'a CheckResult,
     lowered: &'a Lowered,
+    modes: &'a ModeTable,
     module_modes: &'a [HashMap<String, Type>],
     module: usize,
     globals: &'a HashMap<(usize, String), Global>,
@@ -124,6 +131,7 @@ pub fn generate(
     program: &Program,
     check: &CheckResult,
     _package: &str,
+    modes: &ModeTable,
     module_modes: &[HashMap<String, Type>],
 ) -> Result<String, String> {
     let lowered = ir::lower(program, check)
@@ -161,7 +169,7 @@ pub fn generate(
             match declaration {
                 Declaration::Var(vars) => {
                     for var in vars {
-                        let ty = llvm_type(&resolve_mode(&var.mode, module_modes, *index)?)?;
+                        let ty = llvm_type(&resolve_mode(&var.mode, module_modes, *index)?, modes)?;
                         globals.insert(
                             (*index, var.name.clone()),
                             Global {
@@ -174,13 +182,58 @@ pub fn generate(
                 Declaration::Proc(proc_def) => {
                     procs.insert(
                         (*index, proc_def.name.clone()),
-                        proc_signature(*index, proc_def, module_modes)?,
+                        proc_signature(*index, proc_def, modes, module_modes)?,
                     );
                 }
                 _ => {}
             }
         }
     }
+
+    let mut struct_ids = HashSet::new();
+    for (index, module) in &modules {
+        collect_decl_types(
+            &module.declarations,
+            *index,
+            module_modes,
+            modes,
+            &mut struct_ids,
+        )?;
+        if let Some(body) = lowered.bodies.get(module.span) {
+            collect_stmt_types(&body, *index, module_modes, modes, &mut struct_ids)?;
+        }
+        for declaration in &module.declarations {
+            if let Declaration::Proc(proc_def) = declaration {
+                for param in &proc_def.params {
+                    collect_type(
+                        &resolve_mode(&param.mode, module_modes, *index)?,
+                        modes,
+                        &mut struct_ids,
+                    )?;
+                }
+                if let Some(mode) = &proc_def.result {
+                    collect_type(
+                        &resolve_mode(mode, module_modes, *index)?,
+                        modes,
+                        &mut struct_ids,
+                    )?;
+                }
+                collect_decl_types(
+                    &proc_def.declarations,
+                    *index,
+                    module_modes,
+                    modes,
+                    &mut struct_ids,
+                )?;
+                if let Some(body) = lowered.bodies.get(proc_def.span) {
+                    collect_stmt_types(&body, *index, module_modes, modes, &mut struct_ids)?;
+                }
+            }
+        }
+    }
+    let mut struct_list = struct_ids.into_iter().collect::<Vec<_>>();
+    struct_list.sort_by_key(|id| id.0);
+    emit_struct_types(&mut out, modes, &struct_list)?;
 
     let mut strings = Vec::new();
     for (index, module) in &modules {
@@ -214,6 +267,7 @@ pub fn generate(
                 let mut generator = Generator {
                     check,
                     lowered: &lowered,
+                    modes,
                     module_modes,
                     module: *index,
                     globals: &globals,
@@ -240,6 +294,7 @@ pub fn generate(
         let mut generator = Generator {
             check,
             lowered: &lowered,
+            modes,
             module_modes,
             module: *index,
             globals: &globals,
@@ -282,9 +337,171 @@ pub fn generate(
     Ok(out)
 }
 
+fn collect_type(ty: &Type, modes: &ModeTable, out: &mut HashSet<ModeId>) -> Result<(), String> {
+    match ty {
+        Type::Struct(id) => {
+            if !out.insert(*id) {
+                return Ok(());
+            }
+            let fields = modes
+                .get(*id)
+                .fields
+                .iter()
+                .map(|field| field.ty)
+                .collect::<Vec<_>>();
+            for field in fields {
+                collect_type(&field, modes, out)?;
+            }
+        }
+        Type::Array(array) => collect_type(&array.element.ty(), modes, out)?,
+        Type::MultiArray(array) => collect_type(&array.element.ty(), modes, out)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn collect_decl_types(
+    declarations: &[Declaration],
+    module: usize,
+    module_modes: &[HashMap<String, Type>],
+    modes: &ModeTable,
+    out: &mut HashSet<ModeId>,
+) -> Result<(), String> {
+    for declaration in declarations {
+        if let Declaration::Var(vars) = declaration {
+            for var in vars {
+                collect_type(&resolve_mode(&var.mode, module_modes, module)?, modes, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_stmt_types(
+    stmts: &[Stmt],
+    module: usize,
+    module_modes: &[HashMap<String, Type>],
+    modes: &ModeTable,
+    out: &mut HashSet<ModeId>,
+) -> Result<(), String> {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Begin {
+                declarations,
+                actions,
+                ..
+            } => {
+                collect_decl_types(declarations, module, module_modes, modes, out)?;
+                collect_stmt_types(actions, module, module_modes, modes, out)?;
+            }
+            Stmt::If {
+                branches,
+                else_actions,
+                ..
+            } => {
+                for branch in branches {
+                    collect_stmt_types(&branch.body, module, module_modes, modes, out)?;
+                }
+                if let Some(actions) = else_actions {
+                    collect_stmt_types(actions, module, module_modes, modes, out)?;
+                }
+            }
+            Stmt::Do { body, .. } => {
+                collect_stmt_types(body, module, module_modes, modes, out)?;
+            }
+            Stmt::Case {
+                alternatives,
+                else_actions,
+                ..
+            } => {
+                for alternative in alternatives {
+                    collect_stmt_types(&alternative.body, module, module_modes, modes, out)?;
+                }
+                if let Some(actions) = else_actions {
+                    collect_stmt_types(actions, module, module_modes, modes, out)?;
+                }
+            }
+            Stmt::Labelled { action, .. } => {
+                collect_stmt_types(
+                    std::slice::from_ref(action.as_ref()),
+                    module,
+                    module_modes,
+                    modes,
+                    out,
+                )?;
+            }
+            Stmt::Handled { action, .. } => {
+                collect_stmt_types(
+                    std::slice::from_ref(action.as_ref()),
+                    module,
+                    module_modes,
+                    modes,
+                    out,
+                )?;
+            }
+            Stmt::Module {
+                declarations,
+                actions,
+                ..
+            } => {
+                collect_decl_types(declarations, module, module_modes, modes, out)?;
+                collect_stmt_types(actions, module, module_modes, modes, out)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn emit_struct_types(out: &mut String, modes: &ModeTable, ids: &[ModeId]) -> Result<(), String> {
+    fn visit(
+        id: ModeId,
+        modes: &ModeTable,
+        done: &mut HashSet<ModeId>,
+        visiting: &mut HashSet<ModeId>,
+        out: &mut String,
+    ) -> Result<(), String> {
+        if done.contains(&id) {
+            return Ok(());
+        }
+        if !visiting.insert(id) {
+            return Err(format!(
+                "llvm backend: recursive structure mode `{}` is not supported",
+                modes.get(id).name
+            ));
+        }
+        let fields = modes.get(id).fields.clone();
+        for field in &fields {
+            if let Type::Struct(dependency) = field.ty {
+                visit(dependency, modes, done, visiting, out)?;
+            }
+        }
+        let fields = fields
+            .iter()
+            .map(|field| llvm_type(&field.ty, modes).map(|ty| ty.text()))
+            .collect::<Result<Vec<_>, _>>()?;
+        out.push_str(&format!(
+            "%struct.{} = type {{ {} }}\n",
+            id.0,
+            fields.join(", ")
+        ));
+        visiting.remove(&id);
+        done.insert(id);
+        Ok(())
+    }
+
+    let mut done = HashSet::new();
+    for id in ids {
+        visit(*id, modes, &mut done, &mut HashSet::new(), out)?;
+    }
+    out.push('\n');
+    Ok(())
+}
+
 fn proc_signature(
     module: usize,
     proc_def: &ProcDef,
+    modes: &ModeTable,
     module_modes: &[HashMap<String, Type>],
 ) -> Result<ProcSig, String> {
     let mut params = Vec::new();
@@ -295,16 +512,15 @@ fn proc_signature(
                 proc_def.name
             ));
         }
-        params.push(llvm_type(&resolve_mode(
-            &param.mode,
-            module_modes,
-            module,
-        )?)?);
+        params.push(llvm_type(
+            &resolve_mode(&param.mode, module_modes, module)?,
+            modes,
+        )?);
     }
     let result = proc_def
         .result
         .as_ref()
-        .map(|mode| resolve_mode(mode, module_modes, module).and_then(|ty| llvm_type(&ty)))
+        .map(|mode| resolve_mode(mode, module_modes, module).and_then(|ty| llvm_type(&ty, modes)))
         .transpose()?;
     Ok(ProcSig {
         symbol: proc_name(module, &proc_def.name),
@@ -323,7 +539,7 @@ fn resolve_mode(
         .ok_or_else(|| format!("llvm backend: unsupported mode `{}`", mode.name))
 }
 
-fn llvm_type(ty: &Type) -> Result<LlvmType, String> {
+fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
     match ty {
         Type::Int(_) | Type::IntLiteral | Type::Set(_) => Ok(LlvmType::I64),
         Type::Bool => Ok(LlvmType::I1),
@@ -332,12 +548,13 @@ fn llvm_type(ty: &Type) -> Result<LlvmType, String> {
         Type::String | Type::BoundedString { .. } | Type::WString | Type::WBoundedString { .. } => {
             Ok(LlvmType::Ptr)
         }
+        Type::Struct(id) => Ok(LlvmType::Struct(*id)),
         Type::Array(array) => {
-            let element = llvm_array_element(array.element.ty())?;
+            let element = llvm_array_element(array.element.ty(), modes)?;
             Ok(LlvmType::Array(element, array_len(array.low, array.high)))
         }
         Type::MultiArray(array) => {
-            let element = llvm_array_element(array.element.ty())?;
+            let element = llvm_array_element(array.element.ty(), modes)?;
             Ok(LlvmType::Array(element, array.total_len().max(0) as usize))
         }
         other => Err(format!(
@@ -347,7 +564,7 @@ fn llvm_type(ty: &Type) -> Result<LlvmType, String> {
     }
 }
 
-fn llvm_array_element(ty: Type) -> Result<ArrayElement, String> {
+fn llvm_array_element(ty: Type, _modes: &ModeTable) -> Result<ArrayElement, String> {
     match ty {
         Type::Int(_) | Type::IntLiteral | Type::Set(_) => Ok(ArrayElement::I64),
         Type::Bool => Ok(ArrayElement::I1),
@@ -356,6 +573,7 @@ fn llvm_array_element(ty: Type) -> Result<ArrayElement, String> {
         Type::String | Type::BoundedString { .. } | Type::WString | Type::WBoundedString { .. } => {
             Ok(ArrayElement::Ptr)
         }
+        Type::Struct(id) => Ok(ArrayElement::Struct(id)),
         other => Err(format!(
             "llvm backend: array element mode `{}` is not supported yet",
             other.describe()
@@ -365,15 +583,6 @@ fn llvm_array_element(ty: Type) -> Result<ArrayElement, String> {
 
 fn array_len(low: i128, high: i128) -> usize {
     (high - low + 1).max(0) as usize
-}
-
-fn llvm_size(ty: LlvmType) -> usize {
-    match ty {
-        LlvmType::I1 => 1,
-        LlvmType::I32 => 4,
-        LlvmType::I64 | LlvmType::Double | LlvmType::Ptr => 8,
-        LlvmType::Array(element, len) => llvm_size(element.llvm_type()) * len,
-    }
 }
 
 fn global_name(module: usize, name: &str) -> String {
@@ -533,7 +742,10 @@ impl<'a> Generator<'a> {
                 continue;
             };
             for var in vars {
-                let ty = llvm_type(&resolve_mode(&var.mode, self.module_modes, self.module)?)?;
+                let ty = llvm_type(
+                    &resolve_mode(&var.mode, self.module_modes, self.module)?,
+                    self.modes,
+                )?;
                 let symbol = self.temp(&format!("{}_addr", ident(&var.name)));
                 self.inst(&format!("{} = alloca {}", symbol, ty.text()));
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), zero(ty), symbol));
@@ -576,6 +788,62 @@ impl<'a> Generator<'a> {
         match stmt {
             Stmt::Assign {
                 target:
+                    ir::AssignTarget::Field {
+                        root,
+                        indices,
+                        array,
+                        path,
+                        ty,
+                    },
+                op,
+                value,
+                ..
+            } => {
+                if *op != crate::ast::AssignOp::Assign {
+                    return Err(
+                        "llvm backend: compound structure field assignment is not supported yet"
+                            .to_owned(),
+                    );
+                }
+                let (mut pointer, mut current) = if indices.is_empty() {
+                    let location = self.location(root)?;
+                    (location.symbol, location.ty)
+                } else {
+                    let Some(array) = array else {
+                        return Err("llvm backend: missing array mode".to_owned());
+                    };
+                    let pointer = self.array_index_pointer(root, indices, array)?;
+                    let element = match array {
+                        Type::Array(array) => array.element.ty(),
+                        Type::MultiArray(array) => array.element.ty(),
+                        _ => {
+                            return Err(
+                                "llvm backend: structure field base is not an array".to_owned()
+                            )
+                        }
+                    };
+                    (pointer, llvm_type(&element, self.modes)?)
+                };
+                for field in path {
+                    let (next, field_ty) = self.field_pointer_from(pointer, current, field)?;
+                    pointer = next;
+                    current = field_ty;
+                }
+                let expected = llvm_type(ty, self.modes)?;
+                if current != expected {
+                    return Err("llvm backend: field assignment type mismatch".to_owned());
+                }
+                let value = self.expr(value)?;
+                let value = self.convert(value, expected)?;
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    expected.text(),
+                    value.repr,
+                    pointer
+                ));
+            }
+            Stmt::Assign {
+                target:
                     ir::AssignTarget::Index {
                         name,
                         indices,
@@ -593,7 +861,7 @@ impl<'a> Generator<'a> {
                     );
                 }
                 let pointer = self.array_index_pointer(name, indices, array)?;
-                let element_ty = llvm_type(ty)?;
+                let element_ty = llvm_type(ty, self.modes)?;
                 let value = self.expr(value)?;
                 let value = self.convert(value, element_ty)?;
                 self.inst(&format!(
@@ -1016,6 +1284,87 @@ impl<'a> Generator<'a> {
         result
     }
 
+    fn location(&self, name: &str) -> Result<Local, String> {
+        self.find_local(name)
+            .or_else(|| {
+                self.globals
+                    .get(&(self.module, name.to_owned()))
+                    .map(|global| Local {
+                        symbol: global.symbol.clone(),
+                        ty: global.ty,
+                    })
+            })
+            .ok_or_else(|| format!("llvm backend: unknown location `{name}`"))
+    }
+
+    fn field_pointer(
+        &mut self,
+        base: &ir::Expr,
+        field: &str,
+    ) -> Result<(String, LlvmType), String> {
+        match base {
+            ir::Expr::Name { name, .. } => {
+                let location = self.location(name)?;
+                self.field_pointer_from(location.symbol, location.ty, field)
+            }
+            ir::Expr::Field {
+                base,
+                field: parent,
+                ..
+            } => {
+                let (pointer, ty) = self.field_pointer(base, parent)?;
+                self.field_pointer_from(pointer, ty, field)
+            }
+            ir::Expr::Index {
+                name,
+                indices,
+                array,
+                ..
+            } => {
+                let pointer = self.array_index_pointer(name, indices, array)?;
+                let Type::Array(array) = array else {
+                    return Err(
+                        "llvm backend: multidimensional structure indexing is not supported yet"
+                            .to_owned(),
+                    );
+                };
+                let ty = llvm_type(&array.element.ty(), self.modes)?;
+                self.field_pointer_from(pointer, ty, field)
+            }
+            _ => Err("llvm backend: field base is not supported yet".to_owned()),
+        }
+    }
+
+    fn field_pointer_from(
+        &mut self,
+        pointer: String,
+        ty: LlvmType,
+        field: &str,
+    ) -> Result<(String, LlvmType), String> {
+        let LlvmType::Struct(id) = ty else {
+            return Err("llvm backend: field selection requires a structure".to_owned());
+        };
+        let mode = self.modes.get(id);
+        let Some((index, info)) = mode
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, info)| info.name == field)
+        else {
+            return Err(format!(
+                "llvm backend: unknown field `{field}` in `{}`",
+                mode.name
+            ));
+        };
+        let field_ty = llvm_type(&info.ty, self.modes)?;
+        let result = self.temp("field_ptr");
+        self.inst(&format!(
+            "{} = getelementptr %struct.{}, ptr {}, i32 0, i32 {}",
+            result, id.0, pointer, index
+        ));
+        Ok((result, field_ty))
+    }
+
     fn array_index_pointer(
         &mut self,
         name: &str,
@@ -1151,11 +1500,18 @@ impl<'a> Generator<'a> {
                 if source.ty != target_ty {
                     return Err("llvm backend: array assignment mode mismatch".to_owned());
                 }
+                let size_ptr = self.temp("array_size_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr [{} x {}], ptr null, i64 1",
+                    size_ptr,
+                    len,
+                    element.text()
+                ));
+                let size = self.temp("array_bytes");
+                self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
                 self.inst(&format!(
                     "call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)",
-                    target,
-                    source.symbol,
-                    llvm_size(target_ty)
+                    target, source.symbol, size
                 ));
             }
             other => {
@@ -1356,6 +1712,32 @@ impl<'a> Generator<'a> {
                     ty: LlvmType::Double,
                 })
             }
+            ir::Expr::Field {
+                base, field, ty, ..
+            } => {
+                let (pointer, field_ty) = self.field_pointer(base, field)?;
+                let expected = llvm_type(ty, self.modes)?;
+                if field_ty != expected {
+                    return Err("llvm backend: field type mismatch".to_owned());
+                }
+                if matches!(field_ty, LlvmType::Struct(_)) {
+                    return Ok(Value {
+                        repr: pointer,
+                        ty: field_ty,
+                    });
+                }
+                let tmp = self.temp("field_load");
+                self.inst(&format!(
+                    "{} = load {}, ptr {}",
+                    tmp,
+                    field_ty.text(),
+                    pointer
+                ));
+                Ok(Value {
+                    repr: tmp,
+                    ty: field_ty,
+                })
+            }
             ir::Expr::Index {
                 name,
                 indices,
@@ -1364,9 +1746,9 @@ impl<'a> Generator<'a> {
             } => {
                 let pointer = self.array_index_pointer(name, indices, array)?;
                 let element_ty = match array {
-                    Type::Array(array) => llvm_array_element(array.element.ty())?.llvm_type(),
+                    Type::Array(array) => llvm_array_element(array.element.ty(), self.modes)?.llvm_type(),
                     Type::MultiArray(array) => {
-                        llvm_array_element(array.element.ty())?.llvm_type()
+                        llvm_array_element(array.element.ty(), self.modes)?.llvm_type()
                     }
                     _ => {
                         return Err(
@@ -1648,9 +2030,10 @@ impl<'a> Generator<'a> {
                                 fmt, value.repr
                             ));
                         }
-                        LlvmType::Array(_, _) => {
+                        LlvmType::Array(_, _) | LlvmType::Struct(_) => {
                             return Err(
-                                "llvm backend: arrays cannot be passed to WRITE yet".to_owned()
+                                "llvm backend: arrays and structures cannot be passed to WRITE yet"
+                                    .to_owned(),
                             )
                         }
                     }
@@ -1873,6 +2256,7 @@ fn zero(ty: LlvmType) -> String {
         LlvmType::I32 | LlvmType::I64 => "0".to_owned(),
         LlvmType::Double => "0.0".to_owned(),
         LlvmType::Ptr => "@str_empty".to_owned(),
+        LlvmType::Struct(_) => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
     }
 }

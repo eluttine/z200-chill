@@ -129,6 +129,7 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
             &package.program,
             &check,
             &package.manifest.package.name,
+            &info.modes,
             &module_modes,
         )?;
         let llvm_path = out_dir.join(format!("{}.ll", package.manifest.package.name));

@@ -3762,6 +3762,90 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_structures() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-structs");
+    let package = "llvmstruct";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE Point = STRUCT (x INT, y INT);
+  NEWMODE Line = STRUCT (a Point, b Point);
+  DCL p Point;
+  DCL q Point;
+  DCL l Line;
+  DCL pts ARRAY(1:2) Point;
+
+  F: PROC (v Point) RETURNS (INT);
+    RETURN v.x + v.y;
+  END F;
+
+  G: PROC () RETURNS (Point);
+    RETURN p;
+  END G;
+
+  p.x := 1;
+  p.y := 2;
+  q := p;
+  ASSERT q.x = 1;
+  q.y := 9;
+  ASSERT p.y = 2;
+  l.a := p;
+  l.b := q;
+  ASSERT l.a.x = 1;
+  ASSERT l.b.y = 9;
+  pts(1) := p;
+  pts(2) := q;
+  ASSERT pts(1).x = 1;
+  ASSERT pts(2).y = 9;
+  ASSERT F(p) = 3;
+  q := G();
+  ASSERT q.y = 2;
+  WRITELINE("llvm structs ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm structs ok
+"
+    );
+}
+
+#[test]
 fn llvm_array_bounds_fail_cleanly() {
     if !llvm_compiler_available() {
         return;

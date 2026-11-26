@@ -21,6 +21,12 @@ backend.
   - equality and ordering comparisons,
   - string arrays,
   - `READLINE`,
+- named structure modes:
+  - scalar and nested structure fields,
+  - field reads and writes,
+  - whole-structure assignment,
+  - structure parameters and results,
+  - arrays of structures,
 - one- and multidimensional scalar arrays:
   - array literals and initializers,
   - indexed reads and writes,
@@ -38,7 +44,7 @@ procedures, and local declaration structure.
 
 ## Explicitly unsupported for now
 
-- array slices, structures, sets, powersets, references
+- array slices, sets, powersets, references, structure equality
 - array parameters/results and array equality
 - text locations and formatting,
 - string ownership reclamation; LLVM concatenation and `READLINE` currently allocate
