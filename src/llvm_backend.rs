@@ -325,6 +325,10 @@ fn llvm_type(ty: &Type) -> Result<LlvmType, String> {
             let element = llvm_array_element(array.element.ty())?;
             Ok(LlvmType::Array(element, array_len(array.low, array.high)))
         }
+        Type::MultiArray(array) => {
+            let element = llvm_array_element(array.element.ty())?;
+            Ok(LlvmType::Array(element, array.total_len().max(0) as usize))
+        }
         other => Err(format!(
             "llvm backend: mode `{}` is not supported yet",
             other.describe()
@@ -577,13 +581,7 @@ impl<'a> Generator<'a> {
                             .to_owned(),
                     );
                 }
-                let Type::Array(array_info) = array else {
-                    return Err(
-                        "llvm backend: multidimensional array assignment is not supported yet"
-                            .to_owned(),
-                    );
-                };
-                let pointer = self.array_index_pointer(name, indices, array_info)?;
+                let pointer = self.array_index_pointer(name, indices, array)?;
                 let element_ty = llvm_type(ty)?;
                 let value = self.expr(value)?;
                 let value = self.convert(value, element_ty)?;
@@ -1001,24 +999,68 @@ impl<'a> Generator<'a> {
         &mut self,
         name: &str,
         indices: &[Node],
-        array: &crate::types::ArrayType,
+        array: &Type,
     ) -> Result<String, String> {
-        if indices.len() != 1 {
-            return Err("llvm backend: array indexing requires one index".to_owned());
+        let (dims, element_type) = match array {
+            Type::Array(array) => (vec![(array.low, array.high)], array.element.ty()),
+            Type::MultiArray(array) => (
+                array
+                    .dimensions()
+                    .iter()
+                    .map(|dim| (dim.low, dim.high))
+                    .collect::<Vec<_>>(),
+                array.element.ty(),
+            ),
+            _ => return Err("llvm backend: index expression requires an array mode".to_owned()),
+        };
+        if indices.len() != dims.len() {
+            return Err(format!(
+                "llvm backend: array index requires {} index expression(s)",
+                dims.len()
+            ));
         }
         let local = self.local(name)?;
         let (element, len) = local
             .ty
             .array_parts()
             .ok_or_else(|| format!("llvm backend: `{name}` is not an array"))?;
-        let index = self.expr(&indices[0])?;
-        let checked = self.temp("index");
-        self.inst(&format!(
-            "{} = call i64 @z_check_index(i64 {}, i64 {}, i64 {})",
-            checked, index.repr, array.low, array.high
-        ));
-        let offset = self.temp("index_offset");
-        self.inst(&format!("{} = sub i64 {}, {}", offset, checked, array.low));
+        let _ = element_type;
+        let mut strides = vec![1i128; dims.len()];
+        for index in (0..dims.len()).rev() {
+            if index + 1 < dims.len() {
+                strides[index] = strides[index + 1] * (dims[index + 1].1 - dims[index + 1].0 + 1);
+            }
+        }
+        let mut offset: Option<String> = None;
+        for (index, (argument, (low, high))) in indices.iter().zip(dims.iter()).enumerate() {
+            let value = self.expr(argument)?;
+            let checked = self.temp("index");
+            self.inst(&format!(
+                "{} = call i64 @z_check_index(i64 {}, i64 {}, i64 {})",
+                checked, value.repr, low, high
+            ));
+            let relative = self.temp("index_relative");
+            self.inst(&format!("{} = sub i64 {}, {}", relative, checked, low));
+            let term = if strides[index] == 1 {
+                relative
+            } else {
+                let term = self.temp("index_term");
+                self.inst(&format!(
+                    "{} = mul i64 {}, {}",
+                    term, relative, strides[index]
+                ));
+                term
+            };
+            offset = Some(match offset {
+                Some(previous) => {
+                    let sum = self.temp("index_sum");
+                    self.inst(&format!("{} = add i64 {}, {}", sum, previous, term));
+                    sum
+                }
+                None => term,
+            });
+        }
+        let offset = offset.unwrap_or_else(|| "0".to_owned());
         let pointer = self.temp("array_element");
         self.inst(&format!(
             "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
@@ -1042,6 +1084,27 @@ impl<'a> Generator<'a> {
             .ok_or_else(|| "llvm backend: expected an array target".to_owned())?;
         match value {
             ir::Expr::ArrayLiteral { values, .. } => {
+                for (index, value) in values.iter().enumerate() {
+                    let pointer = self.temp("array_init_ptr");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        pointer,
+                        len,
+                        element.text(),
+                        target,
+                        index
+                    ));
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, element.llvm_type())?;
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        element.text(),
+                        value.repr,
+                        pointer
+                    ));
+                }
+            }
+            ir::Expr::MultiArrayLiteral { values, .. } => {
                 for (index, value) in values.iter().enumerate() {
                     let pointer = self.temp("array_init_ptr");
                     self.inst(&format!(
@@ -1278,14 +1341,18 @@ impl<'a> Generator<'a> {
                 array,
                 ..
             } => {
-                let Type::Array(array_info) = array else {
-                    return Err(
-                        "llvm backend: multidimensional array indexing is not supported yet"
-                            .to_owned(),
-                    );
+                let pointer = self.array_index_pointer(name, indices, array)?;
+                let element_ty = match array {
+                    Type::Array(array) => llvm_array_element(array.element.ty())?.llvm_type(),
+                    Type::MultiArray(array) => {
+                        llvm_array_element(array.element.ty())?.llvm_type()
+                    }
+                    _ => {
+                        return Err(
+                            "llvm backend: index expression requires an array mode".to_owned(),
+                        )
+                    }
                 };
-                let pointer = self.array_index_pointer(name, indices, array_info)?;
-                let element_ty = llvm_array_element(array_info.element.ty())?.llvm_type();
                 let tmp = self.temp("array_load");
                 self.inst(&format!(
                     "{} = load {}, ptr {}",

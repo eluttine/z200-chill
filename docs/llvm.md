@@ -16,7 +16,7 @@ backend.
 - `ASSERT`
 - `IF` / `ELSE`
 - `CASE` with one or more selectors, ranges, typed labels, `ELSE`, and `(*)`
-- one-dimensional scalar arrays:
+- one- and multidimensional scalar arrays:
   - array literals and initializers,
   - indexed reads and writes,
   - whole-array copying,
@@ -33,7 +33,7 @@ procedures, and local declaration structure.
 
 ## Explicitly unsupported for now
 
-- multidimensional arrays, slices, structures, sets, powersets, references
+- array slices, structures, sets, powersets, references
 - array parameters/results and array equality
 - strings beyond literals and output; no concatenation, assignment expressions, or text
   locations

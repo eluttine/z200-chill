@@ -105,8 +105,9 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
 - [x] `CASE` with multiple selectors and typed labels.
 - [x] LLVM scalar runtime ABI linkage for checked arithmetic, division/modulo, and
       assertion failures.
-- [x] LLVM one-dimensional arrays with literals, indexing, copying, and bounds checks.
-- [ ] LLVM multidimensional arrays, slices, structures, and exception-frame integration.
+- [x] LLVM one- and multidimensional arrays with literals, indexing, copying, and
+      bounds checks.
+- [ ] LLVM array slices, structures, and exception-frame integration.
 - [ ] Arrays, slices, structures, strings, powersets, references, text.
 - [ ] Module linking, grants, and package ABI.
 - [ ] Exception frames and runtime range/overflow checks.
