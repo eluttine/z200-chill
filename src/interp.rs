@@ -6922,6 +6922,7 @@ impl<'a> Interpreter<'a> {
                 name,
                 source,
                 result,
+                ..
             } => {
                 let value = self.read_var(name, span)?;
                 extract_multidim_slice(value, *source, *result, span)
@@ -7078,6 +7079,7 @@ impl<'a> Interpreter<'a> {
                 name,
                 source,
                 result,
+                ..
             } => {
                 let value = self.convert(value, Type::MultiArray(*result), span)?;
                 let cell = self.find_var_cell(name).ok_or_else(|| {

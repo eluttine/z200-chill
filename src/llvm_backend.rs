@@ -1058,6 +1058,27 @@ impl<'a> Generator<'a> {
             }
             Stmt::Assign {
                 target:
+                    ir::AssignTarget::MultiSlice {
+                        name,
+                        source,
+                        result,
+                        span,
+                    },
+                op,
+                value,
+                ..
+            } => {
+                if *op != crate::ast::AssignOp::Assign {
+                    return Err(
+                        "llvm backend: compound multidimensional slice assignment is not supported yet"
+                            .to_owned(),
+                    );
+                }
+                let _ = span;
+                self.store_multi_slice(name, source, result, value)?;
+            }
+            Stmt::Assign {
+                target:
                     ir::AssignTarget::DerefIndex {
                         reference,
                         indices,
@@ -1997,6 +2018,225 @@ impl<'a> Generator<'a> {
         })
     }
 
+    fn register_array_cleanup(
+        &mut self,
+        array: &str,
+        element: ArrayElement,
+        len: usize,
+    ) -> Result<(), String> {
+        let struct_owns = match element {
+            ArrayElement::Struct(id) => self.type_owns(LlvmType::Struct(id))?,
+            _ => false,
+        };
+        match (element, struct_owns) {
+            (ArrayElement::Ptr, _) => {
+                for index in 0..len {
+                    let slot = self.temp("str_slice_slot");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x ptr], ptr {}, i64 0, i64 {}",
+                        slot, len, array, index
+                    ));
+                    self.string_slot_push(&slot);
+                }
+            }
+            (ArrayElement::Struct(id), true) => {
+                for index in 0..len {
+                    let slot = self.temp("struct_slice_slot");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x %struct.{}], ptr {}, i64 0, i64 {}",
+                        slot, len, id.0, array, index
+                    ));
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z200_drop_struct_{}, ptr {})",
+                        id.0, slot
+                    ));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn multi_slice_offsets(
+        source: &crate::types::MultiArrayType,
+        result: &crate::types::MultiArrayType,
+    ) -> Result<Vec<usize>, String> {
+        let source_dims = source.dimensions();
+        let result_dims = result.dimensions();
+        let rank = result_dims.len();
+        if source_dims.len() != rank {
+            return Err("llvm backend: multidimensional slice rank mismatch".to_owned());
+        }
+        let mut source_strides = vec![1i128; rank];
+        let mut result_strides = vec![1i128; rank];
+        for index in (0..rank).rev() {
+            if index + 1 < rank {
+                source_strides[index] = source_strides[index + 1] * source_dims[index + 1].length();
+                result_strides[index] = result_strides[index + 1] * result_dims[index + 1].length();
+            }
+        }
+        let total = result.total_len().max(0) as usize;
+        let mut offsets = Vec::with_capacity(total);
+        for flat in 0..total {
+            let mut offset = 0i128;
+            for index in 0..rank {
+                let length = result_dims[index].length().max(1);
+                let local = (flat as i128 / result_strides[index]) % length;
+                let source_index = result_dims[index].low + local;
+                offset += (source_index - source_dims[index].low) * source_strides[index];
+            }
+            offsets.push(offset.max(0) as usize);
+        }
+        Ok(offsets)
+    }
+
+    fn materialize_multi_slice(
+        &mut self,
+        name: &str,
+        source: &crate::types::MultiArrayType,
+        result: &crate::types::MultiArrayType,
+    ) -> Result<Value, String> {
+        let location = self.location(name)?;
+        let (element, source_len) = location
+            .ty
+            .array_parts()
+            .ok_or_else(|| format!("llvm backend: `{name}` is not an array"))?;
+        let element_ty = element.llvm_type();
+        let result_ty = llvm_type(&Type::MultiArray(*result), self.modes)?;
+        let total = result.total_len().max(0) as usize;
+        let temp = self.temp("multislice");
+        self.inst(&format!("{} = alloca {}", temp, result_ty.text()));
+        self.inst(&format!(
+            "store {} zeroinitializer, ptr {}",
+            result_ty.text(),
+            temp
+        ));
+        let offsets = Self::multi_slice_offsets(source, result)?;
+        for (index, offset) in offsets.iter().enumerate() {
+            let source_pointer = self.temp("multislice_src");
+            self.inst(&format!(
+                "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                source_pointer,
+                source_len,
+                element.text(),
+                location.symbol,
+                offset
+            ));
+            let target_pointer = self.temp("multislice_dst");
+            self.inst(&format!(
+                "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                target_pointer,
+                total,
+                element.text(),
+                temp,
+                index
+            ));
+            self.copy_element_at(&target_pointer, &source_pointer, element)?;
+        }
+        self.register_array_cleanup(&temp, element, total)?;
+        let _ = element_ty;
+        Ok(Value {
+            repr: temp,
+            ty: result_ty,
+        })
+    }
+
+    fn materialize_array_value(
+        &mut self,
+        value: &ir::Expr,
+        expected: LlvmType,
+    ) -> Result<Value, String> {
+        let (element, len) = expected
+            .array_parts()
+            .ok_or_else(|| "llvm backend: expected an array value".to_owned())?;
+        if let ir::Expr::MultiArrayLiteral { values, .. } = value {
+            let temp = self.temp("array_value");
+            self.inst(&format!("{} = alloca {}", temp, expected.text()));
+            self.inst(&format!(
+                "store {} zeroinitializer, ptr {}",
+                expected.text(),
+                temp
+            ));
+            for (index, item) in values.iter().enumerate().take(len) {
+                let pointer = self.temp("array_value_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                    pointer,
+                    len,
+                    element.text(),
+                    temp,
+                    index
+                ));
+                if element == ArrayElement::Ptr || self.array_element_owns(element)? {
+                    self.store_owned_value(&pointer, element.llvm_type(), item)?;
+                } else {
+                    let value = self.expr(item)?;
+                    let value = self.convert(value, element.llvm_type())?;
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        element.text(),
+                        value.repr,
+                        pointer
+                    ));
+                }
+            }
+            self.register_array_cleanup(&temp, element, len)?;
+            return Ok(Value {
+                repr: temp,
+                ty: expected,
+            });
+        }
+        let value = self.expr(value)?;
+        let (source_element, source_len) = value
+            .ty
+            .array_parts()
+            .ok_or_else(|| "llvm backend: array value expected".to_owned())?;
+        if source_element != element || source_len != len {
+            return Err("llvm backend: array value mode mismatch".to_owned());
+        }
+        Ok(value)
+    }
+
+    fn store_multi_slice(
+        &mut self,
+        name: &str,
+        source: &crate::types::MultiArrayType,
+        result: &crate::types::MultiArrayType,
+        value: &ir::Expr,
+    ) -> Result<(), String> {
+        let expected = llvm_type(&Type::MultiArray(*result), self.modes)?;
+        let value = self.materialize_array_value(value, expected)?;
+        let location = self.location(name)?;
+        let (element, target_len) = location
+            .ty
+            .array_parts()
+            .ok_or_else(|| format!("llvm backend: `{name}` is not an array"))?;
+        let total = result.total_len().max(0) as usize;
+        let source_pointers = Self::multi_slice_offsets(source, result)?;
+        for (index, offset) in source_pointers.iter().enumerate() {
+            let value_pointer = self.temp("multislice_value_ptr");
+            self.inst(&format!(
+                "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                value_pointer,
+                total,
+                element.text(),
+                value.repr,
+                index
+            ));
+            let target_pointer = self.temp("multislice_target_ptr");
+            self.inst(&format!(
+                "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                target_pointer,
+                target_len,
+                element.text(),
+                location.symbol,
+                offset
+            ));
+            self.copy_element_at(&target_pointer, &value_pointer, element)?;
+        }
+        Ok(())
+    }
+
     fn store_slice(
         &mut self,
         name: &str,
@@ -2649,9 +2889,14 @@ impl<'a> Generator<'a> {
                 array,
                 ..
             } => self.materialize_slice(name, *offset, *count, array),
-            ir::Expr::ArraySliceDynamic { .. } | ir::Expr::MultiArraySlice { .. } => Err(
-                "llvm backend: dynamic and multidimensional slices are not supported yet"
-                    .to_owned(),
+            ir::Expr::MultiArraySlice {
+                name,
+                source,
+                result,
+                ..
+            } => self.materialize_multi_slice(name, source, result),
+            ir::Expr::ArraySliceDynamic { .. } => Err(
+                "llvm backend: dynamic array slices are not supported yet".to_owned(),
             ),
             ir::Expr::ArrayLiteral { .. } => Err(
                 "llvm backend: array literals are only supported in array assignment/initialization yet"

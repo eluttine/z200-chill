@@ -44,8 +44,8 @@ backend.
   - array literals and initializers,
   - indexed reads and writes,
   - whole-array copying,
-  - constant-bound one-dimensional slices,
-  - slice assignment targets,
+  - constant-bound one- and multidimensional slices,
+  - one- and multidimensional slice assignment targets,
   - runtime bounds checks,
 - `DO WHILE`, `DO FOR`, `DO FOR EVER`
 - unlabelled and labelled `EXIT`
@@ -59,7 +59,7 @@ procedures, and local declaration structure.
 
 ## Explicitly unsupported for now
 
-- dynamic and multidimensional slices, slice equality, sets, and powersets
+- dynamic slices, slice equality, sets, and powersets
 - structure equality, arrays of references, and untyped `PTR` field selection
 - structure parameters/results with string fields, and arrays of structures with
   string fields

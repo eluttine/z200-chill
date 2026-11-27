@@ -4017,6 +4017,107 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_multidimensional_slices() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-multislice");
+    let package = "llvmmultislice";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE P = STRUCT (x INT, name CHARS);
+  DCL a ARRAY(1:3, 1:3) INT;
+  DCL b ARRAY(2:3, 2:3) INT;
+  DCL c ARRAY(1:2, 2:3) INT;
+  DCL d ARRAY(1:2, 1:2) INT;
+  DCL names ARRAY(1:2, 1:2) CHARS;
+  DCL more ARRAY(1:2, 1:2) CHARS;
+  DCL p ARRAY(1:2, 1:2) P;
+  DCL q ARRAY(1:2, 1:2) P;
+
+  a := [[1, 2, 3], [4, 5, 6], [7, 8, 9]];
+  b := a(2:3, 2:3);
+  ASSERT b(2, 2) = 5;
+  ASSERT b(2, 3) = 6;
+  ASSERT b(3, 2) = 8;
+  ASSERT b(3, 3) = 9;
+  c := a(1:2, 2 UP 2);
+  ASSERT c(1, 2) = 2;
+  ASSERT c(2, 3) = 6;
+
+  a(2:3, 2:3) := [[20, 21], [22, 23]];
+  ASSERT a(2, 2) = 20;
+  ASSERT a(3, 3) = 23;
+  ASSERT a(1, 1) = 1;
+  d := a(1:2, 1:2);
+  ASSERT d(2, 2) = 20;
+  a(1:2, 1:2) := d;
+  ASSERT a(1, 1) = 1;
+
+  names(1, 1) := "a"; names(1, 2) := "b";
+  names(2, 1) := "c"; names(2, 2) := "d";
+  more := names(1:2, 1:2);
+  ASSERT more(2, 2) = "d";
+  more(1, 1) := "A";
+  ASSERT names(1, 1) = "a";
+  names(1:2, 1:2) := more;
+  ASSERT names(1, 1) = "A";
+
+  p(1, 1).x := 1; p(1, 1).name := "one";
+  p(2, 2).x := 4; p(2, 2).name := "four";
+  q := p(1:2, 1:2);
+  ASSERT q(2, 2).x = 4;
+  ASSERT q(2, 2).name = "four";
+  q(2, 2).name := "FOUR";
+  ASSERT p(2, 2).name = "four";
+  p(1:2, 1:2) := q;
+  ASSERT p(2, 2).name = "FOUR";
+  WRITELINE("llvm multislice ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_RC_STATS", "1")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("llvm multislice ok") && stdout.contains("live-payloads: 0"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn llvm_array_bounds_fail_cleanly() {
     if !llvm_compiler_available() {
         return;

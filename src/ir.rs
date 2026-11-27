@@ -373,6 +373,7 @@ pub enum AssignTarget {
         name: String,
         source: crate::types::MultiArrayType,
         result: crate::types::MultiArrayType,
+        span: Span,
     },
     Deref {
         reference: Node,
@@ -1213,6 +1214,7 @@ impl Lowerer<'_> {
                     name: name.clone(),
                     source: *source,
                     result: *result,
+                    span: *span,
                 })
             }
             AstExpr::ArraySlice {
