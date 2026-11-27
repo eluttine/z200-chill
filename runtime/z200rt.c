@@ -79,6 +79,10 @@ void z_string_drop(const char *value) {
     z_rc_release((void *)value);
 }
 
+void z_string_drop_slot(void *slot) {
+    z_string_drop(*(const char **)slot);
+}
+
 const char *z_concat(const char *a, const char *b) {
     size_t la = strlen(a);
     size_t lb = strlen(b);

@@ -125,6 +125,8 @@ struct Generator<'a> {
     strings: &'a mut Vec<(String, String)>,
     break_labels: Vec<String>,
     labels: Vec<(String, String)>,
+    function_cleanup: Option<String>,
+    scope_cleanup: Vec<String>,
 }
 
 pub fn generate(
@@ -153,7 +155,15 @@ pub fn generate(
     out.push_str("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n");
     out.push_str("declare ptr @z_concat(ptr, ptr)\n");
     out.push_str("declare ptr @z_readline()\n");
-    out.push_str("declare i32 @strcmp(ptr, ptr)\n\n");
+    out.push_str("declare i32 @strcmp(ptr, ptr)\n");
+    out.push_str("declare ptr @getenv(ptr)\n");
+    out.push_str("declare ptr @z_cleanup_mark()\n");
+    out.push_str("declare void @z_cleanup_push(ptr, ptr)\n");
+    out.push_str("declare void @z_cleanup_run(ptr)\n");
+    out.push_str("declare void @z_string_assign(ptr, ptr)\n");
+    out.push_str("declare void @z_string_drop(ptr)\n");
+    out.push_str("declare void @z_string_drop_slot(ptr)\n");
+    out.push_str("declare i64 @z_rc_live_count()\n\n");
 
     let mut globals = HashMap::new();
     let mut procs = HashMap::new();
@@ -282,6 +292,8 @@ pub fn generate(
                     strings: &mut strings,
                     break_labels: Vec::new(),
                     labels: Vec::new(),
+                    function_cleanup: None,
+                    scope_cleanup: Vec::new(),
                 };
                 let function = generator.procedure(proc_def, module)?;
                 out.push_str(&function);
@@ -309,17 +321,62 @@ pub fn generate(
             strings: &mut strings,
             break_labels: Vec::new(),
             labels: Vec::new(),
+            function_cleanup: None,
+            scope_cleanup: Vec::new(),
         };
         let run = generator.module_run(module)?;
         out.push_str(&run);
         out.push('\n');
     }
 
+    let rc_env = format!("@str_{}", strings.len());
+    strings.push((rc_env.clone(), "Z200C_RC_STATS".to_owned()));
+    let rc_fmt = format!("@str_{}", strings.len());
+    strings.push((rc_fmt.clone(), "live-payloads: %zu\n".to_owned()));
+
     out.push_str("define i32 @main() {\nentry:\n");
     for (index, _) in &modules {
         out.push_str(&format!("  call void @run_module_{index}()\n"));
     }
-    out.push_str("  ret i32 0\n}\n\n");
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            let Declaration::Var(vars) = declaration else {
+                continue;
+            };
+            for var in vars {
+                let Some(global) = globals.get(&(*index, var.name.clone())) else {
+                    continue;
+                };
+                if global.ty == LlvmType::Ptr {
+                    let tmp = format!("%drop_g_{}_{}", index, ident(&var.name));
+                    out.push_str(&format!("  {} = load ptr, ptr {}\n", tmp, global.symbol));
+                    out.push_str(&format!("  call void @z_string_drop(ptr {})\n", tmp));
+                } else if let Some((ArrayElement::Ptr, len)) = global.ty.array_parts() {
+                    for position in 0..len {
+                        let slot = format!("%drop_ga_{}_{}_{}", index, ident(&var.name), position);
+                        let value =
+                            format!("%drop_gav_{}_{}_{}", index, ident(&var.name), position);
+                        out.push_str(&format!(
+                            "  {} = getelementptr [{} x ptr], ptr {}, i64 0, i64 {}\n",
+                            slot, len, global.symbol, position
+                        ));
+                        out.push_str(&format!("  {} = load ptr, ptr {}\n", value, slot));
+                        out.push_str(&format!("  call void @z_string_drop(ptr {})\n", value));
+                    }
+                }
+            }
+        }
+    }
+    out.push_str(&format!("  %rc_env = call ptr @getenv(ptr {rc_env})\n"));
+    out.push_str("  %rc_is_null = icmp eq ptr %rc_env, null\n");
+    out.push_str("  br i1 %rc_is_null, label %rc_done, label %rc_print\n");
+    out.push_str("rc_print:\n");
+    out.push_str("  %rc_live = call i64 @z_rc_live_count()\n");
+    out.push_str(&format!(
+        "  call i32 (ptr, ...) @printf(ptr {rc_fmt}, i64 %rc_live)\n"
+    ));
+    out.push_str("  br label %rc_done\n");
+    out.push_str("rc_done:\n  ret i32 0\n}\n\n");
 
     for (name, value) in &strings {
         let bytes = value
@@ -609,6 +666,9 @@ impl<'a> Generator<'a> {
     fn module_run(&mut self, module: &Module) -> Result<String, String> {
         self.return_label = self.new_label("module_end");
         self.line("entry:");
+        let cleanup = self.cleanup_mark();
+        self.function_cleanup = Some(cleanup.clone());
+        self.scope_cleanup.push(cleanup.clone());
         for declaration in &module.declarations {
             let Declaration::Var(vars) = declaration else {
                 continue;
@@ -629,6 +689,9 @@ impl<'a> Generator<'a> {
                     .ok_or_else(|| "llvm backend: missing initializer expression".to_owned())?;
                 if global.ty.is_array() {
                     self.store_array(&global.symbol, global.ty, &expr)?;
+                } else if global.ty == LlvmType::Ptr {
+                    let value = self.expr(&expr)?;
+                    self.string_assign(&global.symbol, &value.repr);
                 } else {
                     let value = self.expr(&expr)?;
                     let converted = self.convert(value, global.ty)?;
@@ -649,8 +712,10 @@ impl<'a> Generator<'a> {
         })?;
         self.stmts(&body)?;
         if !self.terminated {
+            self.cleanup_run(&cleanup);
             self.br(&self.return_label.clone());
         }
+        self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
         self.inst("ret void");
         Ok(format!(
@@ -674,6 +739,9 @@ impl<'a> Generator<'a> {
             .collect::<Vec<_>>()
             .join(", ");
         self.line("entry:");
+        let cleanup = self.cleanup_mark();
+        self.function_cleanup = Some(cleanup.clone());
+        self.scope_cleanup.push(cleanup.clone());
         if let Some(result_ty) = sig.result {
             let symbol = self.temp("result");
             self.inst(&format!("{} = alloca {}", symbol, result_ty.text()));
@@ -688,12 +756,18 @@ impl<'a> Generator<'a> {
         for (param, ty) in proc_def.params.iter().zip(&sig.params) {
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
             self.inst(&format!("{} = alloca {}", symbol, ty.text()));
-            self.inst(&format!(
-                "store {} %arg_{}, ptr {}",
-                ty.text(),
-                ident(&param.name),
-                symbol
-            ));
+            if *ty == LlvmType::Ptr {
+                self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
+                self.string_assign(&symbol, &format!("%arg_{}", ident(&param.name)));
+                self.string_slot_push(&symbol);
+            } else {
+                self.inst(&format!(
+                    "store {} %arg_{}, ptr {}",
+                    ty.text(),
+                    ident(&param.name),
+                    symbol
+                ));
+            }
             self.scopes
                 .last_mut()
                 .expect("scope")
@@ -708,8 +782,10 @@ impl<'a> Generator<'a> {
         })?;
         self.stmts(&body)?;
         if !self.terminated {
+            self.cleanup_run(&cleanup);
             self.br(&self.return_label.clone());
         }
+        self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
         match sig.result {
             Some(result_ty) => {
@@ -749,6 +825,18 @@ impl<'a> Generator<'a> {
                 let symbol = self.temp(&format!("{}_addr", ident(&var.name)));
                 self.inst(&format!("{} = alloca {}", symbol, ty.text()));
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), zero(ty), symbol));
+                if ty == LlvmType::Ptr {
+                    self.string_slot_push(&symbol);
+                } else if let Some((ArrayElement::Ptr, len)) = ty.array_parts() {
+                    for index in 0..len {
+                        let element = self.temp("str_array_slot");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x ptr], ptr {}, i64 0, i64 {}",
+                            element, len, symbol, index
+                        ));
+                        self.string_slot_push(&element);
+                    }
+                }
                 self.scopes.last_mut().expect("scope").insert(
                     var.name.clone(),
                     Local {
@@ -760,14 +848,21 @@ impl<'a> Generator<'a> {
                     let expr = self.lowered.exprs.get(init.value.span()).ok_or_else(|| {
                         "llvm backend: missing local initializer expression".to_owned()
                     })?;
-                    let value = self.expr(&expr)?;
-                    let value = self.convert(value, ty)?;
-                    self.inst(&format!(
-                        "store {} {}, ptr {}",
-                        ty.text(),
-                        value.repr,
-                        symbol
-                    ));
+                    if ty.is_array() {
+                        self.store_array(&symbol, ty, &expr)?;
+                    } else if ty == LlvmType::Ptr {
+                        let value = self.expr(&expr)?;
+                        self.string_assign(&symbol, &value.repr);
+                    } else {
+                        let value = self.expr(&expr)?;
+                        let value = self.convert(value, ty)?;
+                        self.inst(&format!(
+                            "store {} {}, ptr {}",
+                            ty.text(),
+                            value.repr,
+                            symbol
+                        ));
+                    }
                 }
             }
         }
@@ -779,7 +874,11 @@ impl<'a> Generator<'a> {
             if self.terminated {
                 break;
             }
+            let mark = self.cleanup_mark();
             self.stmt(stmt)?;
+            if !self.terminated {
+                self.cleanup_run(&mark);
+            }
         }
         Ok(())
     }
@@ -886,12 +985,16 @@ impl<'a> Generator<'a> {
                 let element_ty = llvm_type(ty, self.modes)?;
                 let value = self.expr(value)?;
                 let value = self.convert(value, element_ty)?;
-                self.inst(&format!(
-                    "store {} {}, ptr {}",
-                    element_ty.text(),
-                    value.repr,
-                    pointer
-                ));
+                if element_ty == LlvmType::Ptr {
+                    self.string_assign(&pointer, &value.repr);
+                } else {
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        element_ty.text(),
+                        value.repr,
+                        pointer
+                    ));
+                }
             }
             Stmt::Assign {
                 target: ir::AssignTarget::Var(name),
@@ -909,6 +1012,29 @@ impl<'a> Generator<'a> {
                     }
                     self.store_array(&local.symbol, local.ty, value)?;
                     return Ok(());
+                }
+                if local.ty == LlvmType::Ptr {
+                    if *op == crate::ast::AssignOp::Assign {
+                        let value = self.expr(value)?;
+                        self.string_assign(&local.symbol, &value.repr);
+                        return Ok(());
+                    }
+                    if *op == crate::ast::AssignOp::Concat {
+                        let current = self.temp("concat_old");
+                        self.inst(&format!("{} = load ptr, ptr {}", current, local.symbol));
+                        let value = self.expr(value)?;
+                        let result = self.temp("concat_assign");
+                        self.inst(&format!(
+                            "{} = call ptr @z_concat(ptr {}, ptr {})",
+                            result, current, value.repr
+                        ));
+                        let result = self.own_string(result);
+                        self.string_assign(&local.symbol, &result.repr);
+                        return Ok(());
+                    }
+                    return Err(
+                        "llvm backend: this compound string assignment is not supported".to_owned(),
+                    );
                 }
                 let mut value = self.expr(value)?;
                 if *op != crate::ast::AssignOp::Assign {
@@ -994,12 +1120,19 @@ impl<'a> Generator<'a> {
                     };
                     let value = self.expr(value)?;
                     let value = self.convert(value, ty)?;
-                    self.inst(&format!(
-                        "store {} {}, ptr {}",
-                        ty.text(),
-                        value.repr,
-                        symbol
-                    ));
+                    if ty == LlvmType::Ptr {
+                        self.string_assign(&symbol, &value.repr);
+                    } else {
+                        self.inst(&format!(
+                            "store {} {}, ptr {}",
+                            ty.text(),
+                            value.repr,
+                            symbol
+                        ));
+                    }
+                }
+                if let Some(mark) = self.function_cleanup.clone() {
+                    self.cleanup_run(&mark);
                 }
                 self.br(&self.return_label.clone());
             }
@@ -1088,9 +1221,13 @@ impl<'a> Generator<'a> {
                 actions,
                 ..
             } => {
+                let mark = self.cleanup_mark();
                 self.scopes.push(HashMap::new());
                 self.locals(declarations)?;
                 self.stmts(actions)?;
+                if !self.terminated {
+                    self.cleanup_run(&mark);
+                }
                 self.scopes.pop();
             }
             Stmt::Empty { .. } => {}
@@ -1632,12 +1769,16 @@ impl<'a> Generator<'a> {
                     ));
                     let value = self.expr(value)?;
                     let value = self.convert(value, element.llvm_type())?;
-                    self.inst(&format!(
-                        "store {} {}, ptr {}",
-                        element.text(),
-                        value.repr,
-                        pointer
-                    ));
+                    if element == ArrayElement::Ptr {
+                        self.string_assign(&pointer, &value.repr);
+                    } else {
+                        self.inst(&format!(
+                            "store {} {}, ptr {}",
+                            element.text(),
+                            value.repr,
+                            pointer
+                        ));
+                    }
                 }
             }
             ir::Expr::MultiArrayLiteral { values, .. } => {
@@ -1653,18 +1794,48 @@ impl<'a> Generator<'a> {
                     ));
                     let value = self.expr(value)?;
                     let value = self.convert(value, element.llvm_type())?;
-                    self.inst(&format!(
-                        "store {} {}, ptr {}",
-                        element.text(),
-                        value.repr,
-                        pointer
-                    ));
+                    if element == ArrayElement::Ptr {
+                        self.string_assign(&pointer, &value.repr);
+                    } else {
+                        self.inst(&format!(
+                            "store {} {}, ptr {}",
+                            element.text(),
+                            value.repr,
+                            pointer
+                        ));
+                    }
                 }
             }
             ir::Expr::Name { name, .. } => {
                 let source = self.local(name)?;
                 if source.ty != target_ty {
                     return Err("llvm backend: array assignment mode mismatch".to_owned());
+                }
+                if element == ArrayElement::Ptr {
+                    for index in 0..len {
+                        let source_pointer = self.temp("array_copy_src");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                            source_pointer,
+                            len,
+                            element.text(),
+                            source.symbol,
+                            index
+                        ));
+                        let value = self.temp("array_copy_value");
+                        self.inst(&format!("{} = load ptr, ptr {}", value, source_pointer));
+                        let target_pointer = self.temp("array_copy_dst");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                            target_pointer,
+                            len,
+                            element.text(),
+                            target,
+                            index
+                        ));
+                        self.string_assign(&target_pointer, &value);
+                    }
+                    return Ok(());
                 }
                 let size_ptr = self.temp("array_size_ptr");
                 self.inst(&format!(
@@ -1714,12 +1885,16 @@ impl<'a> Generator<'a> {
                         target,
                         index
                     ));
-                    self.inst(&format!(
-                        "store {} {}, ptr {}",
-                        element.text(),
-                        item,
-                        target_pointer
-                    ));
+                    if element == ArrayElement::Ptr {
+                        self.string_assign(&target_pointer, &item);
+                    } else {
+                        self.inst(&format!(
+                            "store {} {}, ptr {}",
+                            element.text(),
+                            item,
+                            target_pointer
+                        ));
+                    }
                 }
             }
         }
@@ -2012,7 +2187,7 @@ impl<'a> Generator<'a> {
                         "{} = call ptr @z_concat(ptr {}, ptr {})",
                         tmp, left.repr, right.repr
                     ));
-                    return Ok(Value { repr: tmp, ty });
+                    return Ok(self.own_string(tmp));
                 }
                 BinaryOp::Eq
                 | BinaryOp::Ne
@@ -2173,10 +2348,14 @@ impl<'a> Generator<'a> {
                     sig.symbol,
                     lowered.join(", ")
                 ));
-                Ok(Value {
-                    repr: tmp,
-                    ty: result,
-                })
+                if result == LlvmType::Ptr {
+                    Ok(self.own_string(tmp))
+                } else {
+                    Ok(Value {
+                        repr: tmp,
+                        ty: result,
+                    })
+                }
             }
             None => {
                 self.inst(&format!("call void {}({})", sig.symbol, lowered.join(", ")));
@@ -2265,10 +2444,7 @@ impl<'a> Generator<'a> {
                 }
                 let tmp = self.temp("readline");
                 self.inst(&format!("{} = call ptr @z_readline()", tmp));
-                Ok(Value {
-                    repr: tmp,
-                    ty: LlvmType::Ptr,
-                })
+                Ok(self.own_string(tmp))
             }
             other => Err(format!(
                 "llvm backend: builtin `{:?}` is not supported yet",
@@ -2405,6 +2581,39 @@ impl<'a> Generator<'a> {
         let name = format!("@str_{}", self.strings.len());
         self.strings.push((name.clone(), value.to_owned()));
         name
+    }
+
+    fn cleanup_mark(&mut self) -> String {
+        let mark = self.temp("cleanup_mark");
+        self.inst(&format!("{} = call ptr @z_cleanup_mark()", mark));
+        mark
+    }
+
+    fn cleanup_run(&mut self, mark: &str) {
+        self.inst(&format!("call void @z_cleanup_run(ptr {mark})"));
+    }
+
+    fn string_slot_push(&mut self, slot: &str) {
+        self.inst(&format!(
+            "call void @z_cleanup_push(ptr @z_string_drop_slot, ptr {slot})"
+        ));
+    }
+
+    fn string_assign(&mut self, target: &str, value: &str) {
+        self.inst(&format!(
+            "call void @z_string_assign(ptr {target}, ptr {value})"
+        ));
+    }
+
+    fn own_string(&mut self, value: String) -> Value {
+        let slot = self.temp("owned_string");
+        self.inst(&format!("{} = alloca ptr", slot));
+        self.inst(&format!("store ptr {}, ptr {}", value, slot));
+        self.string_slot_push(&slot);
+        Value {
+            repr: value,
+            ty: LlvmType::Ptr,
+        }
     }
 
     fn temp(&mut self, prefix: &str) -> String {

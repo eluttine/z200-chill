@@ -17,10 +17,12 @@ backend.
 - `IF` / `ELSE`
 - `CASE` with one or more selectors, ranges, typed labels, `ELSE`, and `(*)`
 - string variables and literals:
-  - assignment, concatenation, and `//:=`,
+  - ownership-aware assignment, concatenation, and `//:=`,
   - equality and ordering comparisons,
+  - cleanup of string locals, temporaries, string arrays, and module globals,
   - string arrays,
   - `READLINE`,
+  - `Z200C_RC_STATS=1` reporting through the runtime,
 - named structure modes:
   - scalar and nested structure fields,
   - field reads and writes,
@@ -50,8 +52,7 @@ procedures, and local declaration structure.
   structure equality
 - array parameters/results and array equality
 - text locations and formatting,
-- string ownership reclamation; LLVM concatenation and `READLINE` currently allocate
-  through the runtime without generated drops
+- string fields inside structures and early `EXIT`/scope-jump cleanup
 - `OUT` / `INOUT` / `LOC` parameters
 - exceptions and handlers
 - array/bounds/range checks beyond scalar integer overflow and division by zero

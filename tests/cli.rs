@@ -4033,6 +4033,91 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_reclaims_string_ownership() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-string-rc");
+    let package = "llvmstringrc";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL i INT;
+  DCL global CHARS INIT := "g";
+  DCL globals ARRAY(1:2) CHARS;
+
+  Join: PROC (x CHARS) RETURNS (CHARS);
+    DCL y CHARS;
+    y := x // "!";
+    RETURN y;
+  END Join;
+
+  global := global // "lobal";
+  globals(1) := global;
+  globals(2) := Join(global);
+
+  DO FOR i := 1 TO 20;
+    BEGIN
+      DCL s CHARS;
+      DCL t CHARS;
+      DCL a ARRAY(1:2) CHARS;
+      s := "a";
+      t := Join(s);
+      ASSERT t = "a!";
+      t //:= "?";
+      ASSERT t = "a!?";
+      a(1) := s // "1";
+      a(2) := t;
+      ASSERT a(1) = "a1";
+    END;
+  OD;
+  ASSERT globals(2) = "global!";
+  WRITELINE("llvm string rc ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_RC_STATS", "1")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("llvm string rc ok") && stdout.contains("live-payloads: 0"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn llvm_readline() {
     if !llvm_compiler_available() {
         return;
