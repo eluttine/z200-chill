@@ -788,6 +788,28 @@ impl<'a> Generator<'a> {
         match stmt {
             Stmt::Assign {
                 target:
+                    ir::AssignTarget::Slice {
+                        name,
+                        offset,
+                        count,
+                        ty,
+                    },
+                op,
+                value,
+                ..
+            } => {
+                if *op != crate::ast::AssignOp::Assign {
+                    return Err(
+                        "llvm backend: compound slice assignment is not supported yet".to_owned(),
+                    );
+                }
+                let Type::Array(array) = ty else {
+                    return Err("llvm backend: slice target requires an array".to_owned());
+                };
+                self.store_slice(name, *offset, *count, array, value)?;
+            }
+            Stmt::Assign {
+                target:
                     ir::AssignTarget::Field {
                         root,
                         indices,
@@ -1365,6 +1387,150 @@ impl<'a> Generator<'a> {
         Ok((result, field_ty))
     }
 
+    fn materialize_slice(
+        &mut self,
+        name: &str,
+        offset: i128,
+        count: i128,
+        array: &crate::types::ArrayType,
+    ) -> Result<Value, String> {
+        let source = self.location(name)?;
+        let (element, source_len) = source
+            .ty
+            .array_parts()
+            .ok_or_else(|| format!("llvm backend: `{name}` is not an array"))?;
+        let count = count.max(0) as usize;
+        let temp = self.temp("slice");
+        self.inst(&format!(
+            "{} = alloca [{} x {}]",
+            temp,
+            count,
+            element.text()
+        ));
+        for index in 0..count {
+            let source_pointer = self.temp("slice_src");
+            self.inst(&format!(
+                "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                source_pointer,
+                source_len,
+                element.text(),
+                source.symbol,
+                offset + index as i128
+            ));
+            let value = self.temp("slice_value");
+            self.inst(&format!(
+                "{} = load {}, ptr {}",
+                value,
+                element.text(),
+                source_pointer
+            ));
+            let target_pointer = self.temp("slice_dst");
+            self.inst(&format!(
+                "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                target_pointer,
+                count,
+                element.text(),
+                temp,
+                index
+            ));
+            self.inst(&format!(
+                "store {} {}, ptr {}",
+                element.text(),
+                value,
+                target_pointer
+            ));
+        }
+        let element_kind = llvm_array_element(array.element.ty(), self.modes)?;
+        Ok(Value {
+            repr: temp,
+            ty: LlvmType::Array(element_kind, count),
+        })
+    }
+
+    fn store_slice(
+        &mut self,
+        name: &str,
+        offset: i128,
+        count: i128,
+        array: &crate::types::ArrayType,
+        value: &ir::Expr,
+    ) -> Result<(), String> {
+        let target = self.location(name)?;
+        let (element, target_len) = target
+            .ty
+            .array_parts()
+            .ok_or_else(|| format!("llvm backend: `{name}` is not an array"))?;
+        let count = count.max(0) as usize;
+        if let ir::Expr::ArrayLiteral { values, .. } = value {
+            if values.len() != count {
+                return Err("llvm backend: array slice length mismatch".to_owned());
+            }
+            for (index, value) in values.iter().enumerate() {
+                let pointer = self.temp("slice_store_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                    pointer,
+                    target_len,
+                    element.text(),
+                    target.symbol,
+                    offset + index as i128
+                ));
+                let value = self.expr(value)?;
+                let value = self.convert(value, element.llvm_type())?;
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    element.text(),
+                    value.repr,
+                    pointer
+                ));
+            }
+            return Ok(());
+        }
+        let source = self.expr(value)?;
+        let (source_element, source_len) = source
+            .ty
+            .array_parts()
+            .ok_or_else(|| "llvm backend: slice assignment requires an array value".to_owned())?;
+        if source_element != element || source_len != count {
+            return Err("llvm backend: array slice mode mismatch".to_owned());
+        }
+        let _ = array;
+        for index in 0..count {
+            let source_pointer = self.temp("slice_copy_src");
+            self.inst(&format!(
+                "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                source_pointer,
+                source_len,
+                source_element.text(),
+                source.repr,
+                index
+            ));
+            let value = self.temp("slice_copy_value");
+            self.inst(&format!(
+                "{} = load {}, ptr {}",
+                value,
+                source_element.text(),
+                source_pointer
+            ));
+            let target_pointer = self.temp("slice_copy_dst");
+            self.inst(&format!(
+                "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                target_pointer,
+                target_len,
+                element.text(),
+                target.symbol,
+                offset + index as i128
+            ));
+            self.inst(&format!(
+                "store {} {}, ptr {}",
+                element.text(),
+                value,
+                target_pointer
+            ));
+        }
+        Ok(())
+    }
+
     fn array_index_pointer(
         &mut self,
         name: &str,
@@ -1515,10 +1681,46 @@ impl<'a> Generator<'a> {
                 ));
             }
             other => {
-                return Err(format!(
-                    "llvm backend: array value `{}` is not supported yet",
-                    expression_name(other)
-                ))
+                let value = self.expr(other)?;
+                let (source_element, source_len) = value.ty.array_parts().ok_or_else(|| {
+                    "llvm backend: array assignment requires an array value".to_owned()
+                })?;
+                if source_element != element || source_len != len {
+                    return Err("llvm backend: array assignment mode mismatch".to_owned());
+                }
+                for index in 0..len {
+                    let source_pointer = self.temp("array_copy_src");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        source_pointer,
+                        source_len,
+                        source_element.text(),
+                        value.repr,
+                        index
+                    ));
+                    let item = self.temp("array_copy_value");
+                    self.inst(&format!(
+                        "{} = load {}, ptr {}",
+                        item,
+                        source_element.text(),
+                        source_pointer
+                    ));
+                    let target_pointer = self.temp("array_copy_dst");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        target_pointer,
+                        len,
+                        element.text(),
+                        target,
+                        index
+                    ));
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        element.text(),
+                        item,
+                        target_pointer
+                    ));
+                }
             }
         }
         Ok(())
@@ -1768,6 +1970,17 @@ impl<'a> Generator<'a> {
                     ty: element_ty,
                 })
             }
+            ir::Expr::ArraySlice {
+                name,
+                offset,
+                count,
+                array,
+                ..
+            } => self.materialize_slice(name, *offset, *count, array),
+            ir::Expr::ArraySliceDynamic { .. } | ir::Expr::MultiArraySlice { .. } => Err(
+                "llvm backend: dynamic and multidimensional slices are not supported yet"
+                    .to_owned(),
+            ),
             ir::Expr::ArrayLiteral { .. } => Err(
                 "llvm backend: array literals are only supported in array assignment/initialization yet"
                     .to_owned(),

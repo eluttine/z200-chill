@@ -31,6 +31,8 @@ backend.
   - array literals and initializers,
   - indexed reads and writes,
   - whole-array copying,
+  - constant-bound one-dimensional slices,
+  - slice assignment targets,
   - runtime bounds checks,
 - `DO WHILE`, `DO FOR`, `DO FOR EVER`
 - unlabelled and labelled `EXIT`
@@ -44,7 +46,8 @@ procedures, and local declaration structure.
 
 ## Explicitly unsupported for now
 
-- array slices, sets, powersets, references, structure equality
+- dynamic and multidimensional slices, slice equality, sets, powersets, references,
+  structure equality
 - array parameters/results and array equality
 - text locations and formatting,
 - string ownership reclamation; LLVM concatenation and `READLINE` currently allocate

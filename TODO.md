@@ -111,7 +111,9 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
       bounds checks.
 - [x] LLVM named structures, nested fields, structure parameters/results, and arrays of
       structures.
-- [ ] LLVM string ownership cleanup, array slices, and exception-frame integration.
+- [x] LLVM constant-bound one-dimensional array slices and slice assignment.
+- [ ] LLVM string ownership cleanup, dynamic/multidimensional slices, and exception-frame
+      integration.
 - [ ] Arrays, slices, structures, strings, powersets, references, text.
 - [ ] Module linking, grants, and package ABI.
 - [ ] Exception frames and runtime range/overflow checks.

@@ -3846,6 +3846,76 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_constant_slices() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-slices");
+    let package = "llvmslice";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL a ARRAY(1:5) INT;
+  DCL b ARRAY(1:3) INT;
+  DCL c ARRAY(1:2) INT;
+  DCL p ARRAY(1:2) INT INIT := [9, 10];
+
+  a := [10, 20, 30, 40, 50];
+  b := a(2:4);
+  ASSERT b(1) = 20;
+  ASSERT b(3) = 40;
+  c := a(2 UP 2);
+  ASSERT c(2) = 30;
+  a(2:3) := p;
+  ASSERT a(2) = 9;
+  ASSERT a(3) = 10;
+  ASSERT a(4) = 40;
+  a(1:2) := b(2:3);
+  ASSERT a(1) = 30;
+  ASSERT a(2) = 40;
+  WRITELINE("llvm slices ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm slices ok
+"
+    );
+}
+
+#[test]
 fn llvm_array_bounds_fail_cleanly() {
     if !llvm_compiler_available() {
         return;
