@@ -112,11 +112,13 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
 - [x] LLVM named structures, nested fields, structure parameters/results, and arrays of
       structures.
 - [x] LLVM constant-bound one-dimensional array slices and slice assignment.
+- [x] LLVM references: address-of, dereference reads/writes, field/index selection
+      through references, `NULL` comparison, null checks, and `REF` parameters/results.
 - [x] LLVM string ownership cleanup for locals, temporaries, string arrays, procedure
       results, module globals, labelled exits, and loop exits.
 - [ ] LLVM structure-field string ownership, dynamic/multidimensional slices, and
       exception-frame integration.
-- [ ] Arrays, slices, structures, strings, powersets, references, text.
+- [ ] Arrays, slices, structures, strings, powersets, text.
 - [ ] Module linking, grants, and package ABI.
 - [ ] Exception frames and runtime range/overflow checks.
 - [ ] Moreta object layout, constructors/destructors, methods, and visibility.

@@ -29,6 +29,15 @@ backend.
   - whole-structure assignment,
   - structure parameters and results,
   - arrays of structures,
+- references (`REF M`):
+  - address-of variables, array elements, structure fields, and array elements of
+    structures,
+  - dereference reads and writes, including string targets,
+  - field and index selection through references (`r->.x`, `r->(i)`),
+  - equality comparison and `NULL`,
+  - runtime null-dereference checks,
+  - `REF` parameters and results,
+  - `REF` fields inside structures,
 - one- and multidimensional scalar arrays:
   - array literals and initializers,
   - indexed reads and writes,
@@ -48,8 +57,8 @@ procedures, and local declaration structure.
 
 ## Explicitly unsupported for now
 
-- dynamic and multidimensional slices, slice equality, sets, powersets, references,
-  structure equality
+- dynamic and multidimensional slices, slice equality, sets, powersets, structure
+  equality, arrays of references, and untyped `PTR` field selection
 - array parameters/results and array equality
 - text locations and formatting,
 - string fields inside structures

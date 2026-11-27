@@ -40,6 +40,7 @@ enum LlvmType {
     I64,
     Double,
     Ptr,
+    Ref,
     Struct(ModeId),
     Array(ArrayElement, usize),
 }
@@ -64,7 +65,7 @@ impl LlvmType {
             Self::I32 => "i32".to_owned(),
             Self::I64 => "i64".to_owned(),
             Self::Double => "double".to_owned(),
-            Self::Ptr => "ptr".to_owned(),
+            Self::Ptr | Self::Ref => "ptr".to_owned(),
             Self::Struct(id) => format!("%struct.{}", id.0),
             Self::Array(element, len) => format!("[{} x {}]", len, element.text()),
         }
@@ -163,7 +164,8 @@ pub fn generate(
     out.push_str("declare void @z_string_assign(ptr, ptr)\n");
     out.push_str("declare void @z_string_drop(ptr)\n");
     out.push_str("declare void @z_string_drop_slot(ptr)\n");
-    out.push_str("declare i64 @z_rc_live_count()\n\n");
+    out.push_str("declare i64 @z_rc_live_count()\n");
+    out.push_str("declare ptr @z_check_ref(ptr)\n\n");
 
     let mut globals = HashMap::new();
     let mut procs = HashMap::new();
@@ -412,6 +414,7 @@ fn collect_type(ty: &Type, modes: &ModeTable, out: &mut HashSet<ModeId>) -> Resu
         }
         Type::Array(array) => collect_type(&array.element.ty(), modes, out)?,
         Type::MultiArray(array) => collect_type(&array.element.ty(), modes, out)?,
+        Type::Ref(target) => collect_type(&target.ty(), modes, out)?,
         _ => {}
     }
     Ok(())
@@ -605,6 +608,8 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         Type::String | Type::BoundedString { .. } | Type::WString | Type::WBoundedString { .. } => {
             Ok(LlvmType::Ptr)
         }
+        Type::Ref(_) | Type::Ptr => Ok(LlvmType::Ref),
+        Type::Null => Ok(LlvmType::Ref),
         Type::Struct(id) => Ok(LlvmType::Struct(*id)),
         Type::Array(array) => {
             let element = llvm_array_element(array.element.ty(), modes)?;
@@ -906,6 +911,138 @@ impl<'a> Generator<'a> {
                     return Err("llvm backend: slice target requires an array".to_owned());
                 };
                 self.store_slice(name, *offset, *count, array, value)?;
+            }
+            Stmt::Assign {
+                target:
+                    ir::AssignTarget::DerefIndex {
+                        reference,
+                        indices,
+                        array,
+                        ty,
+                    },
+                op,
+                value,
+                ..
+            } => {
+                if *op != crate::ast::AssignOp::Assign {
+                    return Err(
+                        "llvm backend: compound dereference assignment is not supported yet"
+                            .to_owned(),
+                    );
+                }
+                let reference = self.expr(reference)?;
+                if reference.ty != LlvmType::Ref {
+                    return Err("llvm backend: indexed dereference requires a reference".to_owned());
+                }
+                let checked = self.temp("checked_ref");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    checked, reference.repr
+                ));
+                let base_ty = llvm_type(array, self.modes)?;
+                let pointer = self.pointer_index(checked, base_ty, indices, array)?;
+                let target = llvm_type(ty, self.modes)?;
+                let value = self.expr(value)?;
+                let value = self.convert(value, target)?;
+                if target == LlvmType::Ptr {
+                    self.string_assign(&pointer, &value.repr);
+                } else {
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        target.text(),
+                        value.repr,
+                        pointer
+                    ));
+                }
+            }
+            Stmt::Assign {
+                target:
+                    ir::AssignTarget::DerefField {
+                        reference,
+                        path,
+                        ty: _,
+                    },
+                op,
+                value,
+                ..
+            } => {
+                if *op != crate::ast::AssignOp::Assign {
+                    return Err(
+                        "llvm backend: compound dereference assignment is not supported yet"
+                            .to_owned(),
+                    );
+                }
+                let base_ty = match reference.ty() {
+                    Some(Type::Ref(target)) => llvm_type(&target.ty(), self.modes)?,
+                    Some(Type::Ptr) => {
+                        return Err(
+                            "llvm backend: PTR structure fields are not supported yet".to_owned()
+                        )
+                    }
+                    _ => return Err("llvm backend: dereference requires a reference".to_owned()),
+                };
+                let reference = self.expr(reference)?;
+                if reference.ty != LlvmType::Ref {
+                    return Err("llvm backend: dereference requires a reference".to_owned());
+                }
+                let mut pointer = self.temp("checked_ref");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    pointer, reference.repr
+                ));
+                let mut current = base_ty;
+                for field in path {
+                    let (next, field_ty) = self.field_pointer_from(pointer, current, field)?;
+                    pointer = next;
+                    current = field_ty;
+                }
+                let value = self.expr(value)?;
+                let value = self.convert(value, current)?;
+                if current == LlvmType::Ptr {
+                    self.string_assign(&pointer, &value.repr);
+                } else {
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        current.text(),
+                        value.repr,
+                        pointer
+                    ));
+                }
+            }
+            Stmt::Assign {
+                target: ir::AssignTarget::Deref { reference, ty },
+                op,
+                value,
+                ..
+            } => {
+                if *op != crate::ast::AssignOp::Assign {
+                    return Err(
+                        "llvm backend: compound dereference assignment is not supported yet"
+                            .to_owned(),
+                    );
+                }
+                let reference = self.expr(reference)?;
+                if reference.ty != LlvmType::Ref {
+                    return Err("llvm backend: dereference requires a reference".to_owned());
+                }
+                let checked = self.temp("checked_ref");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    checked, reference.repr
+                ));
+                let target = llvm_type(ty, self.modes)?;
+                let value = self.expr(value)?;
+                let value = self.convert(value, target)?;
+                if target == LlvmType::Ptr {
+                    self.string_assign(&checked, &value.repr);
+                } else {
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        target.text(),
+                        value.repr,
+                        checked
+                    ));
+                }
             }
             Stmt::Assign {
                 target:
@@ -1446,6 +1583,102 @@ impl<'a> Generator<'a> {
         result
     }
 
+    fn target_pointer(&mut self, target: &ir::AssignTarget) -> Result<String, String> {
+        match target {
+            ir::AssignTarget::Var(name) => Ok(self.location(name)?.symbol),
+            ir::AssignTarget::Index {
+                name,
+                indices,
+                array,
+                ..
+            } => self.array_index_pointer(name, indices, array),
+            ir::AssignTarget::Field {
+                root,
+                indices,
+                array,
+                path,
+                ..
+            } => {
+                let (mut pointer, mut current) = if indices.is_empty() {
+                    let location = self.location(root)?;
+                    (location.symbol, location.ty)
+                } else {
+                    let Some(array) = array else {
+                        return Err("llvm backend: missing array mode".to_owned());
+                    };
+                    let pointer = self.array_index_pointer(root, indices, array)?;
+                    let element = match array {
+                        Type::Array(array) => array.element.ty(),
+                        Type::MultiArray(array) => array.element.ty(),
+                        _ => {
+                            return Err(
+                                "llvm backend: structure field base is not an array".to_owned()
+                            )
+                        }
+                    };
+                    (pointer, llvm_type(&element, self.modes)?)
+                };
+                for field in path {
+                    let (next, field_ty) = self.field_pointer_from(pointer, current, field)?;
+                    pointer = next;
+                    current = field_ty;
+                }
+                Ok(pointer)
+            }
+            ir::AssignTarget::Deref { reference, .. } => Ok(self.expr(reference)?.repr),
+            ir::AssignTarget::DerefIndex {
+                reference,
+                indices,
+                array,
+                ..
+            } => {
+                let reference = self.expr(reference)?;
+                if reference.ty != LlvmType::Ref {
+                    return Err("llvm backend: indexed dereference requires a reference".to_owned());
+                }
+                let checked = self.temp("checked_ref");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    checked, reference.repr
+                ));
+                let base_ty = llvm_type(array, self.modes)?;
+                self.pointer_index(checked, base_ty, indices, array)
+            }
+            ir::AssignTarget::DerefField {
+                reference,
+                path,
+                ty: _,
+            } => {
+                let base_ty = match reference.ty() {
+                    Some(Type::Ref(target)) => llvm_type(&target.ty(), self.modes)?,
+                    Some(Type::Ptr) => {
+                        return Err(
+                            "llvm backend: PTR structure fields are not supported yet".to_owned()
+                        )
+                    }
+                    _ => return Err("llvm backend: dereference requires a reference".to_owned()),
+                };
+                let reference = self.expr(reference)?;
+                if reference.ty != LlvmType::Ref {
+                    return Err("llvm backend: dereference requires a reference".to_owned());
+                }
+                let mut pointer = self.temp("checked_ref");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    pointer, reference.repr
+                ));
+                let mut current = base_ty;
+                for field in path {
+                    let (next, field_ty) = self.field_pointer_from(pointer, current, field)?;
+                    pointer = next;
+                    current = field_ty;
+                }
+                Ok(pointer)
+            }
+            _ => Err("llvm backend: address-of target is not supported yet".to_owned()),
+        }
+    }
+
     fn location(&self, name: &str) -> Result<Local, String> {
         self.find_local(name)
             .or_else(|| {
@@ -1484,14 +1717,28 @@ impl<'a> Generator<'a> {
                 ..
             } => {
                 let pointer = self.array_index_pointer(name, indices, array)?;
-                let Type::Array(array) = array else {
-                    return Err(
-                        "llvm backend: multidimensional structure indexing is not supported yet"
-                            .to_owned(),
-                    );
+                let element = match array {
+                    Type::Array(array) => array.element.ty(),
+                    Type::MultiArray(array) => array.element.ty(),
+                    _ => {
+                        return Err("llvm backend: structure field base is not an array".to_owned())
+                    }
                 };
-                let ty = llvm_type(&array.element.ty(), self.modes)?;
+                let ty = llvm_type(&element, self.modes)?;
                 self.field_pointer_from(pointer, ty, field)
+            }
+            ir::Expr::Deref { base, ty, .. } => {
+                let reference = self.expr(base)?;
+                if reference.ty != LlvmType::Ref {
+                    return Err("llvm backend: dereference requires a reference".to_owned());
+                }
+                let checked = self.temp("checked_ref");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    checked, reference.repr
+                ));
+                let ty = llvm_type(ty, self.modes)?;
+                self.field_pointer_from(checked, ty, field)
             }
             _ => Err("llvm backend: field base is not supported yet".to_owned()),
         }
@@ -1677,6 +1924,17 @@ impl<'a> Generator<'a> {
         indices: &[Node],
         array: &Type,
     ) -> Result<String, String> {
+        let local = self.local(name)?;
+        self.pointer_index(local.symbol, local.ty, indices, array)
+    }
+
+    fn pointer_index(
+        &mut self,
+        base: String,
+        base_ty: LlvmType,
+        indices: &[Node],
+        array: &Type,
+    ) -> Result<String, String> {
         let (dims, element_type) = match array {
             Type::Array(array) => (vec![(array.low, array.high)], array.element.ty()),
             Type::MultiArray(array) => (
@@ -1695,11 +1953,9 @@ impl<'a> Generator<'a> {
                 dims.len()
             ));
         }
-        let local = self.local(name)?;
-        let (element, len) = local
-            .ty
+        let (element, len) = base_ty
             .array_parts()
-            .ok_or_else(|| format!("llvm backend: `{name}` is not an array"))?;
+            .ok_or_else(|| "llvm backend: index base is not an array".to_owned())?;
         let _ = element_type;
         let mut strides = vec![1i128; dims.len()];
         for index in (0..dims.len()).rev() {
@@ -1743,7 +1999,7 @@ impl<'a> Generator<'a> {
             pointer,
             len,
             element.text(),
-            local.symbol,
+            base,
             offset
         ));
         Ok(pointer)
@@ -2096,6 +2352,83 @@ impl<'a> Generator<'a> {
                     ty: LlvmType::Double,
                 })
             }
+            ir::Expr::Null { .. } => Ok(Value {
+                repr: "null".to_owned(),
+                ty: LlvmType::Ref,
+            }),
+            ir::Expr::AddressOf { target, .. } => {
+                let pointer = self.target_pointer(target)?;
+                Ok(Value {
+                    repr: pointer,
+                    ty: LlvmType::Ref,
+                })
+            }
+            ir::Expr::Deref { base, ty, .. } => {
+                let reference = self.expr(base)?;
+                if reference.ty != LlvmType::Ref {
+                    return Err("llvm backend: dereference requires a reference".to_owned());
+                }
+                let target = llvm_type(ty, self.modes)?;
+                let checked = self.temp("checked_ref");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    checked, reference.repr
+                ));
+                if matches!(target, LlvmType::Struct(_) | LlvmType::Array(_, _)) {
+                    return Ok(Value {
+                        repr: checked,
+                        ty: target,
+                    });
+                }
+                let tmp = self.temp("deref");
+                self.inst(&format!(
+                    "{} = load {}, ptr {}",
+                    tmp,
+                    target.text(),
+                    checked
+                ));
+                Ok(Value {
+                    repr: tmp,
+                    ty: target,
+                })
+            }
+            ir::Expr::DerefIndex {
+                reference,
+                indices,
+                array,
+                ty,
+                ..
+            } => {
+                let reference = self.expr(reference)?;
+                if reference.ty != LlvmType::Ref {
+                    return Err("llvm backend: indexed dereference requires a reference".to_owned());
+                }
+                let checked = self.temp("checked_ref");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    checked, reference.repr
+                ));
+                let base_ty = llvm_type(array, self.modes)?;
+                let pointer = self.pointer_index(checked, base_ty, indices, array)?;
+                let target = llvm_type(ty, self.modes)?;
+                if matches!(target, LlvmType::Struct(_) | LlvmType::Array(_, _)) {
+                    return Ok(Value {
+                        repr: pointer,
+                        ty: target,
+                    });
+                }
+                let tmp = self.temp("deref_index");
+                self.inst(&format!(
+                    "{} = load {}, ptr {}",
+                    tmp,
+                    target.text(),
+                    pointer
+                ));
+                Ok(Value {
+                    repr: tmp,
+                    ty: target,
+                })
+            }
             ir::Expr::Field {
                 base, field, ty, ..
             } => {
@@ -2187,6 +2520,24 @@ impl<'a> Generator<'a> {
             return Err("llvm backend: binary operand type mismatch".to_owned());
         }
         let tmp = self.temp("bin");
+        if ty == LlvmType::Ref {
+            if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                return Err(
+                    "llvm backend: only equality comparison is supported for references yet"
+                        .to_owned(),
+                );
+            }
+            let predicate = if op == BinaryOp::Eq { "eq" } else { "ne" };
+            let result = self.temp("ref_cmp");
+            self.inst(&format!(
+                "{} = icmp {} ptr {}, {}",
+                result, predicate, left.repr, right.repr
+            ));
+            return Ok(Value {
+                repr: result,
+                ty: LlvmType::I1,
+            });
+        }
         if ty == LlvmType::Ptr {
             match op {
                 BinaryOp::Concat => {
@@ -2429,9 +2780,9 @@ impl<'a> Generator<'a> {
                                 fmt, value.repr
                             ));
                         }
-                        LlvmType::Array(_, _) | LlvmType::Struct(_) => {
+                        LlvmType::Array(_, _) | LlvmType::Struct(_) | LlvmType::Ref => {
                             return Err(
-                                "llvm backend: arrays and structures cannot be passed to WRITE yet"
+                                "llvm backend: arrays, structures, and references cannot be passed to WRITE yet"
                                     .to_owned(),
                             )
                         }
@@ -2685,6 +3036,7 @@ fn zero(ty: LlvmType) -> String {
         LlvmType::I32 | LlvmType::I64 => "0".to_owned(),
         LlvmType::Double => "0.0".to_owned(),
         LlvmType::Ptr => "@str_empty".to_owned(),
+        LlvmType::Ref => "null".to_owned(),
         LlvmType::Struct(_) => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
     }

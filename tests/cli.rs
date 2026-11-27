@@ -3846,6 +3846,107 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_references() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-refs");
+    let package = "llvmrefs";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE Cell = STRUCT (value INT, next REF Cell);
+  DCL x INT;
+  DCL y INT;
+  DCL a ARRAY(1:2) INT;
+  DCL grid ARRAY(1:2, 1:2) Cell;
+  DCL p Cell;
+  DCL q Cell;
+  DCL r REF INT;
+  DCL rp REF Cell;
+  DCL ra REF ARRAY(1:2) INT;
+
+  Bump: PROC (v REF INT);
+    v-> := v-> + 1;
+  END Bump;
+
+  Id: PROC (v REF INT) RETURNS (REF INT);
+    RESULT v;
+  END Id;
+
+  r := ->x;
+  r-> := 5;
+  ASSERT x = 5;
+  ASSERT r-> = 5;
+  ASSERT r /= NULL;
+  ASSERT r = ->x;
+  Bump(r);
+  ASSERT x = 6;
+  r := Id(->y);
+  r-> := 9;
+  ASSERT y = 9;
+  r := ->a(2);
+  r-> := 4;
+  ASSERT a(2) = 4;
+  ra := ->a;
+  ASSERT ra->(2) = 4;
+  ra->(1) := 7;
+  ASSERT a(1) = 7;
+  rp := ->grid(2, 1);
+  rp->.value := 3;
+  ASSERT grid(2, 1).value = 3;
+
+  p.value := 1;
+  p.next := NULL;
+  q.value := 2;
+  q.next := NULL;
+  p.next := ->q;
+  ASSERT p.next /= NULL;
+  ASSERT p.next->.value = 2;
+  rp := ->p;
+  rp->.next->.value := 8;
+  ASSERT q.value = 8;
+  ASSERT rp->.next->.value = 8;
+  r := NULL;
+  ASSERT r = NULL;
+  WRITELINE("llvm refs ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "llvm refs ok\n");
+}
+
+#[test]
 fn llvm_compiles_constant_slices() {
     if !llvm_compiler_available() {
         return;
