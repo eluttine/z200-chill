@@ -4118,6 +4118,80 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_exit_cleanup_reclaims_strings() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-exit-cleanup");
+    let package = "llvmexitcleanup";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL i INT;
+  Outer: DO FOR i := 1 TO 5;
+    BEGIN
+      DCL s CHARS;
+      DCL t CHARS;
+      s := "a" // "b";
+      t := s // "c";
+      EXIT Outer;
+    END;
+  OD;
+  DO FOR i := 1 TO 5;
+    BEGIN
+      DCL s2 CHARS;
+      s2 := "c" // "d";
+      IF i = 2 THEN
+        EXIT;
+      FI;
+    END;
+  OD;
+  WRITELINE("llvm exit rc ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_RC_STATS", "1")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("llvm exit rc ok") && stdout.contains("live-payloads: 0"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn llvm_readline() {
     if !llvm_compiler_available() {
         return;

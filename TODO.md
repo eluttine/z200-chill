@@ -113,7 +113,7 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
       structures.
 - [x] LLVM constant-bound one-dimensional array slices and slice assignment.
 - [x] LLVM string ownership cleanup for locals, temporaries, string arrays, procedure
-      results, and module globals.
+      results, module globals, labelled exits, and loop exits.
 - [ ] LLVM structure-field string ownership, dynamic/multidimensional slices, and
       exception-frame integration.
 - [ ] Arrays, slices, structures, strings, powersets, references, text.

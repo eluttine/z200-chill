@@ -52,7 +52,7 @@ procedures, and local declaration structure.
   structure equality
 - array parameters/results and array equality
 - text locations and formatting,
-- string fields inside structures and early `EXIT`/scope-jump cleanup
+- string fields inside structures
 - `OUT` / `INOUT` / `LOC` parameters
 - exceptions and handlers
 - array/bounds/range checks beyond scalar integer overflow and division by zero

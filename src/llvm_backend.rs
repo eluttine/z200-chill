@@ -123,8 +123,8 @@ struct Generator<'a> {
     temp: usize,
     label: usize,
     strings: &'a mut Vec<(String, String)>,
-    break_labels: Vec<String>,
-    labels: Vec<(String, String)>,
+    break_labels: Vec<(String, String)>,
+    labels: Vec<(String, String, String)>,
     function_cleanup: Option<String>,
     scope_cleanup: Vec<String>,
 }
@@ -1192,25 +1192,28 @@ impl<'a> Generator<'a> {
                 ..
             } => self.case_stmt(selectors, alternatives, else_actions.as_deref())?,
             Stmt::Exit { label, .. } => {
-                let target = if let Some(label) = label {
+                let (target, mark) = if let Some(label) = label {
                     self.labels
                         .iter()
                         .rev()
-                        .find(|(name, _)| name == label)
-                        .map(|(_, target)| target.clone())
+                        .find(|(name, _, _)| name == label)
+                        .map(|(_, target, mark)| (target.clone(), mark.clone()))
                         .ok_or_else(|| format!("llvm backend: unknown labelled EXIT `{label}`"))?
                 } else {
                     self.break_labels.last().cloned().ok_or_else(|| {
                         "llvm backend: EXIT outside a loop is not supported yet".to_owned()
                     })?
                 };
+                self.cleanup_run(&mark);
                 self.br(&target);
             }
             Stmt::Labelled { label, action, .. } => {
                 let end = self.new_label("label_end");
-                self.labels.push((label.clone(), end.clone()));
+                let mark = self.cleanup_mark();
+                self.labels.push((label.clone(), end.clone(), mark.clone()));
                 self.stmt(action)?;
                 if !self.terminated {
+                    self.cleanup_run(&mark);
                     self.br(&end);
                 }
                 self.start_block(&end);
@@ -1903,7 +1906,8 @@ impl<'a> Generator<'a> {
 
     fn do_loop(&mut self, control: &DoControlIr, body: &[Stmt]) -> Result<(), String> {
         let end = self.new_label("loop_end");
-        self.break_labels.push(end.clone());
+        let loop_mark = self.cleanup_mark();
+        self.break_labels.push((end.clone(), loop_mark.clone()));
         match control {
             DoControlIr::While(condition) => {
                 let check = self.new_label("while_check");
@@ -1924,6 +1928,7 @@ impl<'a> Generator<'a> {
                     self.br(&check);
                 }
                 self.start_block(&end);
+                self.cleanup_run(&loop_mark);
             }
             DoControlIr::ForEver | DoControlIr::None => {
                 let inner = self.new_label("loop_body");
@@ -1936,6 +1941,7 @@ impl<'a> Generator<'a> {
                     self.br(&inner);
                 }
                 self.start_block(&end);
+                self.cleanup_run(&loop_mark);
             }
             DoControlIr::For {
                 counter,
@@ -2003,6 +2009,7 @@ impl<'a> Generator<'a> {
                         .insert(counter.clone(), previous);
                 }
                 self.start_block(&end);
+                self.cleanup_run(&loop_mark);
             }
         }
         self.break_labels.pop();
