@@ -116,8 +116,10 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
       through references, `NULL` comparison, null checks, and `REF` parameters/results.
 - [x] LLVM string ownership cleanup for locals, temporaries, string arrays, procedure
       results, module globals, labelled exits, and loop exits.
-- [ ] LLVM structure-field string ownership, dynamic/multidimensional slices, and
-      exception-frame integration.
+- [x] LLVM structure-field string ownership for field, whole-structure, and element
+      assignment, scope cleanup, array elements, and references.
+- [ ] LLVM dynamic/multidimensional slices, exception-frame integration, and
+      structure parameters/results with owned fields.
 - [ ] Arrays, slices, structures, strings, powersets, text.
 - [ ] Module linking, grants, and package ABI.
 - [ ] Exception frames and runtime range/overflow checks.

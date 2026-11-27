@@ -4134,6 +4134,102 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_reclaims_struct_string_ownership() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-struct-strings");
+    let package = "llvmstructstrings";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE Rec = STRUCT (name CHARS, age INT, tag CHARS);
+  NEWMODE Pair = STRUCT (a Rec, b Rec);
+  DCL r Rec;
+  DCL s Rec;
+  DCL p Pair;
+  DCL arr ARRAY(1:2) Rec;
+  DCL rp REF Rec;
+
+  r.name := "alice" // "!";
+  r.age := 30;
+  r.tag := "x";
+  ASSERT r.name = "alice!";
+  ASSERT r.tag = "x";
+
+  s := r;
+  ASSERT s.name = "alice!";
+  s.name := "bob";
+  ASSERT s.name = "bob";
+  ASSERT r.name = "alice!";
+  r.name := "carol";
+  ASSERT s.name = "bob";
+  ASSERT r.name = "carol";
+
+  p.a := r;
+  p.b := s;
+  ASSERT p.a.name = "carol";
+  ASSERT p.b.name = "bob";
+  p.a.name := "dave";
+  ASSERT r.name = "carol";
+
+  arr(1) := r;
+  arr(2) := s;
+  ASSERT arr(1).name = "carol";
+  ASSERT arr(2).name = "bob";
+  arr(1).name := "eve";
+  ASSERT r.name = "carol";
+  ASSERT arr(1).name = "eve";
+
+  rp := ->r;
+  ASSERT rp->.name = "carol";
+  rp->.name := "frank";
+  ASSERT r.name = "frank";
+  WRITELINE("llvm struct strings ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_RC_STATS", "1")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("llvm struct strings ok") && stdout.contains("live-payloads: 0"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn llvm_reclaims_string_ownership() {
     if !llvm_compiler_available() {
         return;

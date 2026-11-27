@@ -246,6 +246,7 @@ pub fn generate(
     let mut struct_list = struct_ids.into_iter().collect::<Vec<_>>();
     struct_list.sort_by_key(|id| id.0);
     emit_struct_types(&mut out, modes, &struct_list)?;
+    emit_struct_drop_functions(&mut out, modes, &struct_list)?;
 
     let mut strings = Vec::new();
     for (index, module) in &modules {
@@ -558,6 +559,132 @@ fn emit_struct_types(out: &mut String, modes: &ModeTable, ids: &[ModeId]) -> Res
     Ok(())
 }
 
+fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, String> {
+    match ty {
+        LlvmType::Ptr => Ok(true),
+        LlvmType::Struct(id) => {
+            for field in &modes.get(id).fields {
+                let field_ty = llvm_type(&field.ty, modes)?;
+                if llvm_type_owns(field_ty, modes)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        LlvmType::Array(element, _) => array_element_owns(element, modes),
+        _ => Ok(false),
+    }
+}
+
+fn array_element_owns(element: ArrayElement, modes: &ModeTable) -> Result<bool, String> {
+    match element {
+        ArrayElement::Ptr => Ok(true),
+        ArrayElement::Struct(id) => llvm_type_owns(LlvmType::Struct(id), modes),
+        _ => Ok(false),
+    }
+}
+
+fn emit_struct_drop_functions(
+    out: &mut String,
+    modes: &ModeTable,
+    ids: &[ModeId],
+) -> Result<(), String> {
+    for id in ids {
+        if !llvm_type_owns(LlvmType::Struct(*id), modes)? {
+            continue;
+        }
+        out.push_str(&format!(
+            "define internal void @z200_drop_struct_{}(ptr %value) {{\n",
+            id.0
+        ));
+        let fields = modes.get(*id).fields.clone();
+        for (index, field) in fields.iter().enumerate() {
+            let ty = llvm_type(&field.ty, modes)?;
+            let pointer = format!("%drop_field_{index}");
+            out.push_str(&format!(
+                "  {} = getelementptr %struct.{}, ptr %value, i32 0, i32 {}\n",
+                pointer, id.0, index
+            ));
+            let mut counter = 0usize;
+            emit_drop_value(out, &pointer, ty, modes, &mut counter, 1)?;
+        }
+        out.push_str("  ret void\n}\n\n");
+    }
+    Ok(())
+}
+
+fn emit_drop_value(
+    out: &mut String,
+    pointer: &str,
+    ty: LlvmType,
+    modes: &ModeTable,
+    counter: &mut usize,
+    indent: usize,
+) -> Result<(), String> {
+    let prefix = "  ".repeat(indent);
+    match ty {
+        LlvmType::Ptr => {
+            out.push_str(&format!(
+                "{prefix}call void @z_string_drop_slot(ptr {pointer})\n"
+            ));
+        }
+        LlvmType::Struct(id) => {
+            if llvm_type_owns(ty, modes)? {
+                out.push_str(&format!(
+                    "{prefix}call void @z200_drop_struct_{}(ptr {pointer})\n",
+                    id.0
+                ));
+            }
+        }
+        LlvmType::Array(element, len) => {
+            if !array_element_owns(element, modes)? {
+                return Ok(());
+            }
+            let id = *counter;
+            *counter += 1;
+            let limit = format!("%drop_i_{id}");
+            let cond = format!("drop_cond_{id}");
+            let body = format!("drop_body_{id}");
+            let end = format!("drop_end_{id}");
+            out.push_str(&format!("{prefix}{limit} = alloca i64\n"));
+            out.push_str(&format!("{prefix}store i64 0, ptr {limit}\n"));
+            out.push_str(&format!("{prefix}br label %{cond}\n"));
+            out.push_str(&format!("{cond}:\n"));
+            let current = format!("%drop_cur_{id}");
+            out.push_str(&format!("{prefix}{current} = load i64, ptr {limit}\n"));
+            let compare = format!("%drop_cmp_{id}");
+            out.push_str(&format!(
+                "{prefix}{compare} = icmp slt i64 {current}, {len}\n"
+            ));
+            out.push_str(&format!(
+                "{prefix}br i1 {compare}, label %{body}, label %{end}\n"
+            ));
+            out.push_str(&format!("{body}:\n"));
+            let element_pointer = format!("%drop_elem_{id}");
+            out.push_str(&format!(
+                "{prefix}{element_pointer} = getelementptr [{} x {}], ptr {pointer}, i64 0, i64 {current}\n",
+                len,
+                element.text()
+            ));
+            emit_drop_value(
+                out,
+                &element_pointer,
+                element.llvm_type(),
+                modes,
+                counter,
+                indent,
+            )?;
+            let next = format!("%drop_next_{id}");
+            out.push_str(&format!("{prefix}{next} = add i64 {current}, 1\n"));
+            out.push_str(&format!("{prefix}store i64 {next}, ptr {limit}\n"));
+            out.push_str(&format!("{prefix}br label %{cond}\n"));
+            out.push_str(&format!("{end}:\n"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn proc_signature(
     module: usize,
     proc_def: &ProcDef,
@@ -697,6 +824,9 @@ impl<'a> Generator<'a> {
                 } else if global.ty == LlvmType::Ptr {
                     let value = self.expr(&expr)?;
                     self.string_assign(&global.symbol, &value.repr);
+                } else if self.type_owns(global.ty)? {
+                    let symbol = global.symbol.clone();
+                    self.store_owned_value(&symbol, global.ty, &expr)?;
                 } else {
                     let value = self.expr(&expr)?;
                     let converted = self.convert(value, global.ty)?;
@@ -832,6 +962,13 @@ impl<'a> Generator<'a> {
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), zero(ty), symbol));
                 if ty == LlvmType::Ptr {
                     self.string_slot_push(&symbol);
+                } else if let LlvmType::Struct(id) = ty {
+                    if self.type_owns(ty)? {
+                        self.inst(&format!(
+                            "call void @z_cleanup_push(ptr @z200_drop_struct_{}, ptr {})",
+                            id.0, symbol
+                        ));
+                    }
                 } else if let Some((ArrayElement::Ptr, len)) = ty.array_parts() {
                     for index in 0..len {
                         let element = self.temp("str_array_slot");
@@ -840,6 +977,13 @@ impl<'a> Generator<'a> {
                             element, len, symbol, index
                         ));
                         self.string_slot_push(&element);
+                    }
+                } else if let Some((ArrayElement::Struct(id), _)) = ty.array_parts() {
+                    if self.type_owns(LlvmType::Struct(id))? {
+                        return Err(
+                            "llvm backend: arrays of structures with owned fields are not supported yet"
+                                .to_owned(),
+                        );
                     }
                 }
                 self.scopes.last_mut().expect("scope").insert(
@@ -942,11 +1086,11 @@ impl<'a> Generator<'a> {
                 let base_ty = llvm_type(array, self.modes)?;
                 let pointer = self.pointer_index(checked, base_ty, indices, array)?;
                 let target = llvm_type(ty, self.modes)?;
-                let value = self.expr(value)?;
-                let value = self.convert(value, target)?;
-                if target == LlvmType::Ptr {
-                    self.string_assign(&pointer, &value.repr);
+                if target == LlvmType::Ptr || self.type_owns(target)? {
+                    self.store_owned_value(&pointer, target, value)?;
                 } else {
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, target)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         target.text(),
@@ -996,11 +1140,11 @@ impl<'a> Generator<'a> {
                     pointer = next;
                     current = field_ty;
                 }
-                let value = self.expr(value)?;
-                let value = self.convert(value, current)?;
-                if current == LlvmType::Ptr {
-                    self.string_assign(&pointer, &value.repr);
+                if current == LlvmType::Ptr || self.type_owns(current)? {
+                    self.store_owned_value(&pointer, current, value)?;
                 } else {
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, current)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         current.text(),
@@ -1031,11 +1175,11 @@ impl<'a> Generator<'a> {
                     checked, reference.repr
                 ));
                 let target = llvm_type(ty, self.modes)?;
-                let value = self.expr(value)?;
-                let value = self.convert(value, target)?;
-                if target == LlvmType::Ptr {
-                    self.string_assign(&checked, &value.repr);
+                if target == LlvmType::Ptr || self.type_owns(target)? {
+                    self.store_owned_value(&checked, target, value)?;
                 } else {
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, target)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         target.text(),
@@ -1091,14 +1235,18 @@ impl<'a> Generator<'a> {
                 if current != expected {
                     return Err("llvm backend: field assignment type mismatch".to_owned());
                 }
-                let value = self.expr(value)?;
-                let value = self.convert(value, expected)?;
-                self.inst(&format!(
-                    "store {} {}, ptr {}",
-                    expected.text(),
-                    value.repr,
-                    pointer
-                ));
+                if expected == LlvmType::Ptr || self.type_owns(expected)? {
+                    self.store_owned_value(&pointer, expected, value)?;
+                } else {
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, expected)?;
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        expected.text(),
+                        value.repr,
+                        pointer
+                    ));
+                }
             }
             Stmt::Assign {
                 target:
@@ -1120,11 +1268,11 @@ impl<'a> Generator<'a> {
                 }
                 let pointer = self.array_index_pointer(name, indices, array)?;
                 let element_ty = llvm_type(ty, self.modes)?;
-                let value = self.expr(value)?;
-                let value = self.convert(value, element_ty)?;
-                if element_ty == LlvmType::Ptr {
-                    self.string_assign(&pointer, &value.repr);
+                if element_ty == LlvmType::Ptr || self.type_owns(element_ty)? {
+                    self.store_owned_value(&pointer, element_ty, value)?;
                 } else {
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, element_ty)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         element_ty.text(),
@@ -1149,6 +1297,21 @@ impl<'a> Generator<'a> {
                     }
                     self.store_array(&local.symbol, local.ty, value)?;
                     return Ok(());
+                }
+                if let LlvmType::Struct(_) = local.ty {
+                    if *op != crate::ast::AssignOp::Assign {
+                        return Err(
+                            "llvm backend: compound structure assignment is not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    if self.type_owns(local.ty)? {
+                        let value = self.expr(value)?;
+                        let value = self.convert(value, local.ty)?;
+                        let source = self.struct_value_pointer(value, local.ty)?;
+                        self.copy_struct(&local.symbol.clone(), &source, local.ty)?;
+                        return Ok(());
+                    }
                 }
                 if local.ty == LlvmType::Ptr {
                     if *op == crate::ast::AssignOp::Assign {
@@ -2437,12 +2600,6 @@ impl<'a> Generator<'a> {
                 if field_ty != expected {
                     return Err("llvm backend: field type mismatch".to_owned());
                 }
-                if matches!(field_ty, LlvmType::Struct(_)) {
-                    return Ok(Value {
-                        repr: pointer,
-                        ty: field_ty,
-                    });
-                }
                 let tmp = self.temp("field_load");
                 self.inst(&format!(
                     "{} = load {}, ptr {}",
@@ -2689,6 +2846,14 @@ impl<'a> Generator<'a> {
         let sig = self.resolve_proc(name)?;
         if sig.params.len() != args.len() {
             return Err("llvm backend: procedure argument count mismatch".to_owned());
+        }
+        for ty in sig.params.iter().chain(sig.result.iter()) {
+            if matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)? {
+                return Err(
+                    "llvm backend: structure parameters/results with owned fields are not supported yet"
+                        .to_owned(),
+                );
+            }
         }
         let mut lowered = Vec::new();
         for (arg, ty) in args.iter().zip(&sig.params) {
@@ -2939,6 +3104,146 @@ impl<'a> Generator<'a> {
         let name = format!("@str_{}", self.strings.len());
         self.strings.push((name.clone(), value.to_owned()));
         name
+    }
+
+    fn type_owns(&self, ty: LlvmType) -> Result<bool, String> {
+        match ty {
+            LlvmType::Ptr => Ok(true),
+            LlvmType::Struct(id) => {
+                for field in &self.modes.get(id).fields {
+                    let field_ty = llvm_type(&field.ty, self.modes)?;
+                    if self.type_owns(field_ty)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            LlvmType::Array(element, _) => self.array_element_owns(element),
+            _ => Ok(false),
+        }
+    }
+
+    fn array_element_owns(&self, element: ArrayElement) -> Result<bool, String> {
+        match element {
+            ArrayElement::Ptr => Ok(true),
+            ArrayElement::Struct(id) => self.type_owns(LlvmType::Struct(id)),
+            _ => Ok(false),
+        }
+    }
+
+    fn struct_value_pointer(&mut self, value: Value, ty: LlvmType) -> Result<String, String> {
+        let slot = self.temp("struct_value");
+        self.inst(&format!("{} = alloca {}", slot, ty.text()));
+        self.inst(&format!("store {} {}, ptr {}", ty.text(), value.repr, slot));
+        Ok(slot)
+    }
+
+    fn copy_struct(&mut self, target: &str, source: &str, ty: LlvmType) -> Result<(), String> {
+        let LlvmType::Struct(id) = ty else {
+            return Err("llvm backend: structure copy requires a structure".to_owned());
+        };
+        let fields = self
+            .modes
+            .get(id)
+            .fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect::<Vec<_>>();
+        for name in fields {
+            let (target_ptr, field_ty) = self.field_pointer_from(target.to_owned(), ty, &name)?;
+            let (source_ptr, _) = self.field_pointer_from(source.to_owned(), ty, &name)?;
+            self.copy_value_at(&target_ptr, &source_ptr, field_ty)?;
+        }
+        Ok(())
+    }
+
+    fn copy_value_at(&mut self, target: &str, source: &str, ty: LlvmType) -> Result<(), String> {
+        match ty {
+            LlvmType::Ptr => {
+                let value = self.temp("copy_string");
+                self.inst(&format!("{} = load ptr, ptr {}", value, source));
+                self.string_assign(target, &value);
+            }
+            LlvmType::Struct(_) => self.copy_struct(target, source, ty)?,
+            LlvmType::Array(element, len) if self.array_element_owns(element)? => {
+                for index in 0..len {
+                    let target_ptr = self.temp("copy_array_dst");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        target_ptr,
+                        len,
+                        element.text(),
+                        target,
+                        index
+                    ));
+                    let source_ptr = self.temp("copy_array_src");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        source_ptr,
+                        len,
+                        element.text(),
+                        source,
+                        index
+                    ));
+                    self.copy_element_at(&target_ptr, &source_ptr, element)?;
+                }
+            }
+            _ => {
+                let value = self.temp("copy_scalar");
+                self.inst(&format!("{} = load {}, ptr {}", value, ty.text(), source));
+                self.inst(&format!("store {} {}, ptr {}", ty.text(), value, target));
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_element_at(
+        &mut self,
+        target: &str,
+        source: &str,
+        element: ArrayElement,
+    ) -> Result<(), String> {
+        match element {
+            ArrayElement::Ptr => {
+                let value = self.temp("copy_string");
+                self.inst(&format!("{} = load ptr, ptr {}", value, source));
+                self.string_assign(target, &value);
+            }
+            ArrayElement::Struct(id) => self.copy_struct(target, source, LlvmType::Struct(id))?,
+            _ => {
+                let ty = element.llvm_type();
+                let value = self.temp("copy_scalar");
+                self.inst(&format!("{} = load {}, ptr {}", value, ty.text(), source));
+                self.inst(&format!("store {} {}, ptr {}", ty.text(), value, target));
+            }
+        }
+        Ok(())
+    }
+
+    fn store_owned_value(
+        &mut self,
+        target: &str,
+        ty: LlvmType,
+        value: &ir::Expr,
+    ) -> Result<(), String> {
+        let value = self.expr(value)?;
+        let value = self.convert(value, ty)?;
+        match ty {
+            LlvmType::Ptr => self.string_assign(target, &value.repr),
+            LlvmType::Struct(_) => {
+                let source = self.struct_value_pointer(value, ty)?;
+                self.copy_struct(target, &source, ty)?;
+            }
+            _ => {
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    ty.text(),
+                    value.repr,
+                    target
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn cleanup_mark(&mut self) -> String {

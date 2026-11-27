@@ -29,6 +29,8 @@ backend.
   - whole-structure assignment,
   - structure parameters and results,
   - arrays of structures,
+  - string fields with ownership-aware field, whole-structure, and element
+    assignment and scope cleanup,
 - references (`REF M`):
   - address-of variables, array elements, structure fields, and array elements of
     structures,
@@ -57,11 +59,12 @@ procedures, and local declaration structure.
 
 ## Explicitly unsupported for now
 
-- dynamic and multidimensional slices, slice equality, sets, powersets, structure
-  equality, arrays of references, and untyped `PTR` field selection
+- dynamic and multidimensional slices, slice equality, sets, and powersets
+- structure equality, arrays of references, and untyped `PTR` field selection
+- structure parameters/results with string fields, and arrays of structures with
+  string fields
 - array parameters/results and array equality
-- text locations and formatting,
-- string fields inside structures
+- text locations and formatting
 - `OUT` / `INOUT` / `LOC` parameters
 - exceptions and handlers
 - array/bounds/range checks beyond scalar integer overflow and division by zero
