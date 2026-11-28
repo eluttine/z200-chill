@@ -164,6 +164,8 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
 The interpreter remains the reference while native work proceeds.
 
 - [ ] Full coroutine-based main-process termination semantics.
+- [ ] Scheduler: starting a process that immediately delays must not prevent the main
+      process from starting later processes before deadlock is reported.
 - [ ] Arrays of references, nested references, and remaining reference-to-sub-location
       cases that are still deferred.
 - [ ] Moreta task/region object modes and generic region/process templates.
