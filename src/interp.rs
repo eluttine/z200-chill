@@ -389,8 +389,8 @@ pub fn run_checked(
         nested_scopes: HashMap::new(),
         exprs: lowered.exprs,
         bodies: lowered.bodies,
-        refs: Vec::new(),
-        ref_allocated: Vec::new(),
+        refs: Rc::new(RefCell::new(Vec::new())),
+        ref_allocated: Rc::new(RefCell::new(Vec::new())),
         self_cells: Vec::new(),
         self_modes: Vec::new(),
     };
@@ -1258,8 +1258,8 @@ struct Interpreter<'a> {
     scheduler: Rc<RefCell<ScheduleState>>,
     exprs: ir::ExprTable,
     bodies: ir::BodyTable,
-    refs: Vec<Option<RefSlot>>,
-    ref_allocated: Vec<bool>,
+    refs: Rc<RefCell<Vec<Option<RefSlot>>>>,
+    ref_allocated: Rc<RefCell<Vec<bool>>>,
     self_cells: Vec<VarCell>,
     self_modes: Vec<types::MoretaId>,
 }
@@ -4404,16 +4404,21 @@ impl<'a> Interpreter<'a> {
                                 "EMPTY: TERMINATE of NULL",
                             ));
                         };
-                        if !self.ref_allocated.get(*handle).copied().unwrap_or(false) {
+                        if !self
+                            .ref_allocated
+                            .borrow()
+                            .get(*handle)
+                            .copied()
+                            .unwrap_or(false)
+                        {
                             return Err(Error::coded(
                                 "E0507",
                                 *span,
                                 "TERMINATE requires an allocated reference value",
                             ));
                         }
-                        if let Some(RefSlot::Cell(cell)) =
-                            self.refs.get(*handle).and_then(Clone::clone)
-                        {
+                        let slot = self.refs.borrow().get(*handle).cloned().flatten();
+                        if let Some(RefSlot::Cell(cell)) = slot {
                             let (value, ty) = {
                                 let var = cell.borrow();
                                 (var.value.clone(), var.ty)
@@ -4435,7 +4440,7 @@ impl<'a> Interpreter<'a> {
                             }
                             write_var_value(&mut cell.borrow_mut(), Value::Undefined);
                         }
-                        if let Some(slot) = self.refs.get_mut(*handle) {
+                        if let Some(slot) = self.refs.borrow_mut().get_mut(*handle) {
                             *slot = None;
                         }
                         Ok(Value::Undefined)
@@ -6667,26 +6672,37 @@ impl<'a> Interpreter<'a> {
     }
 
     fn intern_ref(&mut self, cell: VarCell, allocated: bool) -> usize {
-        if let Some(index) = self.refs.iter().position(|slot| {
+        let existing = self.refs.borrow().iter().position(|slot| {
             slot.as_ref().is_some_and(
                 |slot| matches!(slot, RefSlot::Cell(existing) if Rc::ptr_eq(existing, &cell)),
             )
-        }) {
+        });
+        if let Some(index) = existing {
             if allocated {
-                self.ref_allocated[index] = true;
+                if let Some(flag) = self.ref_allocated.borrow_mut().get_mut(index) {
+                    *flag = true;
+                }
             }
             return index;
         }
-        let index = self.refs.len();
-        self.refs.push(Some(RefSlot::Cell(cell)));
-        self.ref_allocated.push(allocated);
+        let index = {
+            let mut refs = self.refs.borrow_mut();
+            let index = refs.len();
+            refs.push(Some(RefSlot::Cell(cell)));
+            index
+        };
+        self.ref_allocated.borrow_mut().push(allocated);
         index
     }
 
     fn intern_slot(&mut self, slot: RefSlot) -> usize {
-        let index = self.refs.len();
-        self.refs.push(Some(slot));
-        self.ref_allocated.push(false);
+        let index = {
+            let mut refs = self.refs.borrow_mut();
+            let index = refs.len();
+            refs.push(Some(slot));
+            index
+        };
+        self.ref_allocated.borrow_mut().push(false);
         index
     }
 
@@ -6766,11 +6782,15 @@ impl<'a> Interpreter<'a> {
 
     fn eval_reference(&mut self, reference: &ir::Node, span: Span) -> Result<RefSlot, Error> {
         match self.eval_ir(reference)? {
-            Value::Ref(Some(handle)) => {
-                self.refs.get(handle).and_then(Clone::clone).ok_or_else(|| {
+            Value::Ref(Some(handle)) => self
+                .refs
+                .borrow()
+                .get(handle)
+                .cloned()
+                .flatten()
+                .ok_or_else(|| {
                     Error::exception("EMPTY", span, "EMPTY: reference lifetime has ended")
-                })
-            }
+                }),
             Value::Ref(None) => Err(Error::exception("EMPTY", span, "EMPTY: NULL reference")),
             _ => Err(Error::coded("E0507", span, "expected a reference value")),
         }
@@ -7496,8 +7516,8 @@ impl<'a> Interpreter<'a> {
             nested_scopes: self.nested_scopes.clone(),
             exprs: self.exprs.clone(),
             bodies: self.bodies.clone(),
-            refs: Vec::new(),
-            ref_allocated: Vec::new(),
+            refs: Rc::clone(&self.refs),
+            ref_allocated: Rc::clone(&self.ref_allocated),
             self_cells: Vec::new(),
             self_modes: Vec::new(),
         }
