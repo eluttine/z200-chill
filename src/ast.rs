@@ -3,6 +3,8 @@ use crate::lexer::Span;
 #[derive(Debug, Clone)]
 pub struct Program {
     pub modules: Vec<Module>,
+    /// Top-level `SYNMODE`/`NEWMODE` program units.
+    pub mode_declarations: Vec<ModeDefinition>,
     /// Remote program units parsed from `REMOTE`/`SPEC REMOTE`.
     pub remotes: Vec<RemoteUnit>,
     pub generic_modules: Vec<GenericModuleTemplate>,
@@ -194,6 +196,7 @@ pub struct GenericProcInstance {
 #[derive(Debug, Clone)]
 pub struct ModeDefinition {
     pub name: String,
+    pub is_synmode: bool,
     pub body: ModeDefinitionBody,
     pub span: Span,
 }

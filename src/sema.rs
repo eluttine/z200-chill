@@ -153,6 +153,19 @@ pub fn analyze_with_externals(
     profile: WidthProfile,
     external: &[program::ExternalInterface],
 ) -> CheckResult {
+    if let Some(mode) = program.mode_declarations.first() {
+        return CheckResult {
+            diagnostics: vec![Diagnostic::new(
+                "E0409",
+                Some(mode.span),
+                "top-level mode definitions are not supported yet",
+            )],
+            types: HashMap::new(),
+            resolutions: HashMap::new(),
+            labelled_tuples: HashMap::new(),
+            imports: HashMap::new(),
+        };
+    }
     let program = match program::normalize(program) {
         Ok(program) => program,
         Err(error) => {

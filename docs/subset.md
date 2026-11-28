@@ -861,6 +861,11 @@ generic declarations) considered to be enclosed in an **imaginary outermost proc
 Module-level actions execute when that reach is entered. There is no `main` function in
 the language.
 
+Top-level `SYNMODE`/`NEWMODE` program units are parsed and preserved in
+`Program.mode_declarations`. Their checker support is not implemented yet: `z200c check`
+reports `E0409: top-level mode definitions are not supported yet` after parsing. This is
+the first stage of supporting module and region mode definitions at program scope.
+
 ---
 
 ## 8. Exact semantics of `examples/procedures/src/main.ch`

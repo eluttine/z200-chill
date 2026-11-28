@@ -384,6 +384,7 @@ struct LoadedPackage {
 struct Loader {
     source_map: SourceMap,
     modules: Vec<crate::ast::Module>,
+    mode_declarations: Vec<crate::ast::ModeDefinition>,
     package_dirs: Vec<std::path::PathBuf>,
     package_pieces: Vec<std::collections::HashMap<String, std::path::PathBuf>>,
     piece_visiting: HashSet<std::path::PathBuf>,
@@ -412,6 +413,7 @@ fn load_package(target: &Path, link_grant_sources: bool) -> Result<LoadedPackage
     let mut loader = Loader {
         source_map: SourceMap::default(),
         modules: Vec::new(),
+        mode_declarations: Vec::new(),
         package_dirs: Vec::new(),
         package_pieces: Vec::new(),
         piece_visiting: HashSet::new(),
@@ -432,6 +434,7 @@ fn load_package(target: &Path, link_grant_sources: bool) -> Result<LoadedPackage
         token_count: loader.token_count,
         program: Program {
             modules: loader.modules,
+            mode_declarations: loader.mode_declarations,
             remotes: Vec::new(),
             generic_modules: Vec::new(),
             generic_module_instances: Vec::new(),
@@ -470,6 +473,7 @@ fn load_script(target: &Path) -> Result<LoadedPackage, String> {
     let mut loader = Loader {
         source_map: SourceMap::default(),
         modules: Vec::new(),
+        mode_declarations: Vec::new(),
         package_dirs: vec![package_dir.clone()],
         package_pieces: vec![std::collections::HashMap::new()],
         piece_visiting: HashSet::new(),
@@ -490,6 +494,7 @@ fn load_script(target: &Path) -> Result<LoadedPackage, String> {
         token_count: loader.token_count,
         program: Program {
             modules: loader.modules,
+            mode_declarations: loader.mode_declarations,
             remotes: Vec::new(),
             generic_modules: Vec::new(),
             generic_module_instances: Vec::new(),
@@ -601,11 +606,12 @@ impl Loader {
             self.source_map
                 .format_diagnostic(error.code, error.span, &error.message)
         })?;
-        let mut modules = self.expand_program(program, path, package, package_name)?;
+        let (mut modules, modes) = self.expand_program(program, path, package, package_name)?;
         for module in &mut modules {
             assign_package(module, package, package_name);
         }
         self.modules.extend(modules);
+        self.mode_declarations.extend(modes);
         Ok(())
     }
 
@@ -615,19 +621,20 @@ impl Loader {
         containing: &Path,
         package: usize,
         package_name: &str,
-    ) -> Result<Vec<crate::ast::Module>, String> {
+    ) -> Result<(Vec<crate::ast::Module>, Vec<crate::ast::ModeDefinition>), String> {
         let program = crate::program::normalize(&program).map_err(|error| {
             self.source_map
                 .format_diagnostic(error.code, error.span, &error.message)
         })?;
         let mut modules = program.modules;
+        let modes = program.mode_declarations;
         for module in &mut modules {
             self.expand_module_contexts(module, containing, package)?;
         }
         for remote in program.remotes {
             modules.extend(self.expand_remote(remote, containing, package, package_name)?);
         }
-        Ok(modules)
+        Ok((modules, modes))
     }
 
     fn expand_module_contexts(
@@ -852,9 +859,9 @@ impl Loader {
                     canonical.display()
                 ));
             }
-            if piece.modules.len() != 1 {
+            if piece.modules.len() != 1 || !piece.mode_declarations.is_empty() {
                 return Err(format!(
-                    "error[E0700]: piece {} must contain exactly one program unit",
+                    "error[E0700]: piece {} must contain exactly one module program unit",
                     canonical.display()
                 ));
             }

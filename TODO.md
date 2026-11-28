@@ -47,6 +47,10 @@ subset and exercise the same typed information the LLVM backend will need.
 - [x] Reduce the exported runtime ABI to generated-code operations and replace direct
       global-state access with accessor functions.
 - [ ] Freeze the exported runtime ABI and optionally add a shared-library form.
+- [x] Parse top-level `SYNMODE`/`NEWMODE` program units into `Program.mode_declarations`;
+      the checker reports `E0409` until semantics are implemented.
+- [ ] Register top-level module/region mode definitions in a program-global mode scope
+      and pair SPEC/BODY units.
 
 ## 2. C backend stop line
 

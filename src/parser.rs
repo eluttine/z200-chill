@@ -89,10 +89,15 @@ const MAX_NESTING_DEPTH: usize = 128;
 impl<'a> Parser<'a> {
     fn parse_program(&mut self) -> Result<Program, Error> {
         let mut modules = Vec::new();
+        let mut mode_declarations = Vec::new();
         let mut remotes = Vec::new();
         let mut generic_modules = Vec::new();
         let mut generic_module_instances = Vec::new();
         while !self.at_end() {
+            if self.at_keyword(Keyword::NewMode) || self.at_keyword(Keyword::SynMode) {
+                mode_declarations.push(self.parse_mode_definition()?);
+                continue;
+            }
             if self.at_context_module_remote() {
                 remotes.push(self.parse_context_module_remote()?);
                 continue;
@@ -111,6 +116,7 @@ impl<'a> Parser<'a> {
             }
         }
         if modules.is_empty()
+            && mode_declarations.is_empty()
             && remotes.is_empty()
             && generic_modules.is_empty()
             && generic_module_instances.is_empty()
@@ -119,6 +125,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Program {
             modules,
+            mode_declarations,
             remotes,
             generic_modules,
             generic_module_instances,
@@ -1004,6 +1011,7 @@ impl<'a> Parser<'a> {
 
     fn parse_mode_definition(&mut self) -> Result<ModeDefinition, Error> {
         let start = self.current_span();
+        let is_synmode = self.at_keyword(Keyword::SynMode);
         self.advance(); // NEWMODE or SYNMODE
         let (name, _) = self.expect_identifier()?;
         self.expect_equal()?;
@@ -1036,6 +1044,7 @@ impl<'a> Parser<'a> {
         let end = self.expect_semicolon()?;
         Ok(ModeDefinition {
             name,
+            is_synmode,
             body,
             span: Span::new(self.source, start.start, end.end),
         })
