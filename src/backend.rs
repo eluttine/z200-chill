@@ -1015,6 +1015,13 @@ impl Generator<'_> {
         Ok(())
     }
 
+    fn range_bounds_for(&self, expr: &Expr) -> Option<(i128, i128)> {
+        match self.check.types.get(&expr.span()) {
+            Some(Type::Range { low, high }) => Some((*low, *high)),
+            _ => None,
+        }
+    }
+
     fn emit_struct_literal(
         &mut self,
         out: &mut String,
@@ -1132,7 +1139,10 @@ impl Generator<'_> {
                 }
                 let (code, value_kind) = self.emit_expr(&init.value)?;
                 if let Kind::Int(kind) = info.kind {
-                    let code = self.checked_int(&code, kind)?;
+                    let mut code = self.checked_int(&code, kind)?;
+                    if let Some(bounds) = var.mode.range {
+                        code = format!("z_check_range({code}, {}, {})", bounds.low, bounds.high);
+                    }
                     self.line(out, &format!("{} = {code};", info.c_name));
                 } else if let Kind::Text { length, .. } = info.kind {
                     self.emit_text_store(out, &info.c_name, length, &code, value_kind)?;
@@ -1421,7 +1431,14 @@ impl Generator<'_> {
                                     ));
                                 }
                                 if let Kind::Int(int_kind) = kind {
-                                    self.checked_int(&code, int_kind)?
+                                    let mut code = self.checked_int(&code, int_kind)?;
+                                    if let Some(bounds) = var.mode.range {
+                                        code = format!(
+                                            "z_check_range({code}, {}, {})",
+                                            bounds.low, bounds.high
+                                        );
+                                    }
+                                    code
                                 } else {
                                     code
                                 }
@@ -2534,7 +2551,8 @@ impl Generator<'_> {
         }
         let (code, value_kind) = self.emit_expr(value)?;
         if let Kind::Int(kind) = target_kind {
-            let result = match op {
+            let range = self.range_bounds_for(target);
+            let mut result = match op {
                 AssignOp::Assign => self.checked_int(&code, kind)?,
                 AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div => {
                     let function = match op {
@@ -2552,6 +2570,9 @@ impl Generator<'_> {
                     )
                 }
             };
+            if let Some((low, high)) = range {
+                result = format!("z_check_range({result}, {low}, {high})");
+            }
             self.line(out, &format!("{target_code} = {result};"));
             return Ok(());
         }
@@ -4622,6 +4643,7 @@ fn kind_from_type(ty: Type) -> Result<Kind, String> {
     match ty {
         Type::Int(kind) => Ok(Kind::Int(kind)),
         Type::IntLiteral => Ok(Kind::Int(IntKind::Long)),
+        Type::Range { .. } => Ok(Kind::Int(IntKind::Long)),
         Type::Float => Ok(Kind::Float),
         Type::Bool => Ok(Kind::Bool),
         Type::Set(_) => Ok(Kind::Int(IntKind::Long)),

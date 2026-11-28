@@ -3518,6 +3518,90 @@ END M;
 }
 
 #[test]
+fn range_modes_compile_native() {
+    let dir = TempDir::new("z200c-range-native");
+    let package = "z200crangenative";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL x RANGE(0:5);
+  DCL y RANGE(0:5) INIT := 2;
+  x := 3;
+  x +:= 1;
+  ASSERT x = 4;
+  ASSERT y = 2;
+  WRITELINE("range native ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "range native ok\n");
+}
+
+#[test]
+fn range_bounds_fail_native() {
+    let dir = TempDir::new("z200c-range-native-fail");
+    let package = "z200crangenativefail";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL x RANGE(0:5);
+  x := 6;
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    assert!(output.status.success());
+    let binary = dir.join(format!("target/z200c/{package}"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("RANGEFAIL"),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn synonym_constants_compile() {
     let dir = TempDir::new("z200c-synonyms");
     let package = "z200csynonyms";

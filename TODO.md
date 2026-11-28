@@ -58,7 +58,8 @@ subset and exercise the same typed information the LLVM backend will need.
 - [x] Implement `RANGE(low:high)` typing and interpreter runtime bounds checks.
 - [x] Implement structure literals in field order across the checker, interpreter,
       C backend, and LLVM backend.
-- [ ] Add native C/LLVM runtime bounds checks for `RANGE` modes.
+- [x] Add C backend runtime bounds checks for variable, field, and initializer storage.
+- [ ] Add LLVM `RANGE` runtime checks and range-valued procedure boundary checks.
 - [ ] Implement non-integer `SYN` constants and `REIMPLEMENT` dispatch.
 - [x] Normalize and pair top-level module/region mode SPEC/BODY units, register them in
       a program-global mode scope, and accept `SEIZE` of globally visible modes in the

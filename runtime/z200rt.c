@@ -222,6 +222,13 @@ int64_t z_check_int(int64_t value, int64_t low, int64_t high) {
     return value;
 }
 
+int64_t z_check_range(int64_t value, int64_t low, int64_t high) {
+    if (value < low || value > high) {
+        z_fail("RANGEFAIL", "integer value does not fit its RANGE mode");
+    }
+    return value;
+}
+
 void *z_check_ref(const void *pointer) {
     if (pointer == NULL) { z_fail("EMPTY", "NULL dereference"); }
     return (void *)pointer;

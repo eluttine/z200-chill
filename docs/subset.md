@@ -871,8 +871,9 @@ still reject top-level mode execution until their object dispatch is implemented
 
 Integer `SYN name [mode] = constant;` declarations are evaluated by the checker and
 usable in expressions and in static array bounds. `RANGE(low:high)` is supported by the
-checker and the interpreter, including runtime `RANGEFAIL` checks on assignment; native
-C/LLVM backends still reject range modes until they emit the same runtime checks.
+checker and the interpreter, including runtime `RANGEFAIL` checks on assignment. The C
+backend emits the same checks for variable, field, and initializer storage; LLVM and
+range-valued procedure boundaries still reject or defer these checks.
 Non-integer synonym values remain unsupported. The `REIMPLEMENT` procedure/process
 attribute is parsed but its dispatch semantics are not implemented. Mode-qualified calls
 and names such as `Base!Push(x)` are parsed and report `E0409` until base-mode component
