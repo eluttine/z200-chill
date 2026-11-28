@@ -718,12 +718,6 @@ fn proc_signature(
 ) -> Result<ProcSig, String> {
     let mut params = Vec::new();
     for param in &proc_def.params {
-        if param.passing != Passing::In {
-            return Err(format!(
-                "llvm backend: procedure `{}`: only IN parameters are supported yet",
-                proc_def.name
-            ));
-        }
         params.push(llvm_type(
             &resolve_mode(&param.mode, module_modes, module)?,
             modes,
@@ -897,8 +891,9 @@ impl<'a> Generator<'a> {
         self.return_label = self.new_label("ret");
         let mut param_texts = Vec::new();
         for (param, ty) in proc_def.params.iter().zip(&sig.params) {
-            let pointer =
-                ty.is_array() || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?);
+            let pointer = ty.is_array()
+                || param.passing != Passing::In
+                || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?);
             let text = if pointer { "ptr".to_owned() } else { ty.text() };
             param_texts.push(format!("{} %arg_{}", text, ident(&param.name)));
         }
@@ -931,7 +926,10 @@ impl<'a> Generator<'a> {
             }
         }
         for (param, ty) in proc_def.params.iter().zip(&sig.params) {
-            if ty.is_array() || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?) {
+            if ty.is_array()
+                || param.passing != Passing::In
+                || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?)
+            {
                 self.scopes.last_mut().expect("scope").insert(
                     param.name.clone(),
                     Local {
@@ -1859,6 +1857,53 @@ impl<'a> Generator<'a> {
             result = tmp;
         }
         result
+    }
+
+    fn expr_location_pointer(&mut self, expr: &ir::Expr) -> Result<String, String> {
+        match expr {
+            ir::Expr::Name { name, .. } => Ok(self.location(name)?.symbol),
+            ir::Expr::Field { base, field, .. } => {
+                let (pointer, _) = self.field_pointer(base, field)?;
+                Ok(pointer)
+            }
+            ir::Expr::Index {
+                name,
+                indices,
+                array,
+                ..
+            } => self.array_index_pointer(name, indices, array),
+            ir::Expr::Deref { base, .. } => {
+                let reference = self.expr(base)?;
+                if reference.ty != LlvmType::Ref {
+                    return Err("llvm backend: dereference requires a reference".to_owned());
+                }
+                let checked = self.temp("checked_ref");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    checked, reference.repr
+                ));
+                Ok(checked)
+            }
+            ir::Expr::DerefIndex {
+                reference,
+                indices,
+                array,
+                ..
+            } => {
+                let reference = self.expr(reference)?;
+                if reference.ty != LlvmType::Ref {
+                    return Err("llvm backend: indexed dereference requires a reference".to_owned());
+                }
+                let checked = self.temp("checked_ref");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    checked, reference.repr
+                ));
+                let base_ty = llvm_type(array, self.modes)?;
+                self.pointer_index(checked, base_ty, indices, array)
+            }
+            _ => Err("llvm backend: OUT, INOUT, and LOC arguments must be locations".to_owned()),
+        }
     }
 
     fn target_pointer(&mut self, target: &ir::AssignTarget) -> Result<String, String> {
@@ -3671,9 +3716,6 @@ impl<'a> Generator<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Node], passing: &[Passing]) -> Result<Value, String> {
-        if passing.iter().any(|passing| *passing != Passing::In) {
-            return Err("llvm backend: only IN procedure arguments are supported yet".to_owned());
-        }
         let sig = self.resolve_proc(name)?;
         if sig.params.len() != args.len() {
             return Err("llvm backend: procedure argument count mismatch".to_owned());
@@ -3710,8 +3752,19 @@ impl<'a> Generator<'a> {
         if let Some((slot, _)) = &result_slot {
             lowered.push(format!("ptr {}", slot));
         }
-        for (arg, ty) in args.iter().zip(&sig.params) {
+        for ((arg, ty), passing) in args.iter().zip(&sig.params).zip(passing) {
             if let Some((element, len)) = ty.array_parts() {
+                if *passing != Passing::In
+                    && matches!(
+                        arg.as_ref(),
+                        ir::Expr::ArrayLiteral { .. } | ir::Expr::MultiArrayLiteral { .. }
+                    )
+                {
+                    return Err(
+                        "llvm backend: array literals cannot be passed to OUT, INOUT, or LOC parameters"
+                            .to_owned(),
+                    );
+                }
                 let value = self.array_value(arg, *ty)?;
                 let data = match value.ty {
                     LlvmType::Array(source_element, source_len) => {
@@ -3730,6 +3783,11 @@ impl<'a> Generator<'a> {
                     _ => return Err("llvm backend: array argument expected".to_owned()),
                 };
                 lowered.push(format!("ptr {}", data));
+                continue;
+            }
+            if *passing != Passing::In {
+                let pointer = self.expr_location_pointer(arg)?;
+                lowered.push(format!("ptr {}", pointer));
                 continue;
             }
             if matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)? {

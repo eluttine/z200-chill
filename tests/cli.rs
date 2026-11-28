@@ -4637,6 +4637,164 @@ END M;
 }
 
 #[test]
+fn llvm_parameter_passing_modes() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-passing");
+    let package = "llvmpassing";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE Rec = STRUCT (name CHARS, x INT);
+  DCL a INT INIT := 10;
+  DCL b INT;
+  DCL c INT INIT := 1;
+  DCL s CHARS INIT := "hi";
+  DCL t CHARS;
+  DCL r Rec;
+  DCL arr ARRAY(1:3) INT;
+  DCL idx INT INIT := 2;
+
+  Inc: PROC (x INT INOUT);
+    x := x + 1;
+  END Inc;
+
+  Assign: PROC (x INT OUT);
+    DCL v INT;
+    v := 42;
+    x := v;
+  END Assign;
+
+  Bump: PROC (x INT LOC);
+    x := x + 5;
+  END Bump;
+
+  Swap: PROC (x INT INOUT, y INT INOUT);
+    DCL tmp INT;
+    tmp := x;
+    x := y;
+    y := tmp;
+  END Swap;
+
+  StrAssign: PROC (x CHARS OUT);
+    x := "out";
+  END StrAssign;
+
+  StrAppend: PROC (x CHARS INOUT);
+    x := x // "!";
+  END StrAppend;
+
+  StrLoc: PROC (x CHARS LOC);
+    x := "loc";
+  END StrLoc;
+
+  Fill: PROC (v Rec OUT);
+    v.name := "filled";
+    v.x := 9;
+  END Fill;
+
+  Rename: PROC (v Rec INOUT);
+    v.name := v.name // "-io";
+  END Rename;
+
+  RenameLoc: PROC (v Rec LOC);
+    v.name := v.name // "-loc";
+  END RenameLoc;
+
+  Zero: PROC (v ARRAY(1:3) INT OUT);
+    v(1) := 0;
+    v(2) := 0;
+    v(3) := 0;
+  END Zero;
+
+  SetOne: PROC (v ARRAY(1:3) INT INOUT, i INT LOC);
+    v(i) := 1;
+  END SetOne;
+
+  Inc(a);
+  ASSERT a = 11;
+  Assign(b);
+  ASSERT b = 42;
+  Bump(c);
+  ASSERT c = 6;
+  Swap(a, c);
+  ASSERT a = 6;
+  ASSERT c = 11;
+
+  StrAssign(t);
+  ASSERT t = "out";
+  StrAppend(s);
+  ASSERT s = "hi!";
+  StrAppend(t);
+  ASSERT t = "out!";
+  StrLoc(t);
+  ASSERT t = "loc";
+
+  r.name := "r";
+  r.x := 1;
+  Fill(r);
+  ASSERT r.name = "filled";
+  ASSERT r.x = 9;
+  Rename(r);
+  ASSERT r.name = "filled-io";
+  RenameLoc(r);
+  ASSERT r.name = "filled-io-loc";
+
+  arr(1) := 7;
+  arr(2) := 8;
+  arr(3) := 9;
+  Zero(arr);
+  ASSERT arr(2) = 0;
+  arr(2) := 5;
+  SetOne(arr, idx);
+  ASSERT arr(2) = 1;
+  ASSERT arr(1) = 0;
+  WRITELINE("llvm parameter passing ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_RC_STATS", "1")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("llvm parameter passing ok") && stdout.contains("live-payloads: 0"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn llvm_reclaims_string_ownership() {
     if !llvm_compiler_available() {
         return;

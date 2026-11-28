@@ -11,7 +11,8 @@ backend.
 - module and local variables and initializers
 - integer/float arithmetic, comparisons, boolean operators, unary negation/not
 - integer and `FLOAT(...)` conversions
-- procedures with `IN` scalar parameters and scalar results
+- procedures with `IN`, `OUT`, `INOUT`, and `LOC` parameters, including scalar,
+  string, structure, and array modes,
 - procedure calls
 - `ASSERT`
 - `IF` / `ELSE`
@@ -68,7 +69,6 @@ procedures, and local declaration structure.
 - arrays of structures with string fields
 - array equality for structure elements
 - text locations and formatting
-- `OUT` / `INOUT` / `LOC` parameters
 - exceptions and handlers
 - array/bounds/range checks beyond scalar integer overflow and division by zero
 - modules beyond simple global/procedure symbol separation
