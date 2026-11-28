@@ -48,7 +48,8 @@ backend.
   - dynamic one-dimensional slices with runtime bounds and length checks,
   - static and dynamic slice assignment targets,
   - equality with arrays and other slices,
-  - fixed array parameters, including slices passed as array arguments,
+  - fixed array parameters, including slices and array literals as arguments,
+  - array results through a caller-provided result buffer,
   - runtime bounds checks,
 - `DO WHILE`, `DO FOR`, `DO FOR EVER`
 - unlabelled and labelled `EXIT`
@@ -66,7 +67,7 @@ procedures, and local declaration structure.
 - structure equality, arrays of references, and untyped `PTR` field selection
 - structure parameters/results with string fields, and arrays of structures with
   string fields
-- array results and array equality for structure elements
+- array equality for structure elements
 - text locations and formatting
 - `OUT` / `INOUT` / `LOC` parameters
 - exceptions and handlers

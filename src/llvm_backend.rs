@@ -885,7 +885,7 @@ impl<'a> Generator<'a> {
             .ok_or_else(|| format!("llvm backend: missing signature for `{}`", proc_def.name))?
             .clone();
         self.return_label = self.new_label("ret");
-        let params = proc_def
+        let mut param_texts = proc_def
             .params
             .iter()
             .zip(&sig.params)
@@ -897,22 +897,29 @@ impl<'a> Generator<'a> {
                 };
                 format!("{} %arg_{}", text, ident(&param.name))
             })
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect::<Vec<_>>();
+        if matches!(sig.result, Some(LlvmType::Array(_, _))) {
+            param_texts.insert(0, "ptr %arg_result".to_owned());
+        }
+        let params = param_texts.join(", ");
         self.line("entry:");
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
         self.scope_cleanup.push(cleanup.clone());
         if let Some(result_ty) = sig.result {
-            let symbol = self.temp("result");
-            self.inst(&format!("{} = alloca {}", symbol, result_ty.text()));
-            self.inst(&format!(
-                "store {} {}, ptr {}",
-                result_ty.text(),
-                zero(result_ty),
-                symbol
-            ));
-            self.result = Some((symbol, result_ty));
+            if result_ty.is_array() {
+                self.result = Some(("%arg_result".to_owned(), result_ty));
+            } else {
+                let symbol = self.temp("result");
+                self.inst(&format!("{} = alloca {}", symbol, result_ty.text()));
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    result_ty.text(),
+                    zero(result_ty),
+                    symbol
+                ));
+                self.result = Some((symbol, result_ty));
+            }
         }
         for (param, ty) in proc_def.params.iter().zip(&sig.params) {
             if ty.is_array() {
@@ -959,6 +966,7 @@ impl<'a> Generator<'a> {
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
         match sig.result {
+            Some(result_ty) if result_ty.is_array() => self.inst("ret void"),
             Some(result_ty) => {
                 let (symbol, _) = self.result.clone().expect("result");
                 let value = self.temp("retval");
@@ -972,14 +980,14 @@ impl<'a> Generator<'a> {
             }
             None => self.inst("ret void"),
         }
+        let return_text = match sig.result {
+            Some(result_ty) if result_ty.is_array() => "void".to_owned(),
+            Some(result_ty) => result_ty.text(),
+            None => "void".to_owned(),
+        };
         Ok(format!(
             "define internal {} {}({}) {{\n{}}}\n",
-            sig.result
-                .map(LlvmType::text)
-                .unwrap_or_else(|| "void".to_owned()),
-            sig.symbol,
-            params,
-            self.body
+            return_text, sig.symbol, params, self.body
         ))
     }
 
@@ -1496,17 +1504,22 @@ impl<'a> Generator<'a> {
                                 .to_owned(),
                         );
                     };
-                    let value = self.expr(value)?;
-                    let value = self.convert(value, ty)?;
-                    if ty == LlvmType::Ptr {
-                        self.string_assign(&symbol, &value.repr);
+                    if ty.is_array() {
+                        let value = self.array_value(value, ty)?;
+                        self.copy_array_into(&symbol, ty, &value)?;
                     } else {
-                        self.inst(&format!(
-                            "store {} {}, ptr {}",
-                            ty.text(),
-                            value.repr,
-                            symbol
-                        ));
+                        let value = self.expr(value)?;
+                        let value = self.convert(value, ty)?;
+                        if ty == LlvmType::Ptr {
+                            self.string_assign(&symbol, &value.repr);
+                        } else {
+                            self.inst(&format!(
+                                "store {} {}, ptr {}",
+                                ty.text(),
+                                value.repr,
+                                symbol
+                            ));
+                        }
                     }
                 }
                 if let Some(mark) = self.function_cleanup.clone() {
@@ -1518,14 +1531,19 @@ impl<'a> Generator<'a> {
                 let Some((symbol, ty)) = self.result.clone() else {
                     return Err("llvm backend: RESULT outside a value procedure".to_owned());
                 };
-                let value = self.expr(value)?;
-                let value = self.convert(value, ty)?;
-                self.inst(&format!(
-                    "store {} {}, ptr {}",
-                    ty.text(),
-                    value.repr,
-                    symbol
-                ));
+                if ty.is_array() {
+                    let value = self.array_value(value, ty)?;
+                    self.copy_array_into(&symbol, ty, &value)?;
+                } else {
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, ty)?;
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        ty.text(),
+                        value.repr,
+                        symbol
+                    ));
+                }
             }
             Stmt::If {
                 branches,
@@ -2285,7 +2303,12 @@ impl<'a> Generator<'a> {
         let (element, len) = expected
             .array_parts()
             .ok_or_else(|| "llvm backend: expected an array value".to_owned())?;
-        if let ir::Expr::MultiArrayLiteral { values, .. } = value {
+        if let ir::Expr::MultiArrayLiteral { values, .. } | ir::Expr::ArrayLiteral { values, .. } =
+            value
+        {
+            if values.len() != len {
+                return Err("llvm backend: array literal length mismatch".to_owned());
+            }
             let temp = self.temp("array_value");
             self.inst(&format!("{} = alloca {}", temp, expected.text()));
             self.inst(&format!(
@@ -2643,6 +2666,77 @@ impl<'a> Generator<'a> {
             offset
         ));
         Ok(pointer)
+    }
+
+    fn array_value(&mut self, value: &ir::Expr, expected: LlvmType) -> Result<Value, String> {
+        if matches!(
+            value,
+            ir::Expr::ArrayLiteral { .. } | ir::Expr::MultiArrayLiteral { .. }
+        ) {
+            return self.materialize_array_value(value, expected);
+        }
+        let value = self.expr(value)?;
+        if let Some((element, len)) = expected.array_parts() {
+            match value.ty {
+                LlvmType::Array(source_element, source_len)
+                    if source_element == element && source_len == len =>
+                {
+                    Ok(value)
+                }
+                LlvmType::Slice(source_element) if source_element == element => Ok(value),
+                _ => Err("llvm backend: array value mode mismatch".to_owned()),
+            }
+        } else {
+            Err("llvm backend: array value expected".to_owned())
+        }
+    }
+
+    fn copy_array_into(
+        &mut self,
+        target: &str,
+        target_ty: LlvmType,
+        value: &Value,
+    ) -> Result<(), String> {
+        let (element, len) = target_ty
+            .array_parts()
+            .ok_or_else(|| "llvm backend: expected an array target".to_owned())?;
+        let source = match value.ty {
+            LlvmType::Array(source_element, source_len) => {
+                if source_element != element || source_len != len {
+                    return Err("llvm backend: array value mode mismatch".to_owned());
+                }
+                value.repr.clone()
+            }
+            LlvmType::Slice(source_element) => {
+                if source_element != element {
+                    return Err("llvm backend: array value mode mismatch".to_owned());
+                }
+                let expected = len.to_string();
+                self.slice_check_len(&value.repr, &expected)
+            }
+            _ => return Err("llvm backend: array value expected".to_owned()),
+        };
+        for index in 0..len {
+            let target_pointer = self.temp("array_result_dst");
+            self.inst(&format!(
+                "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                target_pointer,
+                len,
+                element.text(),
+                target,
+                index
+            ));
+            let source_pointer = self.temp("array_result_src");
+            self.inst(&format!(
+                "{} = getelementptr {}, ptr {}, i64 {}",
+                source_pointer,
+                element.text(),
+                source,
+                index
+            ));
+            self.copy_element_at(&target_pointer, &source_pointer, element)?;
+        }
+        Ok(())
     }
 
     fn store_array(
@@ -3573,10 +3667,26 @@ impl<'a> Generator<'a> {
                 );
             }
         }
+        let array_result = if let Some(result @ LlvmType::Array(element, len)) = sig.result {
+            let slot = self.temp("array_result");
+            self.inst(&format!("{} = alloca {}", slot, result.text()));
+            self.inst(&format!(
+                "store {} zeroinitializer, ptr {}",
+                result.text(),
+                slot
+            ));
+            self.register_array_cleanup(&slot, element, len)?;
+            Some((slot, result))
+        } else {
+            None
+        };
         let mut lowered = Vec::new();
+        if let Some((slot, _)) = &array_result {
+            lowered.push(format!("ptr {}", slot));
+        }
         for (arg, ty) in args.iter().zip(&sig.params) {
             if let Some((element, len)) = ty.array_parts() {
-                let value = self.expr(arg)?;
+                let value = self.array_value(arg, *ty)?;
                 let data = match value.ty {
                     LlvmType::Array(source_element, source_len) => {
                         if source_element != element || source_len != len {
@@ -3601,6 +3711,14 @@ impl<'a> Generator<'a> {
             lowered.push(format!("{} {}", ty.text(), value.repr));
         }
         match sig.result {
+            Some(result) if result.is_array() => {
+                self.inst(&format!("call void {}({})", sig.symbol, lowered.join(", ")));
+                let (slot, _) = array_result.clone().expect("array result");
+                Ok(Value {
+                    repr: slot,
+                    ty: result,
+                })
+            }
             Some(result) => {
                 let tmp = self.temp("call");
                 self.inst(&format!(

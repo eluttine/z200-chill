@@ -4233,6 +4233,108 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_array_results() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-array-results");
+    let package = "llvmarrayresults";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL x ARRAY (1:3) INT;
+  DCL s ARRAY (1:2) CHARS;
+  DCL p ARRAY (1:5) INT;
+
+  Sum: PROC (v ARRAY (1:3) INT) RETURNS (INT);
+    RETURN v(1) + v(2) + v(3);
+  END Sum;
+
+  Make: PROC () RETURNS (ARRAY (1:3) INT);
+    RETURN [1, 2, 3];
+  END Make;
+
+  Twice: PROC (v ARRAY (1:3) INT) RETURNS (ARRAY (1:3) INT);
+    DCL r ARRAY (1:3) INT;
+    r(1) := v(1) * 2;
+    r(2) := v(2) * 2;
+    r(3) := v(3) * 2;
+    RETURN r;
+  END Twice;
+
+  Names: PROC () RETURNS (ARRAY (1:2) CHARS);
+    DCL r ARRAY (1:2) CHARS;
+    r(1) := "hello";
+    r(2) := "world";
+    RETURN r;
+  END Names;
+
+  Slice: PROC (v ARRAY (1:5) INT) RETURNS (ARRAY (1:3) INT);
+    RETURN v(2:4);
+  END Slice;
+
+  x := Make();
+  ASSERT x(1) = 1;
+  ASSERT x(3) = 3;
+  x := Twice(x);
+  ASSERT x(2) = 4;
+  x := Twice(x);
+  ASSERT x(3) = 12;
+  s := Names();
+  ASSERT s(1) = "hello";
+  ASSERT s(2) = "world";
+  ASSERT Sum([1, 2, 3]) = 6;
+  p := [9, 8, 7, 6, 5];
+  x := Slice(p);
+  ASSERT x(1) = 8;
+  ASSERT x(3) = 6;
+  x := Twice(Slice(p));
+  ASSERT x(2) = 14;
+  WRITELINE("llvm array results ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_RC_STATS", "1")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("llvm array results ok") && stdout.contains("live-payloads: 0"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn llvm_array_bounds_fail_cleanly() {
     if !llvm_compiler_available() {
         return;

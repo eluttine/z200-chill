@@ -122,8 +122,10 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
 - [x] LLVM dynamic one-dimensional slices: runtime bounds and length checks,
       dynamic slice assignment targets, slice/array equality, and slices passed as
       array arguments.
-- [ ] LLVM exception-frame integration, array results, and structure
-      parameters/results with owned fields.
+- [x] LLVM array results through a caller-provided result buffer, and array literals
+      as procedure arguments.
+- [ ] LLVM exception-frame integration and structure parameters/results with owned
+      fields.
 - [ ] Arrays, slices, structures, strings, powersets, text.
 - [ ] Module linking, grants, and package ABI.
 - [ ] Exception frames and runtime range/overflow checks.
