@@ -1736,15 +1736,7 @@ impl<'a> Interpreter<'a> {
         let scope = self.locals.last_mut().expect("local scope");
         for declaration in declarations {
             match declaration {
-                Declaration::Synonym(defs) => {
-                    if let Some(def) = defs.first() {
-                        return Err(Error::coded(
-                            "E0508",
-                            def.span,
-                            "SYN declarations are not supported yet",
-                        ));
-                    }
-                }
+                Declaration::Synonym(_) => {}
                 Declaration::Var(vars) => {
                     for var in vars {
                         let ty = resolve_mode_with(&var.mode, &mode_names)?;
@@ -7708,15 +7700,7 @@ fn declare_into_scope<'a>(
 ) -> Result<(), Error> {
     for declaration in declarations {
         match declaration {
-            Declaration::Synonym(defs) => {
-                if let Some(def) = defs.first() {
-                    return Err(Error::coded(
-                        "E0508",
-                        def.span,
-                        "SYN declarations are not supported yet",
-                    ));
-                }
-            }
+            Declaration::Synonym(_) => {}
             Declaration::Var(vars) => {
                 for var in vars {
                     let ty = resolve_mode_with(&var.mode, mode_names)?;

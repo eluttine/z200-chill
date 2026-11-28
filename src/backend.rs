@@ -3777,6 +3777,11 @@ impl Generator<'_> {
                 {
                     return Ok((value.to_string(), Kind::Int(IntKind::Long)));
                 }
+                if let Some(ApplyResolution::Synonym { ty, value }) =
+                    self.check.resolutions.get(span)
+                {
+                    return Ok((format!("INT64_C({value})"), kind_from_type(*ty)?));
+                }
                 let info = self
                     .vars
                     .get(name)

@@ -866,10 +866,10 @@ Top-level `SYNMODE`/`NEWMODE` program units are parsed and preserved in
 reports `E0409: top-level mode definitions are not supported yet` after parsing. This is
 the first stage of supporting module and region mode definitions at program scope.
 
-The parser also accepts `SYN name [mode] = constant;` declarations and the
-`REIMPLEMENT` procedure/process attribute. Their static semantics are not implemented:
-inside an ordinary module the checker reports `E0409`, and synonym names are not yet
-available in expressions or array bounds.
+Integer `SYN name [mode] = constant;` declarations are evaluated by the checker and
+usable in expressions and in static array/`RANGE` bounds. Non-integer synonym values
+remain unsupported and report `E0409`. The `REIMPLEMENT` procedure/process attribute is
+parsed but its dispatch semantics are not implemented.
 
 ---
 

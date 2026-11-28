@@ -49,10 +49,11 @@ subset and exercise the same typed information the LLVM backend will need.
 - [ ] Freeze the exported runtime ABI and optionally add a shared-library form.
 - [x] Parse top-level `SYNMODE`/`NEWMODE` program units into `Program.mode_declarations`;
       the checker reports `E0409` until semantics are implemented.
-- [x] Parse `SYN` declarations and the `REIMPLEMENT` procedure/process attribute;
-      the checker reports `E0409` until their semantics are implemented.
-- [ ] Implement `SYN` constant evaluation, including use in array bounds and `RANGE`
-      modes, and `REIMPLEMENT` dispatch.
+- [x] Parse `SYN` declarations, evaluate integer constant synonyms in expressions and
+      static array/`RANGE` bounds, and lower them as literals in all backends.
+- [x] Parse the `REIMPLEMENT` procedure/process attribute; checker reports `E0409`
+      until dispatch semantics are implemented.
+- [ ] Implement non-integer `SYN` constants and `REIMPLEMENT` dispatch.
 - [ ] Register top-level module/region mode definitions in a program-global mode scope
       and pair SPEC/BODY units.
 

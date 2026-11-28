@@ -1577,6 +1577,9 @@ impl Lowerer<'_> {
                 Some(ApplyResolution::SetElement { .. }) => {
                     return Err(Error::new(span, "internal: set element used as a call"));
                 }
+                Some(ApplyResolution::Synonym { .. }) => {
+                    return Err(Error::new(span, "internal: synonym used as a call"));
+                }
                 Some(ApplyResolution::Method { .. }) => {
                     return Err(Error::new(span, "internal: method call used as an apply"));
                 }
@@ -1757,6 +1760,15 @@ impl Lowerer<'_> {
                 {
                     Rc::new(Expr::SetValue {
                         value: *value,
+                        ty: *ty,
+                        span,
+                    })
+                } else if let Some(ApplyResolution::Synonym { ty, value }) =
+                    self.check.resolutions.get(&span)
+                {
+                    Rc::new(Expr::Integer {
+                        value: *value,
+                        base: 10,
                         ty: *ty,
                         span,
                     })

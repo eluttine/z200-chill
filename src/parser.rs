@@ -1,5 +1,6 @@
 use crate::ast::*;
 use crate::lexer::{Keyword, SourceId, Span, Token, TokenKind};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
@@ -44,6 +45,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, Error> {
         index: 0,
         source,
         depth: 0,
+        constants: Vec::new(),
     }
     .parse_program()
 }
@@ -58,6 +60,7 @@ pub fn parse_context_piece(tokens: &[Token]) -> Result<Vec<Context>, Error> {
         index: 0,
         source,
         depth: 0,
+        constants: Vec::new(),
     };
     let contexts = parser.parse_context_list()?;
     if contexts.is_empty() {
@@ -82,6 +85,10 @@ struct Parser<'a> {
     index: usize,
     source: SourceId,
     depth: usize,
+    /// Parser-visible integer constants from enclosing `SYN` declarations.
+    /// Used only for static array/RANGE bounds; full constant semantics live
+    /// in the checker.
+    constants: Vec<HashMap<String, i128>>,
 }
 
 const MAX_NESTING_DEPTH: usize = 128;
@@ -636,6 +643,17 @@ impl<'a> Parser<'a> {
         allow_visibility: bool,
         spec: bool,
     ) -> Result<Vec<Declaration>, Error> {
+        self.constants.push(HashMap::new());
+        let result = self.parse_declarations_inner(allow_visibility, spec);
+        self.constants.pop();
+        result
+    }
+
+    fn parse_declarations_inner(
+        &mut self,
+        allow_visibility: bool,
+        spec: bool,
+    ) -> Result<Vec<Declaration>, Error> {
         let mut declarations = Vec::new();
         loop {
             if spec && (self.at_keyword(Keyword::Context) || self.at_spec_module_start()) {
@@ -650,7 +668,11 @@ impl<'a> Parser<'a> {
             } else if self.at_keyword(Keyword::Dcl) {
                 declarations.push(Declaration::Var(self.parse_dcl()?));
             } else if self.at_keyword(Keyword::Syn) {
-                declarations.push(Declaration::Synonym(self.parse_synonyms()?));
+                let synonyms = self.parse_synonyms()?;
+                for synonym in &synonyms {
+                    self.register_parser_synonym(synonym);
+                }
+                declarations.push(Declaration::Synonym(synonyms));
             } else if self.at_keyword(Keyword::NewMode) || self.at_keyword(Keyword::SynMode) {
                 declarations.push(Declaration::Mode(self.parse_mode_definition()?));
             } else if self.at_generic_proc_template() {
@@ -1059,6 +1081,45 @@ impl<'a> Parser<'a> {
             body,
             span: Span::new(self.source, start.start, end.end),
         })
+    }
+
+    fn register_parser_synonym(&mut self, synonym: &SynonymDef) {
+        if let Some(value) = self.parser_constant(&synonym.value) {
+            if let Some(scope) = self.constants.last_mut() {
+                scope.insert(synonym.name.clone(), value);
+            }
+        }
+    }
+
+    fn parser_constant(&self, expr: &Expr) -> Option<i128> {
+        match expr {
+            Expr::Integer { value, .. } => Some(*value),
+            Expr::Name { name, .. } => self
+                .constants
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(name).copied()),
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                operand,
+                ..
+            } => self.parser_constant(operand).and_then(i128::checked_neg),
+            Expr::Binary {
+                op, left, right, ..
+            } => {
+                let left = self.parser_constant(left)?;
+                let right = self.parser_constant(right)?;
+                match op {
+                    BinaryOp::Add => left.checked_add(right),
+                    BinaryOp::Sub => left.checked_sub(right),
+                    BinaryOp::Mul => left.checked_mul(right),
+                    BinaryOp::Div if right != 0 => left.checked_div(right),
+                    BinaryOp::Mod if right != 0 => left.checked_rem(right),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn parse_synonyms(&mut self) -> Result<Vec<SynonymDef>, Error> {
@@ -2033,6 +2094,22 @@ impl<'a> Parser<'a> {
         };
         let value = match &token.kind {
             TokenKind::Integer { value, .. } => *value,
+            TokenKind::Identifier(name) => {
+                let value = self
+                    .constants
+                    .iter()
+                    .rev()
+                    .find_map(|scope| scope.get(name).copied())
+                    .ok_or_else(|| self.expected("an integer array bound"))?;
+                self.advance();
+                return if negative {
+                    value
+                        .checked_neg()
+                        .ok_or_else(|| self.error_here_code("E0205", "array bound is out of range"))
+                } else {
+                    Ok(value)
+                };
+            }
             _ => return Err(self.expected("an integer array bound")),
         };
         self.advance();

@@ -1,3 +1,0 @@
-M: MODULE
-  SYN N = 1;
-END M;

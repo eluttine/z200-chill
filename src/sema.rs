@@ -74,6 +74,10 @@ pub enum ApplyResolution {
         ty: Type,
         value: i128,
     },
+    Synonym {
+        ty: Type,
+        value: i128,
+    },
     Method {
         proc_span: Span,
         result: Option<Type>,
@@ -289,6 +293,7 @@ struct Scope {
     signal_targets: HashMap<String, Option<String>>,
     modes: HashMap<String, Type>,
     set_values: HashMap<String, (Type, i128)>,
+    synonyms: HashMap<String, (Type, i128)>,
     /// Names granted into this reach by directly enclosed modules.
     exports: HashMap<String, Vec<ReachBinding>>,
     readonly: HashSet<String>,
@@ -909,6 +914,7 @@ impl Checker {
         if scope.vars.contains_key(name)
             || scope.procs.contains_key(name)
             || scope.modes.contains_key(name)
+            || scope.synonyms.contains_key(name)
         {
             return Err(Error::coded(
                 "E0402",
@@ -1048,12 +1054,29 @@ impl Checker {
         for declaration in declarations {
             match declaration {
                 Declaration::Synonym(defs) => {
-                    if let Some(def) = defs.first() {
-                        return Err(Error::coded(
-                            "E0409",
-                            def.span,
-                            "SYN declarations are not supported yet",
-                        ));
+                    for def in defs {
+                        let value = self.eval_synonym_value(&def.value).ok_or_else(|| {
+                            Error::coded(
+                                "E0409",
+                                def.span,
+                                "only integer SYN constants are supported yet",
+                            )
+                        })?;
+                        let ty = match &def.mode {
+                            Some(mode) => {
+                                let ty = self.resolve_mode(mode)?;
+                                if !ty.is_int() {
+                                    return Err(Error::coded(
+                                        "E0409",
+                                        def.span,
+                                        "only integer SYN constants are supported yet",
+                                    ));
+                                }
+                                ty
+                            }
+                            None => Type::IntLiteral,
+                        };
+                        self.declare_synonym(&def.name, ty, value, def.span)?;
                     }
                 }
                 Declaration::Var(vars) => {
@@ -1473,6 +1496,7 @@ impl Checker {
             || scope.processes.contains_key(name)
             || scope.signals.contains_key(name)
             || scope.set_values.contains_key(name)
+            || scope.synonyms.contains_key(name)
         {
             return Err(Error::coded(
                 "E0402",
@@ -1496,6 +1520,7 @@ impl Checker {
             || scope.procs.contains_key(name)
             || scope.processes.contains_key(name)
             || scope.signals.contains_key(name)
+            || scope.synonyms.contains_key(name)
         {
             return Err(Error::coded(
                 "E0402",
@@ -1520,6 +1545,7 @@ impl Checker {
             || scope.processes.contains_key(name)
             || scope.signals.contains_key(name)
             || scope.set_values.contains_key(name)
+            || scope.synonyms.contains_key(name)
         {
             return Err(Error::coded(
                 "E0402",
@@ -1538,6 +1564,7 @@ impl Checker {
             || scope.processes.contains_key(name)
             || scope.signals.contains_key(name)
             || scope.set_values.contains_key(name)
+            || scope.synonyms.contains_key(name)
         {
             return Err(Error::coded(
                 "E0402",
@@ -1810,6 +1837,65 @@ impl Checker {
             }
         }
         program::resolve_mode(mode).map_err(map_program_error)
+    }
+
+    fn lookup_synonym(&self, name: &str) -> Option<(Type, i128)> {
+        for scope in self.scopes[self.module_floor..].iter().rev() {
+            if let Some(value) = scope.synonyms.get(name) {
+                return Some(*value);
+            }
+        }
+        None
+    }
+
+    fn declare_synonym(
+        &mut self,
+        name: &str,
+        ty: Type,
+        value: i128,
+        span: Span,
+    ) -> Result<(), Error> {
+        let scope = self.scopes.last_mut().expect("scope stack is never empty");
+        if scope.vars.contains_key(name)
+            || scope.procs.contains_key(name)
+            || scope.modes.contains_key(name)
+            || scope.synonyms.contains_key(name)
+        {
+            return Err(Error::coded(
+                "E0402",
+                span,
+                format!("duplicate declaration of `{name}`"),
+            ));
+        }
+        scope.synonyms.insert(name.to_owned(), (ty, value));
+        Ok(())
+    }
+
+    fn eval_synonym_value(&self, expr: &Expr) -> Option<i128> {
+        match expr {
+            Expr::Integer { value, .. } => Some(*value),
+            Expr::Name { name, .. } => self.lookup_synonym(name).map(|(_, value)| value),
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                operand,
+                ..
+            } => self.eval_synonym_value(operand).and_then(i128::checked_neg),
+            Expr::Binary {
+                op, left, right, ..
+            } => {
+                let left = self.eval_synonym_value(left)?;
+                let right = self.eval_synonym_value(right)?;
+                match op {
+                    BinaryOp::Add => left.checked_add(right),
+                    BinaryOp::Sub => left.checked_sub(right),
+                    BinaryOp::Mul => left.checked_mul(right),
+                    BinaryOp::Div if right != 0 => left.checked_div(right),
+                    BinaryOp::Mod if right != 0 => left.checked_rem(right),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn lookup_set_value(&self, name: &str) -> Option<(Type, i128)> {
@@ -2689,6 +2775,13 @@ impl Checker {
                         format!("`{name}` is a loop counter and is not a location"),
                     ));
                 }
+                if self.lookup_synonym(name).is_some() {
+                    return Err(Error::coded(
+                        "E0404",
+                        *span,
+                        format!("cannot assign to synonym `{name}`"),
+                    ));
+                }
                 self.lookup_var(name).ok_or_else(|| {
                     Error::coded("E0403", *span, format!("unknown variable `{name}`"))
                 })
@@ -2739,8 +2832,8 @@ impl Checker {
                 "array slice bounds must be integers",
             ));
         }
-        let first_value = constant_int(first);
-        let last_value = constant_int(last);
+        let first_value = self.eval_synonym_value(first);
+        let last_value = self.eval_synonym_value(last);
         let (Some(first_value), Some(last_value)) = (first_value, last_value) else {
             if up && matches!(last_value, Some(size) if size < 1) {
                 return Err(Error::coded(
@@ -3377,6 +3470,10 @@ impl Checker {
                 if let Some((ty, value)) = self.lookup_set_value(name) {
                     self.resolutions
                         .insert(*span, ApplyResolution::SetElement { ty, value });
+                    Ok(ty)
+                } else if let Some((ty, value)) = self.lookup_synonym(name) {
+                    self.resolutions
+                        .insert(*span, ApplyResolution::Synonym { ty, value });
                     Ok(ty)
                 } else if let Some(ty) = self.lookup_var(name) {
                     Ok(ty)

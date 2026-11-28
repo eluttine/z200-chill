@@ -3485,6 +3485,49 @@ END TopRegion;
 }
 
 #[test]
+fn synonym_constants_compile() {
+    let dir = TempDir::new("z200c-synonyms");
+    let package = "z200csynonyms";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"M: MODULE
+  SYN Length = 5;
+  SYN Double = 2 * Length;
+  DCL a ARRAY(1:Length) INT;
+  a(Length) := Double + 1;
+  ASSERT a(5) = 11;
+  WRITELINE("synonyms ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "synonyms ok\n");
+}
+
+#[test]
 fn llvm_compiles_hello() {
     if !llvm_compiler_available() {
         return;
@@ -3534,6 +3577,57 @@ stderr: {}",
         "Hello, llvm!
 "
     );
+}
+
+#[test]
+fn llvm_compiles_synonyms() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-synonyms");
+    let package = "llvmsynonyms";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"M: MODULE
+  SYN Length = 5;
+  SYN Double = 2 * Length;
+  DCL a ARRAY(1:Length) INT;
+  a(Length) := Double + 1;
+  ASSERT a(5) = 11;
+  WRITELINE("synonyms ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "synonyms ok\n");
 }
 
 #[test]
