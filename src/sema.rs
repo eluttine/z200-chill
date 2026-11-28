@@ -1681,12 +1681,24 @@ impl Checker {
     }
 
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
-        if mode.range.is_some() {
-            return Err(Error::coded(
-                "E0409",
-                mode.span,
-                "RANGE modes are not supported yet",
-            ));
+        if let Some(bounds) = mode.range {
+            if !mode.arrays.is_empty()
+                || mode.reference
+                || mode.row
+                || mode.string_length.is_some()
+                || mode.access
+                || mode.powerset
+            {
+                return Err(Error::coded(
+                    "E0409",
+                    mode.span,
+                    "RANGE only supports the plain RANGE(low:high) form yet",
+                ));
+            }
+            return Ok(Type::Range {
+                low: bounds.low,
+                high: bounds.high,
+            });
         }
         if mode.name == "BUFFER" {
             let element = mode.buffer_element.as_deref().ok_or_else(|| {
@@ -3765,6 +3777,11 @@ impl Checker {
             (Type::Int(kind), Type::IntLiteral) | (Type::IntLiteral, Type::Int(kind)) => {
                 Ok(Type::Int(kind))
             }
+            (Type::Range { .. }, Type::IntLiteral)
+            | (Type::IntLiteral, Type::Range { .. })
+            | (Type::Range { .. }, Type::Range { .. })
+            | (Type::Range { .. }, Type::Int(_))
+            | (Type::Int(_), Type::Range { .. }) => Ok(Type::Int(crate::types::IntKind::Long)),
             (Type::Int(left_kind), Type::Int(right_kind)) if left_kind == right_kind => {
                 Ok(Type::Int(left_kind))
             }
@@ -5116,7 +5133,7 @@ impl Checker {
         let ok = match target {
             Type::Int(target_kind) => match value {
                 Type::Int(value_kind) => value_kind == target_kind,
-                Type::IntLiteral => true,
+                Type::IntLiteral | Type::Range { .. } => true,
                 _ => false,
             },
             Type::Bool => value == Type::Bool,
@@ -5166,6 +5183,14 @@ impl Checker {
                     low: value_low,
                     element: value_element,
                 } => value_low == low && value_element == element,
+                _ => false,
+            },
+            Type::Range { low, high } => match value {
+                Type::Int(_) | Type::IntLiteral => true,
+                Type::Range {
+                    low: value_low,
+                    high: value_high,
+                } => value_low >= low && value_high <= high,
                 _ => false,
             },
             Type::IntLiteral | Type::ArrayTuple => false,

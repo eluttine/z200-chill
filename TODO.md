@@ -55,7 +55,8 @@ subset and exercise the same typed information the LLVM backend will need.
       until dispatch semantics are implemented.
 - [x] Parse mode-qualified expression names/calls (`Base!Proc(...)`); checker reports
       `E0409` until base-mode component resolution is implemented.
-- [ ] Implement `RANGE(low:high)` modes and their static/runtime bounds checks.
+- [x] Implement `RANGE(low:high)` typing and interpreter runtime bounds checks.
+- [ ] Add native C/LLVM runtime bounds checks for `RANGE` modes.
 - [ ] Implement non-integer `SYN` constants and `REIMPLEMENT` dispatch.
 - [x] Normalize and pair top-level module/region mode SPEC/BODY units, register them in
       a program-global mode scope, and accept `SEIZE` of globally visible modes in the

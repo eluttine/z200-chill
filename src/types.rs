@@ -147,6 +147,7 @@ impl ArrayElement {
     pub fn from_type(ty: Type) -> Option<Self> {
         match ty {
             Type::Int(kind) => Some(Self::Scalar(Scalar::Int(kind))),
+            Type::Range { .. } => Some(Self::Scalar(Scalar::Int(IntKind::Long))),
             Type::Float => Some(Self::Scalar(Scalar::Float)),
             Type::Bool => Some(Self::Scalar(Scalar::Bool)),
             Type::Char => Some(Self::Scalar(Scalar::Char)),
@@ -329,7 +330,8 @@ impl RefTarget {
             Type::Association => Self::Association,
             Type::Access(access) => Self::Access(access),
             Type::PowerSet(set) => Self::PowerSet(set),
-            Type::IntLiteral
+            Type::Range { .. }
+            | Type::IntLiteral
             | Type::ArrayTuple
             | Type::Event { .. }
             | Type::Buffer { .. }
@@ -386,6 +388,11 @@ pub enum Type {
     Int(IntKind),
     /// The `&INT`-derived class of an integer literal.
     IntLiteral,
+    /// `RANGE(low:high)`, represented as a checked integer subrange.
+    Range {
+        low: i128,
+        high: i128,
+    },
     Float,
     Bool,
     Char,
@@ -473,12 +480,13 @@ pub struct ProcType {
 
 impl Type {
     pub fn is_int(self) -> bool {
-        matches!(self, Self::Int(_) | Self::IntLiteral)
+        matches!(self, Self::Int(_) | Self::IntLiteral | Self::Range { .. })
     }
 
     pub fn scalar(self) -> Option<Scalar> {
         match self {
             Self::Int(kind) => Some(Scalar::Int(kind)),
+            Self::Range { .. } => Some(Scalar::Int(crate::types::IntKind::Long)),
             Self::Float => Some(Scalar::Float),
             Self::Bool => Some(Scalar::Bool),
             Self::Char => Some(Scalar::Char),
@@ -537,6 +545,7 @@ impl Type {
         match self {
             Self::Int(kind) => kind.name(),
             Self::IntLiteral => "integer literal",
+            Self::Range { .. } => "integer range",
             Self::Float => "FLOAT",
             Self::Bool => "BOOL",
             Self::Char => "CHAR",
@@ -629,8 +638,20 @@ pub fn resolve_mode_ref(
     mode: &ModeRef,
     mode_names: &std::collections::HashMap<String, Type>,
 ) -> Option<Type> {
-    if mode.range.is_some() {
-        return None;
+    if let Some(bounds) = mode.range {
+        if !mode.arrays.is_empty()
+            || mode.reference
+            || mode.row
+            || mode.string_length.is_some()
+            || mode.access
+            || mode.powerset
+        {
+            return None;
+        }
+        return Some(Type::Range {
+            low: bounds.low,
+            high: bounds.high,
+        });
     }
     if mode.reference || mode.row {
         let mut inner = mode.clone();

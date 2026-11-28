@@ -1,3 +1,0 @@
-M: MODULE
-  DCL x RANGE(0:5);
-END M;

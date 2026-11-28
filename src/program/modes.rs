@@ -899,13 +899,6 @@ pub(crate) fn resolve_mode_with(
     mode: &ModeRef,
     mode_names: &HashMap<String, Type>,
 ) -> Result<Type, Error> {
-    if mode.range.is_some() {
-        return Err(Error::coded(
-            "E0409",
-            mode.span,
-            "RANGE modes are not supported yet",
-        ));
-    }
     types::resolve_mode_ref(mode, mode_names).ok_or_else(|| {
         if mode.powerset {
             Error::new(

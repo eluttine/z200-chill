@@ -5675,6 +5675,7 @@ impl<'a> Interpreter<'a> {
                 let (right, _) = self.expect_int(right, span)?;
                 let kind = match result_type {
                     Some(Type::Int(kind)) => Some(kind),
+                    Some(Type::Range { .. }) => Some(crate::types::IntKind::Long),
                     Some(Type::IntLiteral) | None => None,
                     Some(other) => {
                         return Err(Error::coded(
@@ -5875,6 +5876,20 @@ impl<'a> Interpreter<'a> {
             Type::Int(kind) => {
                 let (value, _) = self.expect_int(value, span)?;
                 self.make_int(value, Some(kind), span)
+            }
+            Type::Range { low, high } => {
+                let (value, _) = self.expect_int(value, span)?;
+                if !(low..=high).contains(&value) {
+                    return Err(Error::coded(
+                        "E0502",
+                        span,
+                        format!("RANGEFAIL: `{value}` does not fit RANGE({low}:{high})"),
+                    ));
+                }
+                Ok(Value::Int {
+                    value,
+                    kind: Some(crate::types::IntKind::Long),
+                })
             }
             Type::Bool => match value {
                 Value::Bool(value) => Ok(Value::Bool(value)),

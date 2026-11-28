@@ -868,12 +868,13 @@ visible mode. Execution of top-level mode bodies and method dispatch is not impl
 yet: `run` and both native backends reject such programs with clear diagnostics.
 
 Integer `SYN name [mode] = constant;` declarations are evaluated by the checker and
-usable in expressions and in static array bounds. `RANGE(low:high)` mode references are
-parsed, including synonym bounds, but their static/runtime range checks are not
-implemented yet and report `E0409`. Non-integer synonym values remain unsupported. The
-`REIMPLEMENT` procedure/process attribute is parsed but its dispatch semantics are not
-implemented. Mode-qualified calls and names such as `Base!Push(x)` are parsed and report
-`E0409` until base-mode component resolution is implemented.
+usable in expressions and in static array bounds. `RANGE(low:high)` is supported by the
+checker and the interpreter, including runtime `RANGEFAIL` checks on assignment; native
+C/LLVM backends still reject range modes until they emit the same runtime checks.
+Non-integer synonym values remain unsupported. The `REIMPLEMENT` procedure/process
+attribute is parsed but its dispatch semantics are not implemented. Mode-qualified calls
+and names such as `Base!Push(x)` are parsed and report `E0409` until base-mode component
+resolution is implemented.
 
 ---
 
