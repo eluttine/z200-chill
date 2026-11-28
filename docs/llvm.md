@@ -40,12 +40,15 @@ backend.
   - runtime null-dereference checks,
   - `REF` parameters and results,
   - `REF` fields inside structures,
-- one- and multidimensional scalar arrays:
+- one- and multidimensional arrays:
   - array literals and initializers,
   - indexed reads and writes,
   - whole-array copying,
   - constant-bound one- and multidimensional slices,
-  - one- and multidimensional slice assignment targets,
+  - dynamic one-dimensional slices with runtime bounds and length checks,
+  - static and dynamic slice assignment targets,
+  - equality with arrays and other slices,
+  - fixed array parameters, including slices passed as array arguments,
   - runtime bounds checks,
 - `DO WHILE`, `DO FOR`, `DO FOR EVER`
 - unlabelled and labelled `EXIT`
@@ -59,11 +62,11 @@ procedures, and local declaration structure.
 
 ## Explicitly unsupported for now
 
-- dynamic slices, slice equality, sets, and powersets
+- sets and powersets
 - structure equality, arrays of references, and untyped `PTR` field selection
 - structure parameters/results with string fields, and arrays of structures with
   string fields
-- array parameters/results and array equality
+- array results and array equality for structure elements
 - text locations and formatting
 - `OUT` / `INOUT` / `LOC` parameters
 - exceptions and handlers

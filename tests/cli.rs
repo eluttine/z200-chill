@@ -4118,6 +4118,121 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_dynamic_slices() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-dynamic-slices");
+    let package = "llvmdynslice";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE P = STRUCT (x INT, name CHARS);
+  DCL a ARRAY (1:5) INT;
+  DCL b ARRAY (1:3) INT;
+  DCL c ARRAY (1:3) INT;
+  DCL p ARRAY (1:3) INT INIT := [7, 8, 9];
+  DCL s ARRAY (1:4) CHARS;
+  DCL t ARRAY (1:3) CHARS;
+  DCL u ARRAY (1:2) CHARS;
+  DCL ps ARRAY (1:4) P;
+  DCL pt ARRAY (1:2) P;
+  DCL first INT INIT := 2;
+  DCL upper INT INIT := 4;
+  DCL size INT INIT := 2;
+
+  Sum: PROC (v ARRAY (1:3) INT) RETURNS (INT);
+    RETURN v(1) + v(2) + v(3);
+  END Sum;
+
+  a := [10, 20, 30, 40, 50];
+  b := a(first:upper);
+  ASSERT b(1) = 20;
+  ASSERT b(2) = 30;
+  ASSERT b(3) = 40;
+  a(first:upper) := p;
+  ASSERT a(2) = 7;
+  ASSERT a(3) = 8;
+  ASSERT a(4) = 9;
+  a(first UP size) := p(2:3);
+  ASSERT a(2) = 8;
+  ASSERT a(3) = 9;
+
+  c := [9, 9, 50];
+  ASSERT a(3:5) = c;
+  ASSERT a(3:5) /= b;
+  ASSERT Sum(a(3:5)) = 68;
+
+  s := ["a", "b", "c", "d"];
+  t := s(first:upper);
+  ASSERT t(1) = "b";
+  ASSERT t(2) = "c";
+  u(1) := "X";
+  u(2) := "Y";
+  s(3:4) := u;
+  ASSERT s(3) = "X";
+  ASSERT s(4) = "Y";
+  s(3:4) := t(1:2);
+  ASSERT s(3) = "b";
+  ASSERT s(4) = "c";
+  ASSERT s(3:4) = t(1:2);
+
+  pt(1).x := 1;
+  pt(1).name := "one";
+  pt(2).x := 2;
+  pt(2).name := "two";
+  ps(3:4) := pt;
+  ASSERT ps(3).name = "one";
+  ASSERT ps(4).x = 2;
+  pt(2).name := "TWO";
+  ASSERT ps(4).name = "two";
+  ps(3:4) := pt(1:2);
+  ASSERT ps(4).name = "TWO";
+  WRITELINE("llvm dynamic slices ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_RC_STATS", "1")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("llvm dynamic slices ok") && stdout.contains("live-payloads: 0"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn llvm_array_bounds_fail_cleanly() {
     if !llvm_compiler_available() {
         return;

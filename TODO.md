@@ -119,7 +119,10 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
       results, module globals, labelled exits, and loop exits.
 - [x] LLVM structure-field string ownership for field, whole-structure, and element
       assignment, scope cleanup, array elements, and references.
-- [ ] LLVM dynamic slices, exception-frame integration, and structure
+- [x] LLVM dynamic one-dimensional slices: runtime bounds and length checks,
+      dynamic slice assignment targets, slice/array equality, and slices passed as
+      array arguments.
+- [ ] LLVM exception-frame integration, array results, and structure
       parameters/results with owned fields.
 - [ ] Arrays, slices, structures, strings, powersets, text.
 - [ ] Module linking, grants, and package ABI.
