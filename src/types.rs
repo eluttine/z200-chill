@@ -629,6 +629,9 @@ pub fn resolve_mode_ref(
     mode: &ModeRef,
     mode_names: &std::collections::HashMap<String, Type>,
 ) -> Option<Type> {
+    if mode.range.is_some() {
+        return None;
+    }
     if mode.reference || mode.row {
         let mut inner = mode.clone();
         inner.reference = false;

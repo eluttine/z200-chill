@@ -1150,6 +1150,7 @@ impl Checker {
                             string_length: None,
                             varying: false,
                             access: false,
+                            range: None,
                             access_wide: false,
                             powerset: false,
                             reference: false,
@@ -1226,6 +1227,7 @@ impl Checker {
                         string_length: None,
                         varying: false,
                         access: false,
+                        range: None,
                         access_wide: false,
                         powerset: false,
                         reference: false,
@@ -1681,6 +1683,13 @@ impl Checker {
     }
 
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
+        if mode.range.is_some() {
+            return Err(Error::coded(
+                "E0409",
+                mode.span,
+                "RANGE modes are not supported yet",
+            ));
+        }
         if mode.name == "BUFFER" {
             let element = mode.buffer_element.as_deref().ok_or_else(|| {
                 Error::coded("E0400", mode.span, "BUFFER requires an element mode")
@@ -1728,6 +1737,7 @@ impl Checker {
                 string_length: mode.string_length,
                 varying: mode.varying,
                 access: mode.access,
+                range: None,
                 access_wide: mode.access_wide,
                 powerset: mode.powerset,
                 reference: mode.element_reference,

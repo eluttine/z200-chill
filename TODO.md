@@ -53,6 +53,7 @@ subset and exercise the same typed information the LLVM backend will need.
       static array/`RANGE` bounds, and lower them as literals in all backends.
 - [x] Parse the `REIMPLEMENT` procedure/process attribute; checker reports `E0409`
       until dispatch semantics are implemented.
+- [ ] Implement `RANGE(low:high)` modes and their static/runtime bounds checks.
 - [ ] Implement non-integer `SYN` constants and `REIMPLEMENT` dispatch.
 - [ ] Register top-level module/region mode definitions in a program-global mode scope
       and pair SPEC/BODY units.

@@ -1692,6 +1692,40 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_mode_ref(&mut self) -> Result<ModeRef, Error> {
+        if self.at_keyword(Keyword::Range) {
+            let start = self.current_span();
+            self.advance();
+            self.expect_lparen()?;
+            let low = self.parse_mode_integer()?;
+            self.expect_colon()?;
+            let high = self.parse_mode_integer()?;
+            self.expect_rparen()?;
+            if low > high {
+                return Err(Error::coded(
+                    "E0205",
+                    start,
+                    "RANGE lower bound is greater than its upper bound",
+                ));
+            }
+            return Ok(ModeRef {
+                name: "RANGE".to_owned(),
+                arrays: Vec::new(),
+                string_length: None,
+                varying: false,
+                access: false,
+                access_wide: false,
+                powerset: false,
+                reference: false,
+                row: false,
+                element_reference: false,
+                element_row: false,
+                buffer_element: None,
+                access_indexed: false,
+                access_index: None,
+                range: Some(ArrayBounds { low, high }),
+                span: Span::new(self.source, start.start, self.current_span().start),
+            });
+        }
         if self.at_keyword(Keyword::Access) {
             let start = self.current_span();
             self.advance();
@@ -1741,6 +1775,7 @@ impl<'a> Parser<'a> {
                 string_length: None,
                 varying: false,
                 access: true,
+                range: None,
                 access_wide: record.name == "WCHARS",
                 powerset: false,
                 reference: false,
@@ -1774,6 +1809,7 @@ impl<'a> Parser<'a> {
                 string_length: None,
                 varying: false,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: true,
                 reference: false,
@@ -1834,6 +1870,7 @@ impl<'a> Parser<'a> {
                 string_length: element.string_length,
                 varying: element.varying,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: element.powerset,
                 reference: false,
@@ -1897,6 +1934,7 @@ impl<'a> Parser<'a> {
                 string_length: length,
                 varying,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: false,
                 reference: false,
@@ -1956,6 +1994,7 @@ impl<'a> Parser<'a> {
                 string_length: Some(length as usize),
                 varying: true,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: false,
                 reference: false,
@@ -1993,6 +2032,7 @@ impl<'a> Parser<'a> {
                 string_length: length,
                 varying: false,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: false,
                 reference: false,
@@ -2025,6 +2065,7 @@ impl<'a> Parser<'a> {
                 string_length: length,
                 varying: false,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: false,
                 reference: false,
@@ -2069,6 +2110,7 @@ impl<'a> Parser<'a> {
             string_length: None,
             varying: false,
             access: false,
+            range: None,
             access_wide: false,
             powerset: false,
             reference: false,

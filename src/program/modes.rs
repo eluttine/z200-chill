@@ -435,6 +435,7 @@ fn build_mode_definition(
                     string_length: None,
                     varying: false,
                     access: false,
+                    range: None,
                     access_wide: false,
                     powerset: false,
                     reference: false,
@@ -505,6 +506,7 @@ fn build_mode_definition(
                     string_length: None,
                     varying: false,
                     access: false,
+                    range: None,
                     access_wide: false,
                     powerset: false,
                     reference: false,
@@ -854,6 +856,13 @@ pub(crate) fn resolve_mode_with(
     mode: &ModeRef,
     mode_names: &HashMap<String, Type>,
 ) -> Result<Type, Error> {
+    if mode.range.is_some() {
+        return Err(Error::coded(
+            "E0409",
+            mode.span,
+            "RANGE modes are not supported yet",
+        ));
+    }
     types::resolve_mode_ref(mode, mode_names).ok_or_else(|| {
         if mode.powerset {
             Error::new(

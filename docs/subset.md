@@ -867,9 +867,11 @@ reports `E0409: top-level mode definitions are not supported yet` after parsing.
 the first stage of supporting module and region mode definitions at program scope.
 
 Integer `SYN name [mode] = constant;` declarations are evaluated by the checker and
-usable in expressions and in static array/`RANGE` bounds. Non-integer synonym values
-remain unsupported and report `E0409`. The `REIMPLEMENT` procedure/process attribute is
-parsed but its dispatch semantics are not implemented.
+usable in expressions and in static array bounds. `RANGE(low:high)` mode references are
+parsed, including synonym bounds, but their static/runtime range checks are not
+implemented yet and report `E0409`. Non-integer synonym values remain unsupported. The
+`REIMPLEMENT` procedure/process attribute is parsed but its dispatch semantics are not
+implemented.
 
 ---
 
