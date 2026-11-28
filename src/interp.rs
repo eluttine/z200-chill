@@ -1723,9 +1723,23 @@ impl<'a> Interpreter<'a> {
         Ok(())
     }
 
+    fn add_moreta_mode_names(&self, id: types::MoretaId, mode_names: &mut HashMap<String, Type>) {
+        for component in &self.modes.get_moreta(id).components {
+            if let crate::modes::MoretaComponent::Mode { name, ty, .. } = component {
+                mode_names.insert(name.clone(), *ty);
+            }
+        }
+        for base in &self.modes.get_moreta(id).bases {
+            self.add_moreta_mode_names(*base, mode_names);
+        }
+    }
+
     fn declare_local(&mut self, declarations: &'a [Declaration]) -> Result<(), Error> {
         let module = self.active_module;
-        let mode_names = self.module_modes[module].clone();
+        let mut mode_names = self.module_modes[module].clone();
+        if let Some(id) = self.self_modes.last().copied() {
+            self.add_moreta_mode_names(id, &mut mode_names);
+        }
         let modes = Rc::clone(&self.modes);
         let scope = self.locals.last_mut().expect("local scope");
         declare_into_scope(scope, declarations, module, &mode_names, &modes, None)
@@ -1738,6 +1752,9 @@ impl<'a> Interpreter<'a> {
             for (name, ty) in &scope.modes {
                 mode_names.insert(name.clone(), *ty);
             }
+        }
+        if let Some(id) = self.self_modes.last().copied() {
+            self.add_moreta_mode_names(id, &mut mode_names);
         }
         let modes = Rc::clone(&self.modes);
         let scope = self.locals.last_mut().expect("local scope");
@@ -6287,12 +6304,24 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    fn moreta_component_mode(&self, id: types::MoretaId, name: &str) -> Option<Type> {
+        if let Some(crate::modes::MoretaComponent::Mode { ty, .. }) =
+            self.modes.moreta_component(id, name)
+        {
+            return Some(*ty);
+        }
+        for base in &self.modes.get_moreta(id).bases {
+            if let Some(ty) = self.moreta_component_mode(*base, name) {
+                return Some(ty);
+            }
+        }
+        None
+    }
+
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
         if let Some(id) = self.self_modes.last().copied() {
-            if let Some(crate::modes::MoretaComponent::Mode { ty, .. }) =
-                self.modes.moreta_component(id, &mode.name)
-            {
-                return Ok(*ty);
+            if let Some(ty) = self.moreta_component_mode(id, &mode.name) {
+                return Ok(ty);
             }
         }
         if mode.name == "BUFFER" {
