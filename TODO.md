@@ -47,20 +47,19 @@ subset and exercise the same typed information the LLVM backend will need.
 - [x] Reduce the exported runtime ABI to generated-code operations and replace direct
       global-state access with accessor functions.
 - [ ] Freeze the exported runtime ABI and optionally add a shared-library form.
-- [x] Parse top-level `SYNMODE`/`NEWMODE` program units into `Program.mode_declarations`;
-      the checker reports `E0409` until semantics are implemented.
+- [x] Parse, normalize, and register top-level `SYNMODE`/`NEWMODE` program units;
+      the interpreter executes top-level module-mode objects and methods.
 - [x] Parse `SYN` declarations, evaluate integer constant synonyms in expressions and
       static array/`RANGE` bounds, and lower them as literals in all backends.
-- [x] Parse the `REIMPLEMENT` procedure/process attribute; checker reports `E0409`
-      until dispatch semantics are implemented.
-- [x] Parse mode-qualified expression names/calls (`Base!Proc(...)`); checker reports
-      `E0409` until base-mode component resolution is implemented.
 - [x] Implement `RANGE(low:high)` typing and interpreter runtime bounds checks.
 - [x] Implement structure literals in field order across the checker, interpreter,
       C backend, and LLVM backend.
 - [x] Add C backend runtime bounds checks for variable, field, and initializer storage.
 - [ ] Add LLVM `RANGE` runtime checks and range-valued procedure boundary checks.
-- [ ] Implement non-integer `SYN` constants and `REIMPLEMENT` dispatch.
+- [x] Implement `REIMPLEMENT` dispatch and base-mode `Base!Proc(...)` calls in the
+      interpreter, including inherited procedure lookup and state propagation.
+- [ ] Implement `REIMPLEMENT`/base-mode dispatch in the C and LLVM backends.
+- [ ] Implement non-integer `SYN` constants.
 - [x] Normalize and pair top-level module/region mode SPEC/BODY units, register them in
       a program-global mode scope, and accept `SEIZE` of globally visible modes in the
       checker.

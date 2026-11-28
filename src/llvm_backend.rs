@@ -4558,6 +4558,7 @@ fn expression_name(expr: &ir::Expr) -> &'static str {
         ir::Expr::SetValue { .. } => "set value",
         ir::Expr::Conversion { .. } => "conversion",
         ir::Expr::Call { .. } => "call",
+        ir::Expr::BaseCall { .. } => "base-mode call",
         ir::Expr::Unary { .. } => "unary",
         ir::Expr::Binary { .. } => "binary",
         ir::Expr::Field { .. } => "field",

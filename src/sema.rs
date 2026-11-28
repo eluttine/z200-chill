@@ -45,6 +45,11 @@ pub enum ApplyResolution {
     Conversion(IntKind),
     FloatConversion,
     Procedure(ProcType),
+    BaseProcedure {
+        mode: Type,
+        name: String,
+        signature: ProcType,
+    },
     Start(ProcType),
     ArrayIndex(Type),
     Builtin(crate::builtins::Builtin),
@@ -1324,13 +1329,11 @@ impl Checker {
             }
             for declaration in declarations {
                 if let Declaration::Proc(proc_def) = declaration {
-                    if !proc_def.reimplement {
-                        if let Err(error) = self.check_proc(proc_def) {
-                            // Exception-flow precision for top-level mode bodies is
-                            // deferred with their execution/dispatch support.
-                            if error.code != "E0410" {
-                                return Err(error);
-                            }
+                    if let Err(error) = self.check_proc(proc_def) {
+                        // Exception-flow precision for top-level mode bodies is
+                        // deferred with their execution/dispatch support.
+                        if error.code != "E0410" {
+                            return Err(error);
                         }
                     }
                 }
@@ -3867,6 +3870,86 @@ impl Checker {
         }
     }
 
+    fn moreta_is_base_of(&self, current: types::MoretaId, candidate: types::MoretaId) -> bool {
+        if current == candidate {
+            return true;
+        }
+        self.modes
+            .get_moreta(current)
+            .bases
+            .iter()
+            .any(|base| self.moreta_is_base_of(*base, candidate))
+    }
+
+    fn check_call_arguments(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        signature: &ProcType,
+    ) -> Result<(), Error> {
+        if signature.params.len() != args.len() {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                format!(
+                    "procedure `{name}` expects {} argument(s), found {}",
+                    signature.params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        for (arg, (param_ty, passing)) in args
+            .iter()
+            .zip(signature.params.iter().zip(&signature.passing))
+        {
+            match passing {
+                Passing::In => {
+                    let arg_ty = self.check_expr_for_mode(arg, *param_ty)?;
+                    self.ensure_assignable(*param_ty, arg_ty, arg.span())?;
+                }
+                Passing::Out | Passing::InOut => {
+                    let target_ty = self.location_type(arg)?;
+                    self.types.insert(arg.span(), target_ty);
+                    if target_ty != *param_ty {
+                        return Err(Error::coded(
+                            "E0404",
+                            arg.span(),
+                            format!(
+                                "argument for {passing:?} parameter must have mode {}, found {}",
+                                param_ty.describe(),
+                                target_ty.describe()
+                            ),
+                        ));
+                    }
+                }
+                Passing::Loc => {
+                    if !matches!(arg, Expr::Name { .. }) {
+                        return Err(Error::coded(
+                            "E0409",
+                            arg.span(),
+                            "LOC arguments currently require a simple variable",
+                        ));
+                    }
+                    let target_ty = self.location_type(arg)?;
+                    self.types.insert(arg.span(), target_ty);
+                    if target_ty != *param_ty {
+                        return Err(Error::coded(
+                            "E0404",
+                            arg.span(),
+                            format!(
+                                "LOC argument must have mode {}, found {}",
+                                param_ty.describe(),
+                                target_ty.describe()
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_apply(
         &mut self,
         name: &str,
@@ -3874,12 +3957,62 @@ impl Checker {
         span: Span,
         require_result: bool,
     ) -> Result<Option<Type>, Error> {
-        if name.contains('!') {
-            return Err(Error::coded(
-                "E0409",
+        if let Some((mode_name, proc_name)) = name.rsplit_once('!') {
+            let mode_ref = ModeRef {
+                name: mode_name.to_owned(),
+                arrays: Vec::new(),
+                string_length: None,
+                varying: false,
+                access: false,
+                range: None,
+                access_wide: false,
+                powerset: false,
+                reference: false,
+                row: false,
+                element_reference: false,
+                element_row: false,
+                buffer_element: None,
+                access_indexed: false,
+                access_index: None,
                 span,
-                "mode-qualified calls are not supported yet",
-            ));
+            };
+            let mode = self.resolve_mode(&mode_ref)?;
+            let Type::Moreta(base_id) = mode else {
+                return Err(Error::coded(
+                    "E0400",
+                    span,
+                    format!("`{mode_name}` is not a module mode"),
+                ));
+            };
+            if let Some(current) = self.current_moreta {
+                if !self.moreta_is_base_of(current, base_id) {
+                    return Err(Error::coded(
+                        "E0400",
+                        span,
+                        format!("`{mode_name}` is not a base mode of the current mode"),
+                    ));
+                }
+            }
+            let Some((signature, _)) = self.modes.moreta_proc(base_id, proc_name) else {
+                return Err(Error::coded(
+                    "E0403",
+                    span,
+                    format!("unknown component procedure `{proc_name}` in `{mode_name}`"),
+                ));
+            };
+            self.check_call_arguments(proc_name, args, span, &signature)?;
+            self.resolutions.insert(
+                span,
+                ApplyResolution::BaseProcedure {
+                    mode,
+                    name: proc_name.to_owned(),
+                    signature: signature.clone(),
+                },
+            );
+            if let Some(exceptions) = &signature.exceptions {
+                self.record_exceptions(exceptions.iter().cloned());
+            }
+            return Ok(signature.result);
         }
         if let Some(op) = crate::builtins::lookup_association(name) {
             use crate::builtins::AssociationOp;

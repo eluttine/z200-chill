@@ -5040,6 +5040,32 @@ impl<'a> Interpreter<'a> {
                 let (value, _) = self.expect_int(value, *span)?;
                 self.make_int(value, Some(*kind), *span)
             }
+            ir::Expr::BaseCall {
+                mode,
+                name,
+                args,
+                passing,
+                targets,
+                ty: _,
+                span,
+            } => {
+                let Type::Moreta(id) = mode else {
+                    return Err(Error::coded(
+                        "E0507",
+                        *span,
+                        "base call requires a module mode",
+                    ));
+                };
+                let Some(proc_def) = self.moreta_proc_def(*id, name) else {
+                    return Err(Error::coded(
+                        "E0505",
+                        *span,
+                        format!("unknown base-mode procedure `{name}`"),
+                    ));
+                };
+                let call_args = self.prepare_call_args(args, passing, targets, *span)?;
+                self.call_base_proc(*id, proc_def, call_args, *span)
+            }
             ir::Expr::Call {
                 name,
                 args,
@@ -5243,6 +5269,107 @@ impl<'a> Interpreter<'a> {
             }
         }
         Ok(call_args)
+    }
+
+    fn moreta_proc_def(&self, id: types::MoretaId, name: &str) -> Option<&'a ProcDef> {
+        if let Some(declarations) = self.moreta_decls.get(&id) {
+            for declaration in declarations {
+                if let Declaration::Proc(proc_def) = declaration {
+                    if proc_def.name == name {
+                        return self.proc_defs.get(&proc_def.span).copied();
+                    }
+                }
+            }
+        }
+        for base in &self.modes.get_moreta(id).bases {
+            if let Some(proc_def) = self.moreta_proc_def(*base, name) {
+                return Some(proc_def);
+            }
+        }
+        None
+    }
+
+    fn call_base_proc(
+        &mut self,
+        id: types::MoretaId,
+        proc_def: &'a ProcDef,
+        args: Vec<CallArgument>,
+        span: Span,
+    ) -> Result<Value, Error> {
+        if self.depth >= 1024 {
+            return Err(Error::coded("E0506", span, "call depth limit exceeded"));
+        }
+        let object_cell = self
+            .self_cells
+            .last()
+            .cloned()
+            .ok_or_else(|| Error::coded("E0508", span, "base-mode call outside a method"))?;
+        let components = match &object_cell.borrow().value {
+            Value::Moreta(components) => components.clone(),
+            _ => {
+                return Err(Error::coded(
+                    "E0507",
+                    span,
+                    "base-mode call requires a module-mode object",
+                ))
+            }
+        };
+        self.self_cells.push(object_cell.clone());
+        self.self_modes.push(id);
+        self.locals.push(Scope::default());
+        self.call_bases.push(self.locals.len() - 1);
+        self.depth += 1;
+        {
+            let scope = self.locals.last_mut().expect("base method scope");
+            for component in &self.modes.get_moreta(id).components {
+                if let crate::modes::MoretaComponent::Var { name, ty, .. } = component {
+                    let value = components
+                        .iter()
+                        .find(|(component, _)| component == name)
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or_else(|| default_value(&self.modes, *ty));
+                    scope
+                        .vars
+                        .insert(name.clone(), Rc::new(RefCell::new(Var::new(*ty, value))));
+                }
+            }
+        }
+        let outcome = self.call_proc_inner(proc_def, args, span);
+        self.depth -= 1;
+        self.call_bases.pop();
+        let updated = if outcome.is_ok() {
+            let mut updated = components;
+            let scope = self.locals.last().expect("base method scope");
+            for (name, value) in &mut updated {
+                if let Some(cell) = scope.vars.get(name) {
+                    *value = cell.borrow().value.clone();
+                }
+            }
+            Some(Value::Moreta(updated))
+        } else {
+            None
+        };
+        self.locals.pop();
+        self.self_cells.pop();
+        self.self_modes.pop();
+        if let Some(updated) = updated {
+            if let Value::Moreta(components) = &updated {
+                if let Some(scope_index) = self.call_bases.last().copied() {
+                    let scope = &mut self.locals[scope_index];
+                    for (name, value) in components {
+                        if let Some(cell) = scope.vars.get(name) {
+                            cell.borrow_mut().value = value.clone();
+                        }
+                    }
+                }
+            }
+            object_cell.borrow_mut().value = updated;
+        }
+        let (result, updates) = outcome?;
+        for (target, value) in updates {
+            self.assign_target(&target, value, span)?;
+        }
+        Ok(result)
     }
 
     fn call_method(

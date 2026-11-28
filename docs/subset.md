@@ -874,10 +874,10 @@ usable in expressions and in static array bounds. `RANGE(low:high)` is supported
 checker and the interpreter, including runtime `RANGEFAIL` checks on assignment. The C
 backend emits the same checks for variable, field, and initializer storage; LLVM and
 range-valued procedure boundaries still reject or defer these checks.
-Non-integer synonym values remain unsupported. The `REIMPLEMENT` procedure/process
-attribute is parsed but its dispatch semantics are not implemented. Mode-qualified calls
-and names such as `Base!Push(x)` are parsed and report `E0409` until base-mode component
-resolution is implemented.
+Non-integer synonym values remain unsupported. The interpreter implements
+`REIMPLEMENT` dispatch and base-mode calls such as `Base!Push(x)`, including propagation
+of base-method state changes back to the derived method scope. Native backends still
+reject base-mode calls and reimplemented object dispatch.
 
 ---
 

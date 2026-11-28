@@ -127,6 +127,15 @@ pub enum Expr {
         ty: Option<Type>,
         span: Span,
     },
+    BaseCall {
+        mode: Type,
+        name: String,
+        args: Vec<Node>,
+        passing: Vec<Passing>,
+        targets: Vec<Option<AssignTarget>>,
+        ty: Option<Type>,
+        span: Span,
+    },
     Unary {
         op: UnaryOp,
         operand: Node,
@@ -276,6 +285,7 @@ impl Expr {
             | Self::SetValue { span, .. }
             | Self::Conversion { span, .. }
             | Self::Call { span, .. }
+            | Self::BaseCall { span, .. }
             | Self::Unary { span, .. }
             | Self::Binary { span, .. }
             | Self::Field { span, .. }
@@ -335,6 +345,7 @@ impl Expr {
             Self::PowerSetLiteral { ty, .. } => Some(*ty),
             Self::MethodCall { ty, .. } => *ty,
             Self::Call { ty, .. }
+            | Self::BaseCall { ty, .. }
             | Self::Builtin { ty, .. }
             | Self::Association { ty, .. }
             | Self::TextIndex { ty, .. }
@@ -1352,6 +1363,33 @@ impl Lowerer<'_> {
                         .collect::<Result<Vec<_>, Error>>()?;
                     Rc::new(Expr::Call {
                         name: name.clone(),
+                        args,
+                        passing: signature.passing.clone(),
+                        targets,
+                        ty,
+                        span,
+                    })
+                }
+                Some(ApplyResolution::BaseProcedure {
+                    mode,
+                    name: component,
+                    signature,
+                }) => {
+                    let targets = signature
+                        .passing
+                        .iter()
+                        .zip(ast_args)
+                        .map(|(passing, arg)| {
+                            if *passing == Passing::In {
+                                Ok(None)
+                            } else {
+                                Ok(Some(self.lower_target(arg)?))
+                            }
+                        })
+                        .collect::<Result<Vec<_>, Error>>()?;
+                    Rc::new(Expr::BaseCall {
+                        mode: *mode,
+                        name: component.clone(),
                         args,
                         passing: signature.passing.clone(),
                         targets,
