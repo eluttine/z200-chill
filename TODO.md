@@ -127,6 +127,8 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
 - [x] LLVM structure parameters and results with owned string fields.
 - [x] LLVM `OUT`, `INOUT`, and `LOC` parameter passing for scalar, string,
       structure, and array modes.
+- [x] LLVM structure equality and arrays of structures with owned string fields,
+      including local/global cleanup and slice equality.
 - [ ] LLVM exception-frame integration.
 - [ ] Arrays, slices, structures, strings, powersets, text.
 - [ ] Module linking, grants, and package ABI.

@@ -4795,6 +4795,90 @@ END M;
 }
 
 #[test]
+fn llvm_aggregate_equality_and_arrays_of_structs() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-aggregates");
+    let package = "llvmaggregates";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE P = STRUCT (x INT, name CHARS);
+  DCL a ARRAY(1:2) P;
+  DCL b ARRAY(1:2) P;
+  DCL p P;
+  DCL q P;
+
+  p.x := 1;
+  p.name := "one";
+  q.x := 1;
+  q.name := "one";
+  ASSERT p = q;
+  q.name := "two";
+  ASSERT p /= q;
+  q := p;
+  ASSERT p = q;
+
+  a(1) := p;
+  a(2) := q;
+  ASSERT a(1) = p;
+  b := a;
+  ASSERT b = a;
+  ASSERT b(2).name = "one";
+  b(1).name := "changed";
+  ASSERT a(1).name = "one";
+  ASSERT b(1).name = "changed";
+  ASSERT b /= a;
+  ASSERT a /= b(1:2);
+  a(1).name := "changed";
+  ASSERT a = b;
+  ASSERT a = b(1:2);
+  WRITELINE("llvm aggregates ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_RC_STATS", "1")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("llvm aggregates ok") && stdout.contains("live-payloads: 0"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn llvm_reclaims_string_ownership() {
     if !llvm_compiler_available() {
         return;

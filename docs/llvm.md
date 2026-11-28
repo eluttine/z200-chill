@@ -29,7 +29,8 @@ backend.
   - field reads and writes,
   - whole-structure assignment,
   - structure parameters and results, including ownership-aware string fields,
-  - arrays of structures,
+  - arrays of structures, including structures with string fields,
+  - structure equality, including nested string fields,
   - string fields with ownership-aware field, whole-structure, and element
     assignment and scope cleanup,
 - references (`REF M`):
@@ -65,9 +66,7 @@ procedures, and local declaration structure.
 ## Explicitly unsupported for now
 
 - sets and powersets
-- structure equality, arrays of references, and untyped `PTR` field selection
-- arrays of structures with string fields
-- array equality for structure elements
+- arrays of references and untyped `PTR` field selection
 - text locations and formatting
 - exceptions and handlers
 - array/bounds/range checks beyond scalar integer overflow and division by zero

@@ -381,6 +381,21 @@ pub fn generate(
                         out.push_str(&format!("  {} = load ptr, ptr {}\n", value, slot));
                         out.push_str(&format!("  call void @z_string_drop(ptr {})\n", value));
                     }
+                } else if let Some((ArrayElement::Struct(id), len)) = global.ty.array_parts() {
+                    if llvm_type_owns(LlvmType::Struct(id), modes)? {
+                        for position in 0..len {
+                            let slot =
+                                format!("%drop_gs_{}_{}_{}", index, ident(&var.name), position);
+                            out.push_str(&format!(
+                                "  {} = getelementptr [{} x %struct.{}], ptr {}, i64 0, i64 {}\n",
+                                slot, len, id.0, global.symbol, position
+                            ));
+                            out.push_str(&format!(
+                                "  call void @z200_drop_struct_{}(ptr {})\n",
+                                id.0, slot
+                            ));
+                        }
+                    }
                 } else if matches!(global.ty, LlvmType::Struct(_))
                     && llvm_type_owns(global.ty, modes)?
                 {
@@ -1029,12 +1044,9 @@ impl<'a> Generator<'a> {
                         ));
                         self.string_slot_push(&element);
                     }
-                } else if let Some((ArrayElement::Struct(id), _)) = ty.array_parts() {
+                } else if let Some((ArrayElement::Struct(id), len)) = ty.array_parts() {
                     if self.type_owns(LlvmType::Struct(id))? {
-                        return Err(
-                            "llvm backend: arrays of structures with owned fields are not supported yet"
-                                .to_owned(),
-                        );
+                        self.register_array_cleanup(&symbol, ArrayElement::Struct(id), len)?;
                     }
                 }
                 self.scopes.last_mut().expect("scope").insert(
@@ -2824,11 +2836,11 @@ impl<'a> Generator<'a> {
                         target,
                         index
                     ));
-                    let value = self.expr(value)?;
-                    let value = self.convert(value, element.llvm_type())?;
-                    if element == ArrayElement::Ptr {
-                        self.string_assign(&pointer, &value.repr);
+                    if element == ArrayElement::Ptr || self.array_element_owns(element)? {
+                        self.store_owned_value(&pointer, element.llvm_type(), value)?;
                     } else {
+                        let value = self.expr(value)?;
+                        let value = self.convert(value, element.llvm_type())?;
                         self.inst(&format!(
                             "store {} {}, ptr {}",
                             element.text(),
@@ -2849,11 +2861,11 @@ impl<'a> Generator<'a> {
                         target,
                         index
                     ));
-                    let value = self.expr(value)?;
-                    let value = self.convert(value, element.llvm_type())?;
-                    if element == ArrayElement::Ptr {
-                        self.string_assign(&pointer, &value.repr);
+                    if element == ArrayElement::Ptr || self.array_element_owns(element)? {
+                        self.store_owned_value(&pointer, element.llvm_type(), value)?;
                     } else {
+                        let value = self.expr(value)?;
+                        let value = self.convert(value, element.llvm_type())?;
                         self.inst(&format!(
                             "store {} {}, ptr {}",
                             element.text(),
@@ -2868,7 +2880,7 @@ impl<'a> Generator<'a> {
                 if source.ty != target_ty {
                     return Err("llvm backend: array assignment mode mismatch".to_owned());
                 }
-                if element == ArrayElement::Ptr {
+                if element == ArrayElement::Ptr || self.array_element_owns(element)? {
                     for index in 0..len {
                         let source_pointer = self.temp("array_copy_src");
                         self.inst(&format!(
@@ -2879,8 +2891,6 @@ impl<'a> Generator<'a> {
                             source.symbol,
                             index
                         ));
-                        let value = self.temp("array_copy_value");
-                        self.inst(&format!("{} = load ptr, ptr {}", value, source_pointer));
                         let target_pointer = self.temp("array_copy_dst");
                         self.inst(&format!(
                             "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
@@ -2890,7 +2900,7 @@ impl<'a> Generator<'a> {
                             target,
                             index
                         ));
-                        self.string_assign(&target_pointer, &value);
+                        self.copy_element_at(&target_pointer, &source_pointer, element)?;
                     }
                     return Ok(());
                 }
@@ -2970,8 +2980,8 @@ impl<'a> Generator<'a> {
                         target,
                         index
                     ));
-                    if element == ArrayElement::Ptr {
-                        self.string_assign(&target_pointer, &item);
+                    if element == ArrayElement::Ptr || self.array_element_owns(element)? {
+                        self.copy_element_at(&target_pointer, &source_pointer, element)?;
                     } else {
                         self.inst(&format!(
                             "store {} {}, ptr {}",
@@ -3356,6 +3366,129 @@ impl<'a> Generator<'a> {
         }
     }
 
+    fn compare_struct_at(&mut self, left: &str, right: &str, id: ModeId) -> Result<String, String> {
+        let fields = self
+            .modes
+            .get(id)
+            .fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect::<Vec<_>>();
+        let mut accumulator: Option<String> = None;
+        for name in fields {
+            let (left_pointer, field_ty) =
+                self.field_pointer_from(left.to_owned(), LlvmType::Struct(id), &name)?;
+            let (right_pointer, _) =
+                self.field_pointer_from(right.to_owned(), LlvmType::Struct(id), &name)?;
+            let equal = self.compare_values_at(&left_pointer, &right_pointer, field_ty)?;
+            accumulator = Some(match accumulator {
+                Some(previous) => {
+                    let combined = self.temp("struct_field_eq");
+                    self.inst(&format!("{} = and i1 {}, {}", combined, previous, equal));
+                    combined
+                }
+                None => equal,
+            });
+        }
+        Ok(accumulator.unwrap_or_else(|| "true".to_owned()))
+    }
+
+    fn compare_values_at(
+        &mut self,
+        left: &str,
+        right: &str,
+        ty: LlvmType,
+    ) -> Result<String, String> {
+        match ty {
+            LlvmType::Ptr => {
+                let left_value = self.temp("cmp_string_left");
+                self.inst(&format!("{} = load ptr, ptr {}", left_value, left));
+                let right_value = self.temp("cmp_string_right");
+                self.inst(&format!("{} = load ptr, ptr {}", right_value, right));
+                let comparison = self.temp("cmp_strcmp");
+                self.inst(&format!(
+                    "{} = call i32 @strcmp(ptr {}, ptr {})",
+                    comparison, left_value, right_value
+                ));
+                let result = self.temp("cmp_string_eq");
+                self.inst(&format!("{} = icmp eq i32 {}, 0", result, comparison));
+                Ok(result)
+            }
+            LlvmType::Struct(id) => self.compare_struct_at(left, right, id),
+            LlvmType::Array(element, len) => {
+                let mut accumulator: Option<String> = None;
+                for index in 0..len {
+                    let left_pointer = self.temp("cmp_array_left");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        left_pointer,
+                        len,
+                        element.text(),
+                        left,
+                        index
+                    ));
+                    let right_pointer = self.temp("cmp_array_right");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        right_pointer,
+                        len,
+                        element.text(),
+                        right,
+                        index
+                    ));
+                    let equal =
+                        self.compare_values_at(&left_pointer, &right_pointer, element.llvm_type())?;
+                    accumulator = Some(match accumulator {
+                        Some(previous) => {
+                            let combined = self.temp("cmp_array_item");
+                            self.inst(&format!("{} = and i1 {}, {}", combined, previous, equal));
+                            combined
+                        }
+                        None => equal,
+                    });
+                }
+                Ok(accumulator.unwrap_or_else(|| "true".to_owned()))
+            }
+            LlvmType::Double => {
+                let left_value = self.temp("cmp_double_left");
+                self.inst(&format!("{} = load double, ptr {}", left_value, left));
+                let right_value = self.temp("cmp_double_right");
+                self.inst(&format!("{} = load double, ptr {}", right_value, right));
+                let result = self.temp("cmp_double_eq");
+                self.inst(&format!(
+                    "{} = fcmp oeq double {}, {}",
+                    result, left_value, right_value
+                ));
+                Ok(result)
+            }
+            _ => {
+                let left_value = self.temp("cmp_scalar_left");
+                self.inst(&format!(
+                    "{} = load {}, ptr {}",
+                    left_value,
+                    ty.text(),
+                    left
+                ));
+                let right_value = self.temp("cmp_scalar_right");
+                self.inst(&format!(
+                    "{} = load {}, ptr {}",
+                    right_value,
+                    ty.text(),
+                    right
+                ));
+                let result = self.temp("cmp_scalar_eq");
+                self.inst(&format!(
+                    "{} = icmp eq {} {}, {}",
+                    result,
+                    ty.text(),
+                    left_value,
+                    right_value
+                ));
+                Ok(result)
+            }
+        }
+    }
+
     fn compare_elements(
         &mut self,
         left: &str,
@@ -3412,11 +3545,8 @@ impl<'a> Generator<'a> {
                     result, left_value, right_value
                 ));
             }
-            ArrayElement::Struct(_) => {
-                return Err(
-                    "llvm backend: array equality for structure elements is not supported yet"
-                        .to_owned(),
-                )
+            ArrayElement::Struct(id) => {
+                return self.compare_struct_at(&left_pointer, &right_pointer, id);
             }
             _ => {
                 let ty = element.llvm_type();
@@ -3545,6 +3675,31 @@ impl<'a> Generator<'a> {
     }
 
     fn binary_values(&mut self, op: BinaryOp, left: Value, right: Value) -> Result<Value, String> {
+        if let LlvmType::Struct(id) = left.ty {
+            if left.ty != right.ty {
+                return Err("llvm backend: structure equality mode mismatch".to_owned());
+            }
+            if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                return Err(
+                    "llvm backend: only equality comparison is supported for structures".to_owned(),
+                );
+            }
+            let left_pointer = self.struct_value_pointer(left, LlvmType::Struct(id))?;
+            let right_pointer = self.struct_value_pointer(right, LlvmType::Struct(id))?;
+            let result = self.compare_struct_at(&left_pointer, &right_pointer, id)?;
+            if op == BinaryOp::Ne {
+                let inverted = self.temp("struct_cmp_inverted");
+                self.inst(&format!("{} = xor i1 {}, true", inverted, result));
+                return Ok(Value {
+                    repr: inverted,
+                    ty: LlvmType::I1,
+                });
+            }
+            return Ok(Value {
+                repr: result,
+                ty: LlvmType::I1,
+            });
+        }
         if left.ty.array_element().is_some() || right.ty.array_element().is_some() {
             return self.array_equality(op, left, right);
         }
