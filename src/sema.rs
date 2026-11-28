@@ -607,7 +607,8 @@ impl Checker {
                     Declaration::Process(_)
                     | Declaration::Signal(_)
                     | Declaration::GenericProcess(_)
-                    | Declaration::GenericProcessInstance(_) => {}
+                    | Declaration::GenericProcessInstance(_)
+                    | Declaration::Synonym(_) => {}
                     Declaration::Var(list) => {
                         for var in list {
                             if !declared_names.insert(var.name.clone()) {
@@ -1046,6 +1047,15 @@ impl Checker {
     fn collect_declarations(&mut self, declarations: &[Declaration]) -> Result<(), Error> {
         for declaration in declarations {
             match declaration {
+                Declaration::Synonym(defs) => {
+                    if let Some(def) = defs.first() {
+                        return Err(Error::coded(
+                            "E0409",
+                            def.span,
+                            "SYN declarations are not supported yet",
+                        ));
+                    }
+                }
                 Declaration::Var(vars) => {
                     for var in vars {
                         let ty = self.resolve_mode(&var.mode)?;
@@ -1053,6 +1063,13 @@ impl Checker {
                     }
                 }
                 Declaration::Proc(proc_def) => {
+                    if proc_def.reimplement {
+                        return Err(Error::coded(
+                            "E0409",
+                            proc_def.span,
+                            "REIMPLEMENT is not supported yet",
+                        ));
+                    }
                     let signature = self.signature_from_params(
                         &proc_def.params,
                         &proc_def.result,
@@ -1082,6 +1099,13 @@ impl Checker {
                     }
                 }
                 Declaration::ProcSignature(signature) => {
+                    if signature.reimplement {
+                        return Err(Error::coded(
+                            "E0409",
+                            signature.span,
+                            "REIMPLEMENT is not supported yet",
+                        ));
+                    }
                     let proc_sig = self.signature_from_params(
                         &signature.params,
                         &signature.result,

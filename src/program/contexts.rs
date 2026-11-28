@@ -86,7 +86,8 @@ pub(super) fn check_contexts(
                 Declaration::Process(_)
                 | Declaration::Signal(_)
                 | Declaration::GenericProcess(_)
-                | Declaration::GenericProcessInstance(_) => {}
+                | Declaration::GenericProcessInstance(_)
+                | Declaration::Synonym(_) => {}
                 Declaration::Var(list) => {
                     for var in list {
                         let ty = resolve_mode_with(&var.mode, &empty_modes)?;

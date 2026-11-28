@@ -559,6 +559,7 @@ fn build_mode_definition(
             let mut seen = HashSet::new();
             for declaration in declarations {
                 match declaration {
+                    Declaration::Synonym(_) => {}
                     Declaration::Var(vars) => {
                         for var in vars {
                             let ty = resolve_mode_with(&var.mode, resolution)?;
@@ -901,7 +902,8 @@ pub fn collect_interface(
             Declaration::Process(_)
             | Declaration::Signal(_)
             | Declaration::GenericProcess(_)
-            | Declaration::GenericProcessInstance(_) => {}
+            | Declaration::GenericProcessInstance(_)
+            | Declaration::Synonym(_) => {}
             Declaration::Var(list) => {
                 for var in list {
                     let ty = match resolve_mode_with(&var.mode, mode_names) {

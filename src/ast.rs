@@ -153,6 +153,16 @@ pub enum Declaration {
     GenericProcessInstance(GenericProcessInstance),
     /// `SIGNAL name [= (modes)];`
     Signal(Vec<SignalDef>),
+    /// `SYN name [mode] = constant;`
+    Synonym(Vec<SynonymDef>),
+}
+
+#[derive(Debug, Clone)]
+pub struct SynonymDef {
+    pub name: String,
+    pub mode: Option<ModeRef>,
+    pub value: Expr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +272,7 @@ pub struct ProcSignature {
     pub exceptions: Vec<String>,
     pub constructor: bool,
     pub destructor: bool,
+    pub reimplement: bool,
     pub span: Span,
 }
 
@@ -418,6 +429,7 @@ pub struct ProcDef {
     pub exceptions: Vec<String>,
     pub constructor: bool,
     pub destructor: bool,
+    pub reimplement: bool,
     pub declarations: Vec<Declaration>,
     pub actions: Vec<Action>,
     pub handler: Option<Handler>,

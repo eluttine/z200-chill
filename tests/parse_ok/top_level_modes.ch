@@ -16,3 +16,7 @@ SYNMODE TopRegion = REGION BODY
 END TopRegion;
 
 NEWMODE Alias = INT;
+
+SYNMODE Reimplemented = REGION SPEC
+  P: PROC() REIMPLEMENT END P;
+END Reimplemented;

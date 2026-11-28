@@ -263,6 +263,15 @@ impl<'a> Parser<'a> {
                             ));
                         }
                     }
+                    Declaration::Synonym(defs) => {
+                        if let Some(def) = defs.first() {
+                            return Err(Error::coded(
+                                "E0205",
+                                def.span,
+                                "SYN declarations are not allowed in a context",
+                            ));
+                        }
+                    }
                     Declaration::Var(vars) => {
                         if let Some(var) = vars.iter().find(|var| var.init.is_some()) {
                             return Err(Error::coded(
@@ -640,6 +649,8 @@ impl<'a> Parser<'a> {
                 declarations.push(Declaration::Signal(self.parse_signals()?));
             } else if self.at_keyword(Keyword::Dcl) {
                 declarations.push(Declaration::Var(self.parse_dcl()?));
+            } else if self.at_keyword(Keyword::Syn) {
+                declarations.push(Declaration::Synonym(self.parse_synonyms()?));
             } else if self.at_keyword(Keyword::NewMode) || self.at_keyword(Keyword::SynMode) {
                 declarations.push(Declaration::Mode(self.parse_mode_definition()?));
             } else if self.at_generic_proc_template() {
@@ -1050,6 +1061,41 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_synonyms(&mut self) -> Result<Vec<SynonymDef>, Error> {
+        self.advance(); // SYN
+        let mut synonyms = Vec::new();
+        loop {
+            let mut names = vec![self.expect_identifier()?];
+            while self.at_comma() {
+                self.advance();
+                names.push(self.expect_identifier()?);
+            }
+            let mode = if matches!(self.kind(), Some(TokenKind::Eq)) {
+                None
+            } else {
+                Some(self.parse_mode_ref()?)
+            };
+            self.expect_equal()?;
+            let value = self.parse_expr()?;
+            let value_span = value.span();
+            for (name, name_span) in names {
+                synonyms.push(SynonymDef {
+                    name,
+                    mode: mode.clone(),
+                    value: value.clone(),
+                    span: Span::new(self.source, name_span.start, value_span.end),
+                });
+            }
+            if self.at_comma() {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect_semicolon()?;
+        Ok(synonyms)
+    }
+
     fn parse_signals(&mut self) -> Result<Vec<SignalDef>, Error> {
         let start = self.current_span();
         self.expect_keyword(Keyword::Signal)?;
@@ -1235,6 +1281,7 @@ impl<'a> Parser<'a> {
                 exceptions,
                 constructor: false,
                 destructor: false,
+                reimplement: false,
                 declarations,
                 actions,
                 handler,
@@ -1354,9 +1401,10 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_component_attributes(&mut self) -> (bool, bool) {
+    fn parse_component_attributes(&mut self) -> (bool, bool, bool) {
         let mut constructor = false;
         let mut destructor = false;
+        let mut reimplement = false;
         loop {
             if self.at_keyword(Keyword::Constr) {
                 self.advance();
@@ -1364,13 +1412,16 @@ impl<'a> Parser<'a> {
             } else if self.at_keyword(Keyword::Destr) {
                 self.advance();
                 destructor = true;
+            } else if self.at_keyword(Keyword::Reimplement) {
+                self.advance();
+                reimplement = true;
             } else if self.at_keyword(Keyword::Inline) || self.at_keyword(Keyword::Simple) {
                 self.advance();
             } else {
                 break;
             }
         }
-        (constructor, destructor)
+        (constructor, destructor, reimplement)
     }
 
     fn parse_process(&mut self) -> Result<ProcessDef, Error> {
@@ -1417,7 +1468,7 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
-        let (constructor, destructor) = self.parse_component_attributes();
+        let (constructor, destructor, reimplement) = self.parse_component_attributes();
 
         self.expect_semicolon()?;
         let declarations = self.parse_declarations(false, false)?;
@@ -1447,6 +1498,7 @@ impl<'a> Parser<'a> {
             exceptions,
             constructor,
             destructor,
+            reimplement,
             declarations,
             actions,
             handler,
@@ -1461,7 +1513,7 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
-        let (constructor, destructor) = self.parse_component_attributes();
+        let (constructor, destructor, reimplement) = self.parse_component_attributes();
 
         self.expect_keyword(Keyword::End)?;
         if let Some(TokenKind::Identifier(trailing)) = self.kind() {
@@ -1482,6 +1534,7 @@ impl<'a> Parser<'a> {
             exceptions,
             constructor,
             destructor,
+            reimplement,
             span: Span::new(self.source, start.start, end.end),
         })
     }

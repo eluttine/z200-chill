@@ -138,6 +138,7 @@ fn merge_moreta_specs(module: &mut Module) -> Result<(), Error> {
 
 fn declaration_name(declaration: &Declaration) -> Option<String> {
     match declaration {
+        Declaration::Synonym(defs) => defs.first().map(|def| def.name.clone()),
         Declaration::Var(vars) => vars.first().map(|var| var.name.clone()),
         Declaration::Proc(proc_def) => Some(proc_def.name.clone()),
         Declaration::ProcSignature(signature) => Some(signature.name.clone()),
@@ -937,6 +938,13 @@ fn substitute_declaration_modes(
 ) -> Result<(), Error> {
     for declaration in declarations {
         match declaration {
+            Declaration::Synonym(defs) => {
+                for def in defs {
+                    if let Some(mode) = &mut def.mode {
+                        substitute_mode(mode, substitutions)?;
+                    }
+                }
+            }
             Declaration::Var(vars) => {
                 for var in vars {
                     substitute_mode(&mut var.mode, substitutions)?;

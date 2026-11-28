@@ -866,6 +866,11 @@ Top-level `SYNMODE`/`NEWMODE` program units are parsed and preserved in
 reports `E0409: top-level mode definitions are not supported yet` after parsing. This is
 the first stage of supporting module and region mode definitions at program scope.
 
+The parser also accepts `SYN name [mode] = constant;` declarations and the
+`REIMPLEMENT` procedure/process attribute. Their static semantics are not implemented:
+inside an ordinary module the checker reports `E0409`, and synonym names are not yet
+available in expressions or array bounds.
+
 ---
 
 ## 8. Exact semantics of `examples/procedures/src/main.ch`

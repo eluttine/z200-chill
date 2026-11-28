@@ -673,6 +673,7 @@ impl Lowerer<'_> {
     fn lower_declarations(&mut self, declarations: &[Declaration]) -> Result<(), Error> {
         for declaration in declarations {
             match declaration {
+                Declaration::Synonym(_) => {}
                 Declaration::Var(vars) => {
                     for var in vars {
                         if let Some(init) = &var.init {
