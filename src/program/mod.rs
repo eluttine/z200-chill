@@ -97,6 +97,8 @@ pub struct ProgramInfo {
     pub modes: ModeTable,
     pub reaches: ReachTree,
     pub moreta_sources: HashMap<crate::types::MoretaId, MoretaSource>,
+    /// Modes defined at program scope, visible to every module.
+    pub program_modes: HashMap<String, crate::types::Type>,
     pub body_for_spec: HashMap<usize, usize>,
     pub spec_for_body: HashMap<usize, usize>,
 }
@@ -122,7 +124,8 @@ pub fn analyze(program: &Program) -> Result<ProgramInfo, Error> {
         }
     }
 
-    let (mut modes, module_modes, module_modes_by_span, moreta_sources) = build_modes(program)?;
+    let (mut modes, module_modes, module_modes_by_span, moreta_sources, program_modes) =
+        build_modes(program)?;
     let interfaces: Vec<ModuleInterface> = program
         .modules
         .iter()
@@ -266,6 +269,7 @@ pub fn analyze(program: &Program) -> Result<ProgramInfo, Error> {
         modes,
         reaches,
         moreta_sources,
+        program_modes,
         body_for_spec,
         spec_for_body,
     })

@@ -865,8 +865,9 @@ the language.
 Top-level `SYNMODE`/`NEWMODE` program units are normalized, SPEC/BODY pairs are merged,
 and the resulting modes are registered in a program-global mode scope visible to all
 modules. `z200c check` accepts these definitions, including `SEIZE` of a globally
-visible mode. Execution of top-level mode bodies and method dispatch is not implemented
-yet: `run` and both native backends reject such programs with clear diagnostics.
+visible mode. The interpreter now executes top-level module-mode objects, their state
+initializers, and method dispatch, including inherited modes. The C and LLVM backends
+still reject top-level mode execution until their object dispatch is implemented.
 
 Integer `SYN name [mode] = constant;` declarations are evaluated by the checker and
 usable in expressions and in static array bounds. `RANGE(low:high)` is supported by the

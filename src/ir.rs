@@ -652,6 +652,19 @@ pub fn lower(program: &Program, check: &CheckResult) -> Result<Lowered, Error> {
     for module in &program.modules {
         lowerer.lower_module(module)?;
     }
+    for mode_def in &program.mode_declarations {
+        if let crate::ast::ModeDefinitionBody::Moreta {
+            declarations,
+            invariant,
+            ..
+        } = &mode_def.body
+        {
+            lowerer.lower_declarations(declarations)?;
+            if let Some(invariant) = invariant {
+                lowerer.lower_expr(invariant)?;
+            }
+        }
+    }
 
     Ok(Lowered {
         exprs: lowerer.exprs,

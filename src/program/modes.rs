@@ -11,6 +11,7 @@ type ModeBuildResult = (
     Vec<HashMap<String, Type>>,
     HashMap<Span, HashMap<String, Type>>,
     HashMap<crate::types::MoretaId, MoretaSource>,
+    HashMap<String, Type>,
 );
 
 pub(super) fn build_modes(program: &Program) -> Result<ModeBuildResult, Error> {
@@ -128,7 +129,7 @@ pub(super) fn build_modes(program: &Program) -> Result<ModeBuildResult, Error> {
     }
     detect_structure_cycles(&table)?;
 
-    Ok((table, top_maps, span_maps, moreta_sources))
+    Ok((table, top_maps, span_maps, moreta_sources, global))
 }
 
 fn seized_mode_names(declarations: &[Declaration]) -> HashSet<&str> {

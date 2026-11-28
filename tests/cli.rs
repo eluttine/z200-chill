@@ -3478,6 +3478,46 @@ END M;
 }
 
 #[test]
+fn run_top_level_mode() {
+    let dir = TempDir::new("z200c-top-level-mode-run");
+    let script = dir.join("mode.ch");
+    std::fs::write(
+        &script,
+        r#"
+SYNMODE Counter = MODULE SPEC
+  GRANT Value, Inc;
+  DCL Value RANGE(0:10);
+  Inc: PROC() END Inc;
+END Counter;
+
+SYNMODE Counter = MODULE BODY
+  Inc: PROC();
+    Value +:= 1;
+  END Inc;
+END Counter;
+
+M: MODULE
+  SEIZE Counter;
+  DCL c Counter;
+  c.Value := 0;
+  c.Inc();
+  ASSERT c.Value = 1;
+  WRITELINE("top-level mode ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c().arg("run").arg(&script).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("top-level mode ok"));
+}
+
+#[test]
 fn synonym_constants_compile() {
     let dir = TempDir::new("z200c-synonyms");
     let package = "z200csynonyms";

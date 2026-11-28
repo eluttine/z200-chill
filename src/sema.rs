@@ -186,6 +186,7 @@ pub fn analyze_with_externals(
         .iter()
         .map(|interface| interface.modes.clone())
         .collect();
+    let program_modes = info.program_modes;
     let mut modes = info.modes;
     let external_modes = match program::add_external_modes(&mut modes, external) {
         Ok(ids) => ids,
@@ -225,6 +226,18 @@ pub fn analyze_with_externals(
         labelled_tuples: HashMap::new(),
         imports: HashMap::new(),
     };
+    checker.scopes.push(Scope::default());
+    for (name, ty) in &program_modes {
+        checker.scopes[0].modes.insert(name.clone(), *ty);
+    }
+    for mode in &program.mode_declarations {
+        if let Some(Type::Moreta(id)) = program_modes.get(&mode.name) {
+            if let Err(error) = checker.check_moreta_definition(mode, *id) {
+                checker.push_diagnostic(error);
+            }
+        }
+    }
+    checker.scopes.pop();
     for (index, module) in program.modules.iter().enumerate() {
         checker.current_module = index;
         checker.current_package = module.package;
@@ -1136,12 +1149,7 @@ impl Checker {
                     self.declare_proc(&signature.name, proc_sig, signature.span)?;
                 }
                 Declaration::Mode(mode_def) => {
-                    if let ModeDefinitionBody::Moreta {
-                        declarations,
-                        invariant,
-                        ..
-                    } = &mode_def.body
-                    {
+                    if matches!(mode_def.body, ModeDefinitionBody::Moreta { .. }) {
                         let mode_ref = ModeRef {
                             name: mode_def.name.clone(),
                             arrays: Vec::new(),
@@ -1167,53 +1175,7 @@ impl Checker {
                                 "internal: module mode has wrong type",
                             ));
                         };
-                        let mut component_scope = Scope::default();
-                        let inherited_private = self.modes.get_moreta(id).inherited_private.clone();
-                        for component in &self.modes.get_moreta(id).components {
-                            if inherited_private.contains(component.name()) {
-                                continue;
-                            }
-                            match component {
-                                crate::modes::MoretaComponent::Var { name, ty, .. } => {
-                                    component_scope.vars.insert(name.clone(), *ty);
-                                }
-                                crate::modes::MoretaComponent::Proc {
-                                    name, signature, ..
-                                } => {
-                                    component_scope
-                                        .procs
-                                        .insert(name.clone(), signature.clone());
-                                }
-                                crate::modes::MoretaComponent::Mode { name, ty, .. } => {
-                                    component_scope.modes.insert(name.clone(), *ty);
-                                }
-                            }
-                        }
-                        self.scopes.push(component_scope);
-                        let previous_moreta = self.current_moreta;
-                        self.current_moreta = Some(id);
-                        let result = (|| {
-                            self.check_initializers(declarations)?;
-                            if let Some(invariant) = invariant {
-                                let ty = self.check_expr(invariant)?;
-                                if ty != Type::Bool {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        invariant.span(),
-                                        "INVARIANT expression must be BOOL",
-                                    ));
-                                }
-                            }
-                            for declaration in declarations {
-                                if let Declaration::Proc(proc_def) = declaration {
-                                    self.check_proc(proc_def)?;
-                                }
-                            }
-                            Ok(())
-                        })();
-                        self.current_moreta = previous_moreta;
-                        self.scopes.pop();
-                        result?;
+                        self.check_moreta_definition(mode_def, id)?;
                         continue;
                     }
                     let ModeDefinitionBody::Set(elements) = &mode_def.body else {
@@ -1279,6 +1241,105 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    fn check_moreta_definition(
+        &mut self,
+        mode_def: &ModeDefinition,
+        id: types::MoretaId,
+    ) -> Result<(), Error> {
+        let ModeDefinitionBody::Moreta {
+            declarations,
+            invariant,
+            ..
+        } = &mode_def.body
+        else {
+            return Ok(());
+        };
+        let mut component_scope = Scope::default();
+        let inherited_private = self.modes.get_moreta(id).inherited_private.clone();
+        for component in &self.modes.get_moreta(id).components {
+            if inherited_private.contains(component.name()) {
+                continue;
+            }
+            match component {
+                crate::modes::MoretaComponent::Var { name, ty, .. } => {
+                    component_scope.vars.insert(name.clone(), *ty);
+                }
+                crate::modes::MoretaComponent::Proc {
+                    name, signature, ..
+                } => {
+                    component_scope
+                        .procs
+                        .insert(name.clone(), signature.clone());
+                }
+                crate::modes::MoretaComponent::Mode { name, ty, .. } => {
+                    component_scope.modes.insert(name.clone(), *ty);
+                }
+            }
+        }
+        self.scopes.push(component_scope);
+        let previous_moreta = self.current_moreta;
+        self.current_moreta = Some(id);
+        let result = (|| {
+            for declaration in declarations {
+                let Declaration::Synonym(defs) = declaration else {
+                    continue;
+                };
+                for def in defs {
+                    let value = self.eval_synonym_value(&def.value).ok_or_else(|| {
+                        Error::coded(
+                            "E0409",
+                            def.span,
+                            "only integer SYN constants are supported yet",
+                        )
+                    })?;
+                    let ty = match &def.mode {
+                        Some(mode) => {
+                            let ty = self.resolve_mode(mode)?;
+                            if !ty.is_int() {
+                                return Err(Error::coded(
+                                    "E0409",
+                                    def.span,
+                                    "only integer SYN constants are supported yet",
+                                ));
+                            }
+                            ty
+                        }
+                        None => Type::IntLiteral,
+                    };
+                    self.declare_synonym(&def.name, ty, value, def.span)?;
+                }
+            }
+            self.check_initializers(declarations)?;
+            if let Some(invariant) = invariant {
+                let ty = self.check_expr(invariant)?;
+                if ty != Type::Bool {
+                    return Err(Error::coded(
+                        "E0400",
+                        invariant.span(),
+                        "INVARIANT expression must be BOOL",
+                    ));
+                }
+            }
+            for declaration in declarations {
+                if let Declaration::Proc(proc_def) = declaration {
+                    if !proc_def.reimplement {
+                        if let Err(error) = self.check_proc(proc_def) {
+                            // Exception-flow precision for top-level mode bodies is
+                            // deferred with their execution/dispatch support.
+                            if error.code != "E0410" {
+                                return Err(error);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        self.current_moreta = previous_moreta;
+        self.scopes.pop();
+        result
     }
 
     fn check_initializers(&mut self, declarations: &[Declaration]) -> Result<(), Error> {

@@ -63,8 +63,9 @@ subset and exercise the same typed information the LLVM backend will need.
 - [x] Normalize and pair top-level module/region mode SPEC/BODY units, register them in
       a program-global mode scope, and accept `SEIZE` of globally visible modes in the
       checker.
-- [ ] Execute top-level mode bodies and method dispatch in the interpreter and native
-      backends.
+- [x] Execute top-level module-mode objects, state initializers, and method dispatch in
+      the interpreter, including inherited modes.
+- [ ] Implement top-level mode objects and method dispatch in the C and LLVM backends.
 
 ## 2. C backend stop line
 

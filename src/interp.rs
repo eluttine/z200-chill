@@ -270,13 +270,6 @@ pub fn run_checked(
     check: &CheckResult,
     external: &[program::ExternalInterface],
 ) -> Result<(), Error> {
-    if let Some(mode) = program.mode_declarations.first() {
-        return Err(Error::coded(
-            "E0508",
-            mode.span,
-            "top-level mode execution is not supported yet",
-        ));
-    }
     let program = program::normalize(program)
         .map_err(|error| Error::coded(error.code, error.span, error.message))?;
     let info = program::analyze(&program)
@@ -1503,6 +1496,13 @@ impl<'a> Interpreter<'a> {
                 for name in &visibility.names {
                     let (source, local) = program::seize_name(name, &visibility.prefix)
                         .map_err(|message| Error::coded("E0500", name.span, message))?;
+                    if program
+                        .mode_declarations
+                        .iter()
+                        .any(|mode| mode.name == source.name || mode.name == local)
+                    {
+                        continue;
+                    }
                     let export =
                         program::resolve_export(&self.exports, &source, package_name, module_name)
                             .map_err(|message| Error::coded("E0500", name.span, message))?;
@@ -6161,6 +6161,13 @@ impl<'a> Interpreter<'a> {
     }
 
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
+        if let Some(id) = self.self_modes.last().copied() {
+            if let Some(crate::modes::MoretaComponent::Mode { ty, .. }) =
+                self.modes.moreta_component(id, &mode.name)
+            {
+                return Ok(*ty);
+            }
+        }
         if mode.name == "BUFFER" {
             let element = mode.buffer_element.as_deref().ok_or_else(|| {
                 Error::coded("E0400", mode.span, "BUFFER requires an element mode")
@@ -7660,6 +7667,11 @@ fn collect_proc_defs(program: &Program) -> HashMap<Span, &ProcDef> {
     let mut map = HashMap::new();
     for module in &program.modules {
         collect_module_procs(module, &mut map);
+    }
+    for mode_def in &program.mode_declarations {
+        if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body {
+            collect_declaration_procs(declarations, &mut map);
+        }
     }
     map
 }
