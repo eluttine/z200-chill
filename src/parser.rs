@@ -3250,7 +3250,14 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Identifier(_) => {
-                let (name, name_span) = self.expect_identifier()?;
+                let (mut name, mut name_span) = self.expect_identifier()?;
+                while matches!(self.kind(), Some(TokenKind::Bang)) {
+                    self.advance();
+                    let (part, part_span) = self.expect_identifier()?;
+                    name.push('!');
+                    name.push_str(&part);
+                    name_span = Span::new(self.source, name_span.start, part_span.end);
+                }
                 if name == "NULL" && !self.at_lparen() {
                     return Ok(Expr::Null { span });
                 }

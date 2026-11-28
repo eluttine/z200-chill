@@ -871,7 +871,8 @@ usable in expressions and in static array bounds. `RANGE(low:high)` mode referen
 parsed, including synonym bounds, but their static/runtime range checks are not
 implemented yet and report `E0409`. Non-integer synonym values remain unsupported. The
 `REIMPLEMENT` procedure/process attribute is parsed but its dispatch semantics are not
-implemented.
+implemented. Mode-qualified calls and names such as `Base!Push(x)` are parsed and report
+`E0409` until base-mode component resolution is implemented.
 
 ---
 

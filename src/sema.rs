@@ -3477,6 +3477,13 @@ impl Checker {
                 Ok(Type::ArrayTuple)
             }
             Expr::Name { name, span } => {
+                if name.contains('!') {
+                    return Err(Error::coded(
+                        "E0409",
+                        *span,
+                        "mode-qualified names are not supported yet",
+                    ));
+                }
                 if let Some((ty, value)) = self.lookup_set_value(name) {
                     self.resolutions
                         .insert(*span, ApplyResolution::SetElement { ty, value });
@@ -3791,6 +3798,13 @@ impl Checker {
         span: Span,
         require_result: bool,
     ) -> Result<Option<Type>, Error> {
+        if name.contains('!') {
+            return Err(Error::coded(
+                "E0409",
+                span,
+                "mode-qualified calls are not supported yet",
+            ));
+        }
         if let Some(op) = crate::builtins::lookup_association(name) {
             use crate::builtins::AssociationOp;
             let association_arg = |checker: &mut Checker, arg: &Expr| -> Result<(), Error> {
