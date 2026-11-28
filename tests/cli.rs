@@ -3602,6 +3602,50 @@ END M;
 }
 
 #[test]
+fn range_return_bounds_fail_native() {
+    let dir = TempDir::new("z200c-range-return");
+    let package = "z200crangereturn";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  Bad: PROC(n INT) RETURNS(RANGE(0:5));
+    RETURN n;
+  END Bad;
+  DCL x RANGE(0:5);
+  x := Bad(3);
+  ASSERT x = 3;
+  x := Bad(6);
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    assert!(output.status.success());
+    let binary = dir.join(format!("target/z200c/{package}"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("RANGEFAIL"),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn synonym_constants_compile() {
     let dir = TempDir::new("z200c-synonyms");
     let package = "z200csynonyms";

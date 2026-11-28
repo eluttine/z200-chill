@@ -232,6 +232,7 @@ struct Generator<'a> {
     indent: usize,
     result: Option<(String, Kind)>,
     result_wrapper: Option<String>,
+    result_range: Option<(i128, i128)>,
     temp_counter: usize,
     loop_depth: usize,
     labels: Vec<(String, String, String)>,
@@ -346,6 +347,7 @@ pub fn generate(
             indent: 1,
             result: None,
             result_wrapper: None,
+            result_range: None,
             temp_counter: 0,
             loop_depth: 0,
             labels: Vec::new(),
@@ -390,6 +392,7 @@ pub fn generate(
             indent: 1,
             result: None,
             result_wrapper: None,
+            result_range: None,
             temp_counter: 0,
             loop_depth: 0,
             labels: Vec::new(),
@@ -637,6 +640,11 @@ fn emit_proc(
         indent: 1,
         result: result_kind.map(|kind| (format!("__result_{}", c_ident(&proc_def.name)), kind)),
         result_wrapper,
+        result_range: proc_def
+            .result
+            .as_ref()
+            .and_then(|mode| mode.range)
+            .map(|bounds| (bounds.low, bounds.high)),
         temp_counter: 0,
         loop_depth: 0,
         labels: Vec::new(),
@@ -1511,7 +1519,10 @@ impl Generator<'_> {
                         if let Some(value) = value {
                             let (code, value_kind) = self.emit_expr(value)?;
                             if let Kind::Int(int_kind) = kind {
-                                let code = self.checked_int(&code, int_kind)?;
+                                let mut code = self.checked_int(&code, int_kind)?;
+                                if let Some((low, high)) = self.result_range {
+                                    code = format!("z_check_range({code}, {low}, {high})");
+                                }
                                 self.line(out, &format!("{name} = {code};"));
                             } else if let Kind::Text { length, .. } = kind {
                                 self.emit_text_store(out, &name, length, &code, value_kind)?;
@@ -1542,7 +1553,10 @@ impl Generator<'_> {
                     } else {
                         let (code, value_kind) = self.emit_expr(value)?;
                         if let Kind::Int(int_kind) = kind {
-                            let code = self.checked_int(&code, int_kind)?;
+                            let mut code = self.checked_int(&code, int_kind)?;
+                            if let Some((low, high)) = self.result_range {
+                                code = format!("z_check_range({code}, {low}, {high})");
+                            }
                             self.line(out, &format!("{name} = {code};"));
                         } else if let Kind::Text { length, .. } = kind {
                             self.emit_text_store(out, &name, length, &code, value_kind)?;

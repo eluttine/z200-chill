@@ -54,7 +54,9 @@ subset and exercise the same typed information the LLVM backend will need.
 - [x] Implement `RANGE(low:high)` typing and interpreter runtime bounds checks.
 - [x] Implement structure literals in field order across the checker, interpreter,
       C backend, and LLVM backend.
-- [x] Add C backend runtime bounds checks for variable, field, and initializer storage.
+- [x] Add C backend runtime bounds checks for variable, field, initializer, and
+      procedure-result storage.
+- [ ] Add C backend range-valued procedure argument checks.
 - [ ] Add LLVM `RANGE` runtime checks and range-valued procedure boundary checks.
 - [x] Implement `REIMPLEMENT` dispatch and base-mode `Base!Proc(...)` calls in the
       interpreter, including inherited procedure lookup and state propagation.
