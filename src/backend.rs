@@ -253,6 +253,9 @@ pub fn generate(
     modes: &ModeTable,
     module_modes: &[HashMap<String, Type>],
 ) -> Result<String, String> {
+    if !program.mode_declarations.is_empty() {
+        return Err("native backend: top-level mode execution is not supported yet".to_owned());
+    }
     let modules: Vec<(usize, &Module)> = program
         .modules
         .iter()

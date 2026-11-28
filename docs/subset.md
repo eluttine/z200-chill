@@ -861,10 +861,11 @@ generic declarations) considered to be enclosed in an **imaginary outermost proc
 Module-level actions execute when that reach is entered. There is no `main` function in
 the language.
 
-Top-level `SYNMODE`/`NEWMODE` program units are parsed and preserved in
-`Program.mode_declarations`. Their checker support is not implemented yet: `z200c check`
-reports `E0409: top-level mode definitions are not supported yet` after parsing. This is
-the first stage of supporting module and region mode definitions at program scope.
+Top-level `SYNMODE`/`NEWMODE` program units are normalized, SPEC/BODY pairs are merged,
+and the resulting modes are registered in a program-global mode scope visible to all
+modules. `z200c check` accepts these definitions, including `SEIZE` of a globally
+visible mode. Execution of top-level mode bodies and method dispatch is not implemented
+yet: `run` and both native backends reject such programs with clear diagnostics.
 
 Integer `SYN name [mode] = constant;` declarations are evaluated by the checker and
 usable in expressions and in static array bounds. `RANGE(low:high)` mode references are

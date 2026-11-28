@@ -1,4 +1,6 @@
-use crate::ast::{Action, Declaration, Expr, ModeDefinitionBody, ModeRef, Module, Program};
+use crate::ast::{
+    Action, Declaration, Expr, ModeDefinitionBody, ModeRef, Module, ModuleKind, Program,
+};
 use crate::lexer::Span;
 use std::collections::{HashMap, HashSet};
 
@@ -12,8 +14,42 @@ pub fn normalize(program: &Program) -> Result<Program, Error> {
         expand_mode_generics(module)?;
         merge_moreta_specs(module)?;
     }
+    merge_program_mode_definitions(&mut normalized)?;
     expand_generic_modules(&mut normalized)?;
     Ok(normalized)
+}
+
+fn merge_program_mode_definitions(program: &mut Program) -> Result<(), Error> {
+    if program.mode_declarations.is_empty() {
+        return Ok(());
+    }
+    let span = program.mode_declarations[0].span;
+    let mut pseudo = Module {
+        name: None,
+        kind: ModuleKind::Body,
+        package: 0,
+        package_name: None,
+        contexts: Vec::new(),
+        declarations: program
+            .mode_declarations
+            .iter()
+            .cloned()
+            .map(Declaration::Mode)
+            .collect(),
+        actions: Vec::new(),
+        handler: None,
+        span,
+    };
+    merge_moreta_specs(&mut pseudo)?;
+    program.mode_declarations = pseudo
+        .declarations
+        .into_iter()
+        .filter_map(|declaration| match declaration {
+            Declaration::Mode(mode) => Some(mode),
+            _ => None,
+        })
+        .collect();
+    Ok(())
 }
 
 fn merge_moreta_specs(module: &mut Module) -> Result<(), Error> {

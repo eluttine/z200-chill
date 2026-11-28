@@ -3445,7 +3445,7 @@ fn llvm_compiler_available() -> bool {
 }
 
 #[test]
-fn check_parses_top_level_mode_definitions() {
+fn check_accepts_top_level_mode_definitions() {
     let dir = TempDir::new("z200c-top-level-modes");
     let script = dir.join("modes.ch");
     std::fs::write(
@@ -3460,27 +3460,20 @@ SYNMODE TopLevel = MODULE BODY
   DCL hidden INT;
 END TopLevel;
 
-SYNMODE TopRegion = REGION SPEC
-  GRANT x;
-  DCL x INT;
-END TopRegion;
+M: MODULE
+  SEIZE TopLevel;
+  DCL object TopLevel;
+  object.Value := 1;
+END M;
 "#,
     )
     .unwrap();
     let output = z200c().arg("check").arg(&script).output().unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("error[E0409]"),
-        "expected E0409, got: {stderr}"
-    );
-    assert!(
-        stderr.contains("top-level mode definitions are not supported yet"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("expected MODULE or REGION"),
-        "top-level mode definitions should parse: {stderr}"
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

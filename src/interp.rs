@@ -270,6 +270,13 @@ pub fn run_checked(
     check: &CheckResult,
     external: &[program::ExternalInterface],
 ) -> Result<(), Error> {
+    if let Some(mode) = program.mode_declarations.first() {
+        return Err(Error::coded(
+            "E0508",
+            mode.span,
+            "top-level mode execution is not supported yet",
+        ));
+    }
     let program = program::normalize(program)
         .map_err(|error| Error::coded(error.code, error.span, error.message))?;
     let info = program::analyze(&program)

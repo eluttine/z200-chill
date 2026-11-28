@@ -150,6 +150,9 @@ pub fn generate(
     modes: &ModeTable,
     module_modes: &[HashMap<String, Type>],
 ) -> Result<String, String> {
+    if !program.mode_declarations.is_empty() {
+        return Err("llvm backend: top-level mode execution is not supported yet".to_owned());
+    }
     let lowered = ir::lower(program, check)
         .map_err(|error| format!("llvm backend: lowering failed: {}", error.message))?;
     let mut out = String::new();

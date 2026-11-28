@@ -157,19 +157,6 @@ pub fn analyze_with_externals(
     profile: WidthProfile,
     external: &[program::ExternalInterface],
 ) -> CheckResult {
-    if let Some(mode) = program.mode_declarations.first() {
-        return CheckResult {
-            diagnostics: vec![Diagnostic::new(
-                "E0409",
-                Some(mode.span),
-                "top-level mode definitions are not supported yet",
-            )],
-            types: HashMap::new(),
-            resolutions: HashMap::new(),
-            labelled_tuples: HashMap::new(),
-            imports: HashMap::new(),
-        };
-    }
     let program = match program::normalize(program) {
         Ok(program) => program,
         Err(error) => {
@@ -221,6 +208,11 @@ pub fn analyze_with_externals(
         module_floor: 0,
         current_module: 0,
         current_package: 0,
+        global_modes: program
+            .mode_declarations
+            .iter()
+            .map(|mode| mode.name.clone())
+            .collect(),
         current_moreta: None,
         in_process: false,
         current_package_name: None,
@@ -313,6 +305,9 @@ struct Checker {
     module_floor: usize,
     current_module: usize,
     current_package: usize,
+    /// Mode names defined at program scope; these are already visible in every
+    /// module, so a redundant SEIZE is accepted.
+    global_modes: HashSet<String>,
     current_moreta: Option<types::MoretaId>,
     in_process: bool,
     current_package_name: Option<String>,
@@ -943,6 +938,9 @@ impl Checker {
             for name in &visibility.names {
                 let (source, local) = program::seize_name(name, &visibility.prefix)
                     .map_err(|message| Error::coded("E0400", name.span, message))?;
+                if self.global_modes.contains(&source.name) || self.global_modes.contains(&local) {
+                    continue;
+                }
                 let export = program::resolve_export(
                     &self.exports,
                     &source,

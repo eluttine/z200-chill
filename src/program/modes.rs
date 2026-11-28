@@ -38,15 +38,58 @@ pub(super) fn build_modes(program: &Program) -> Result<ModeBuildResult, Error> {
     let mut top_maps: Vec<HashMap<String, Type>> = vec![HashMap::new(); program.modules.len()];
     let mut span_maps = HashMap::new();
     let mut moreta_sources = HashMap::new();
+    // Program-level mode definitions are visible to every module. They are built
+    // once with a synthetic "no module" owner (`usize::MAX`) and seeded into each
+    // module's mode map.
+    let mut global = HashMap::new();
+    let mut global_resolution = HashMap::new();
+    for mode_def in &program.mode_declarations {
+        let ty = build_mode_definition(
+            mode_def,
+            usize::MAX,
+            0,
+            None,
+            None,
+            None,
+            &mut global_resolution,
+            &HashMap::new(),
+            &mut table,
+            &mut moreta_sources,
+        )?;
+        if let Type::Moreta(id) = ty {
+            for component in &table.moretas[id.0].components {
+                if let crate::modes::MoretaComponent::Mode { name, ty, .. } = component {
+                    if name.contains('!') {
+                        global.insert(name.clone(), *ty);
+                        global_resolution.insert(name.clone(), *ty);
+                    }
+                }
+            }
+        }
+        if let Some(existing) = global.get(&mode_def.name) {
+            if *existing != ty {
+                return Err(Error::new(
+                    mode_def.span,
+                    format!("duplicate program-level mode `{}`", mode_def.name),
+                ));
+            }
+        } else {
+            global.insert(mode_def.name.clone(), ty);
+            global_resolution.insert(mode_def.name.clone(), ty);
+        }
+    }
     // Modes already built by earlier modules. A seized mode can be used in local
     // mode definitions such as NEWMODE Line = STRUCT (a Point, b Point).
     let mut seen_modes: HashMap<String, Vec<Type>> = HashMap::new();
+    for (name, ty) in &global {
+        seen_modes.entry(name.clone()).or_default().push(*ty);
+    }
     let order = mode_build_order(program)?;
 
     for &index in &order {
         let module = &program.modules[index];
-        let mut local = HashMap::new();
-        let mut resolution = HashMap::new();
+        let mut local = global.clone();
+        let mut resolution = global_resolution.clone();
         let seized = seized_mode_names(&module.declarations);
         for name in &seized {
             if let Some(types) = seen_modes.get(*name) {
