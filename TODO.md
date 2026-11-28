@@ -124,8 +124,8 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
       array arguments.
 - [x] LLVM array results through a caller-provided result buffer, and array literals
       as procedure arguments.
-- [ ] LLVM exception-frame integration and structure parameters/results with owned
-      fields.
+- [x] LLVM structure parameters and results with owned string fields.
+- [ ] LLVM exception-frame integration.
 - [ ] Arrays, slices, structures, strings, powersets, text.
 - [ ] Module linking, grants, and package ABI.
 - [ ] Exception frames and runtime range/overflow checks.

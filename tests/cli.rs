@@ -4548,6 +4548,95 @@ END M;
 }
 
 #[test]
+fn llvm_struct_procedure_ownership() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-struct-proc");
+    let package = "llvmstructproc";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE Rec = STRUCT (name CHARS, x INT);
+  DCL a Rec;
+  DCL b Rec;
+
+  Make: PROC (n CHARS) RETURNS (Rec);
+    DCL r Rec;
+    r.name := n // "!";
+    r.x := 7;
+    RETURN r;
+  END Make;
+
+  Show: PROC (v Rec) RETURNS (INT);
+    RETURN v.x;
+  END Show;
+
+  Rename: PROC (v Rec) RETURNS (Rec);
+    DCL r Rec;
+    r := v;
+    r.name := v.name // "-renamed";
+    RETURN r;
+  END Rename;
+
+  a := Make("a");
+  ASSERT a.name = "a!";
+  ASSERT a.x = 7;
+  ASSERT Show(a) = 7;
+  b := Rename(a);
+  ASSERT b.name = "a!-renamed";
+  ASSERT b.x = 7;
+  ASSERT a.name = "a!";
+  b.name := "b";
+  ASSERT a.name = "a!";
+  a := Make("x");
+  ASSERT a.name = "x!";
+  ASSERT b.name = "b";
+  WRITELINE("llvm struct proc ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_RC_STATS", "1")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("llvm struct proc ok") && stdout.contains("live-payloads: 0"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn llvm_reclaims_string_ownership() {
     if !llvm_compiler_available() {
         return;

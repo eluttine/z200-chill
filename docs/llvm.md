@@ -27,7 +27,7 @@ backend.
   - scalar and nested structure fields,
   - field reads and writes,
   - whole-structure assignment,
-  - structure parameters and results,
+  - structure parameters and results, including ownership-aware string fields,
   - arrays of structures,
   - string fields with ownership-aware field, whole-structure, and element
     assignment and scope cleanup,
@@ -65,8 +65,7 @@ procedures, and local declaration structure.
 
 - sets and powersets
 - structure equality, arrays of references, and untyped `PTR` field selection
-- structure parameters/results with string fields, and arrays of structures with
-  string fields
+- arrays of structures with string fields
 - array equality for structure elements
 - text locations and formatting
 - `OUT` / `INOUT` / `LOC` parameters

@@ -381,6 +381,16 @@ pub fn generate(
                         out.push_str(&format!("  {} = load ptr, ptr {}\n", value, slot));
                         out.push_str(&format!("  call void @z_string_drop(ptr {})\n", value));
                     }
+                } else if matches!(global.ty, LlvmType::Struct(_))
+                    && llvm_type_owns(global.ty, modes)?
+                {
+                    let LlvmType::Struct(id) = global.ty else {
+                        unreachable!();
+                    };
+                    out.push_str(&format!(
+                        "  call void @z200_drop_struct_{}(ptr {})\n",
+                        id.0, global.symbol
+                    ));
                 }
             }
         }
@@ -885,20 +895,19 @@ impl<'a> Generator<'a> {
             .ok_or_else(|| format!("llvm backend: missing signature for `{}`", proc_def.name))?
             .clone();
         self.return_label = self.new_label("ret");
-        let mut param_texts = proc_def
-            .params
-            .iter()
-            .zip(&sig.params)
-            .map(|(param, ty)| {
-                let text = if ty.is_array() {
-                    "ptr".to_owned()
-                } else {
-                    ty.text()
-                };
-                format!("{} %arg_{}", text, ident(&param.name))
-            })
-            .collect::<Vec<_>>();
-        if matches!(sig.result, Some(LlvmType::Array(_, _))) {
+        let mut param_texts = Vec::new();
+        for (param, ty) in proc_def.params.iter().zip(&sig.params) {
+            let pointer =
+                ty.is_array() || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?);
+            let text = if pointer { "ptr".to_owned() } else { ty.text() };
+            param_texts.push(format!("{} %arg_{}", text, ident(&param.name)));
+        }
+        let pointer_result = match sig.result {
+            Some(result) if result.is_array() => true,
+            Some(result) if matches!(result, LlvmType::Struct(_)) => self.type_owns(result)?,
+            _ => false,
+        };
+        if pointer_result {
             param_texts.insert(0, "ptr %arg_result".to_owned());
         }
         let params = param_texts.join(", ");
@@ -907,7 +916,7 @@ impl<'a> Generator<'a> {
         self.function_cleanup = Some(cleanup.clone());
         self.scope_cleanup.push(cleanup.clone());
         if let Some(result_ty) = sig.result {
-            if result_ty.is_array() {
+            if pointer_result {
                 self.result = Some(("%arg_result".to_owned(), result_ty));
             } else {
                 let symbol = self.temp("result");
@@ -922,7 +931,7 @@ impl<'a> Generator<'a> {
             }
         }
         for (param, ty) in proc_def.params.iter().zip(&sig.params) {
-            if ty.is_array() {
+            if ty.is_array() || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?) {
                 self.scopes.last_mut().expect("scope").insert(
                     param.name.clone(),
                     Local {
@@ -966,7 +975,7 @@ impl<'a> Generator<'a> {
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
         match sig.result {
-            Some(result_ty) if result_ty.is_array() => self.inst("ret void"),
+            Some(_) if pointer_result => self.inst("ret void"),
             Some(result_ty) => {
                 let (symbol, _) = self.result.clone().expect("result");
                 let value = self.temp("retval");
@@ -981,7 +990,7 @@ impl<'a> Generator<'a> {
             None => self.inst("ret void"),
         }
         let return_text = match sig.result {
-            Some(result_ty) if result_ty.is_array() => "void".to_owned(),
+            Some(_) if pointer_result => "void".to_owned(),
             Some(result_ty) => result_ty.text(),
             None => "void".to_owned(),
         };
@@ -1507,6 +1516,11 @@ impl<'a> Generator<'a> {
                     if ty.is_array() {
                         let value = self.array_value(value, ty)?;
                         self.copy_array_into(&symbol, ty, &value)?;
+                    } else if matches!(ty, LlvmType::Struct(_)) && self.type_owns(ty)? {
+                        let value = self.expr(value)?;
+                        let value = self.convert(value, ty)?;
+                        let source = self.struct_value_pointer(value, ty)?;
+                        self.copy_struct(&symbol, &source, ty)?;
                     } else {
                         let value = self.expr(value)?;
                         let value = self.convert(value, ty)?;
@@ -1534,6 +1548,11 @@ impl<'a> Generator<'a> {
                 if ty.is_array() {
                     let value = self.array_value(value, ty)?;
                     self.copy_array_into(&symbol, ty, &value)?;
+                } else if matches!(ty, LlvmType::Struct(_)) && self.type_owns(ty)? {
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, ty)?;
+                    let source = self.struct_value_pointer(value, ty)?;
+                    self.copy_struct(&symbol, &source, ty)?;
                 } else {
                     let value = self.expr(value)?;
                     let value = self.convert(value, ty)?;
@@ -3136,7 +3155,7 @@ impl<'a> Generator<'a> {
                     "{} = call ptr @z_check_ref(ptr {})",
                     checked, reference.repr
                 ));
-                if matches!(target, LlvmType::Struct(_) | LlvmType::Array(_, _)) {
+                if matches!(target, LlvmType::Array(_, _)) {
                     return Ok(Value {
                         repr: checked,
                         ty: target,
@@ -3173,7 +3192,7 @@ impl<'a> Generator<'a> {
                 let base_ty = llvm_type(array, self.modes)?;
                 let pointer = self.pointer_index(checked, base_ty, indices, array)?;
                 let target = llvm_type(ty, self.modes)?;
-                if matches!(target, LlvmType::Struct(_) | LlvmType::Array(_, _)) {
+                if matches!(target, LlvmType::Array(_, _)) {
                     return Ok(Value {
                         repr: pointer,
                         ty: target,
@@ -3659,29 +3678,36 @@ impl<'a> Generator<'a> {
         if sig.params.len() != args.len() {
             return Err("llvm backend: procedure argument count mismatch".to_owned());
         }
-        for ty in sig.params.iter().chain(sig.result.iter()) {
-            if matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)? {
-                return Err(
-                    "llvm backend: structure parameters/results with owned fields are not supported yet"
-                        .to_owned(),
-                );
+        let result_slot = match sig.result {
+            Some(result @ LlvmType::Array(element, len)) => {
+                let slot = self.temp("array_result");
+                self.inst(&format!("{} = alloca {}", slot, result.text()));
+                self.inst(&format!(
+                    "store {} zeroinitializer, ptr {}",
+                    result.text(),
+                    slot
+                ));
+                self.register_array_cleanup(&slot, element, len)?;
+                Some((slot, result))
             }
-        }
-        let array_result = if let Some(result @ LlvmType::Array(element, len)) = sig.result {
-            let slot = self.temp("array_result");
-            self.inst(&format!("{} = alloca {}", slot, result.text()));
-            self.inst(&format!(
-                "store {} zeroinitializer, ptr {}",
-                result.text(),
-                slot
-            ));
-            self.register_array_cleanup(&slot, element, len)?;
-            Some((slot, result))
-        } else {
-            None
+            Some(result @ LlvmType::Struct(id)) if self.type_owns(result)? => {
+                let slot = self.temp("struct_result");
+                self.inst(&format!("{} = alloca {}", slot, result.text()));
+                self.inst(&format!(
+                    "store {} zeroinitializer, ptr {}",
+                    result.text(),
+                    slot
+                ));
+                self.inst(&format!(
+                    "call void @z_cleanup_push(ptr @z200_drop_struct_{}, ptr {})",
+                    id.0, slot
+                ));
+                Some((slot, result))
+            }
+            _ => None,
         };
         let mut lowered = Vec::new();
-        if let Some((slot, _)) = &array_result {
+        if let Some((slot, _)) = &result_slot {
             lowered.push(format!("ptr {}", slot));
         }
         for (arg, ty) in args.iter().zip(&sig.params) {
@@ -3706,18 +3732,34 @@ impl<'a> Generator<'a> {
                 lowered.push(format!("ptr {}", data));
                 continue;
             }
+            if matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)? {
+                let value = self.expr(arg)?;
+                let value = self.convert(value, *ty)?;
+                let slot = self.struct_value_pointer(value, *ty)?;
+                lowered.push(format!("ptr {}", slot));
+                continue;
+            }
             let value = self.expr(arg)?;
             let value = self.convert(value, *ty)?;
             lowered.push(format!("{} {}", ty.text(), value.repr));
         }
         match sig.result {
-            Some(result) if result.is_array() => {
+            Some(result) if result_slot.is_some() => {
                 self.inst(&format!("call void {}({})", sig.symbol, lowered.join(", ")));
-                let (slot, _) = array_result.clone().expect("array result");
-                Ok(Value {
-                    repr: slot,
-                    ty: result,
-                })
+                let (slot, _) = result_slot.clone().expect("result slot");
+                if result.is_array() {
+                    Ok(Value {
+                        repr: slot,
+                        ty: result,
+                    })
+                } else {
+                    let value = self.temp("struct_result_value");
+                    self.inst(&format!("{} = load {}, ptr {}", value, result.text(), slot));
+                    Ok(Value {
+                        repr: value,
+                        ty: result,
+                    })
+                }
             }
             Some(result) => {
                 let tmp = self.temp("call");
