@@ -56,6 +56,8 @@ subset and exercise the same typed information the LLVM backend will need.
 - [x] Parse mode-qualified expression names/calls (`Base!Proc(...)`); checker reports
       `E0409` until base-mode component resolution is implemented.
 - [x] Implement `RANGE(low:high)` typing and interpreter runtime bounds checks.
+- [x] Implement structure literals in field order across the checker, interpreter,
+      C backend, and LLVM backend.
 - [ ] Add native C/LLVM runtime bounds checks for `RANGE` modes.
 - [ ] Implement non-integer `SYN` constants and `REIMPLEMENT` dispatch.
 - [x] Normalize and pair top-level module/region mode SPEC/BODY units, register them in

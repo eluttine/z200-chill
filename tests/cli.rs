@@ -3521,6 +3521,59 @@ END M;
 }
 
 #[test]
+fn struct_literals_compile() {
+    let dir = TempDir::new("z200c-struct-literals");
+    let package = "z200cstructliterals";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"M: MODULE
+  NEWMODE P = STRUCT(a INT, b BOOL, s CHARS);
+  NEWMODE Q = STRUCT(p P, tag CHARS);
+  DCL x P;
+  DCL y P;
+  DCL q Q;
+  DCL initial P INIT := [7, TRUE, "init"];
+  x := [1, FALSE, "one"];
+  y := x;
+  y.s := "changed";
+  ASSERT x.s = "one";
+  q := [[2, TRUE, "two"], "outer"];
+  ASSERT q.p.a = 2;
+  ASSERT q.p.s = "two";
+  ASSERT q.tag = "outer";
+  ASSERT initial.s = "init";
+  WRITELINE("struct literals ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "struct literals ok\n");
+}
+
+#[test]
 fn llvm_compiles_hello() {
     if !llvm_compiler_available() {
         return;
@@ -3621,6 +3674,67 @@ END M;
     let run = std::process::Command::new(binary).output().unwrap();
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout), "synonyms ok\n");
+}
+
+#[test]
+fn llvm_compiles_struct_literals() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-struct-literals");
+    let package = "llvmstructliterals";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"M: MODULE
+  NEWMODE P = STRUCT(a INT, b BOOL, s CHARS);
+  NEWMODE Q = STRUCT(p P, tag CHARS);
+  DCL x P;
+  DCL y P;
+  DCL q Q;
+  DCL initial P INIT := [7, TRUE, "init"];
+  x := [1, FALSE, "one"];
+  y := x;
+  y.s := "changed";
+  ASSERT x.s = "one";
+  q := [[2, TRUE, "two"], "outer"];
+  ASSERT q.p.a = 2;
+  ASSERT q.p.s = "two";
+  ASSERT q.tag = "outer";
+  ASSERT initial.s = "init";
+  WRITELINE("struct literals ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "struct literals ok\n");
 }
 
 #[test]

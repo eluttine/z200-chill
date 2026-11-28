@@ -182,6 +182,11 @@ pub enum Expr {
         ty: Option<Type>,
         span: Span,
     },
+    StructLiteral {
+        values: Vec<Node>,
+        ty: Type,
+        span: Span,
+    },
     ArrayLiteral {
         values: Vec<Node>,
         array: crate::types::ArrayType,
@@ -279,6 +284,7 @@ impl Expr {
             | Self::TextIo { span, .. }
             | Self::TextIndex { span, .. }
             | Self::TextSub { span, .. }
+            | Self::StructLiteral { span, .. }
             | Self::ArrayLiteral { span, .. }
             | Self::MultiArrayLiteral { span, .. }
             | Self::ArraySlice { span, .. }
@@ -317,6 +323,7 @@ impl Expr {
             | Self::Field { ty, .. }
             | Self::Index { ty, .. } => Some(*ty),
             Self::MultiArrayLiteral { array, .. } => Some(Type::MultiArray(*array)),
+            Self::StructLiteral { ty, .. } => Some(*ty),
             Self::ArrayLiteral { array, .. }
             | Self::ArraySlice { array, .. }
             | Self::LabelledArrayLiteral { array, .. } => Some(Type::Array(*array)),
@@ -1988,6 +1995,19 @@ impl Lowerer<'_> {
                         array,
                         span,
                     }));
+                }
+                if matches!(checked, Type::Struct(_)) {
+                    let values = elements
+                        .iter()
+                        .map(|element| self.lower_expr(&element.value))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let lowered = Rc::new(Expr::StructLiteral {
+                        values,
+                        ty: checked,
+                        span,
+                    });
+                    self.exprs.insert(&lowered);
+                    return Ok(lowered);
                 }
                 let Type::Array(array) = checked else {
                     return Err(Error::new(

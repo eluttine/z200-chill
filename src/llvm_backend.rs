@@ -3339,6 +3339,47 @@ impl<'a> Generator<'a> {
                 low,
                 ..
             } => self.make_slice(name, first, last, *up, *low),
+            ir::Expr::StructLiteral { values, ty, .. } => {
+                let struct_ty = llvm_type(ty, self.modes)?;
+                let LlvmType::Struct(id) = struct_ty else {
+                    return Err("llvm backend: structure literal has no structure mode".to_owned());
+                };
+                let fields = self.modes.get(id).fields.clone();
+                if values.len() != fields.len() {
+                    return Err(
+                        "llvm backend: structure literal field count mismatch".to_owned()
+                    );
+                }
+                let slot = self.temp("struct_literal");
+                self.inst(&format!("{} = alloca {}", slot, struct_ty.text()));
+                self.inst(&format!(
+                    "store {} zeroinitializer, ptr {}",
+                    struct_ty.text(),
+                    slot
+                ));
+                for (value, field) in values.iter().zip(fields) {
+                    let (pointer, field_ty) =
+                        self.field_pointer_from(slot.clone(), struct_ty, &field.name)?;
+                    self.store_owned_value(&pointer, field_ty, value)?;
+                }
+                if self.type_owns(struct_ty)? {
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z200_drop_struct_{}, ptr {})",
+                        id.0, slot
+                    ));
+                }
+                let value = self.temp("struct_literal_value");
+                self.inst(&format!(
+                    "{} = load {}, ptr {}",
+                    value,
+                    struct_ty.text(),
+                    slot
+                ));
+                Ok(Value {
+                    repr: value,
+                    ty: struct_ty,
+                })
+            }
             ir::Expr::ArrayLiteral { .. } => Err(
                 "llvm backend: array literals are only supported in array assignment/initialization yet"
                     .to_owned(),
@@ -4525,6 +4566,7 @@ fn expression_name(expr: &ir::Expr) -> &'static str {
         ir::Expr::TextIo { .. } => "text I/O",
         ir::Expr::TextIndex { .. } => "text index",
         ir::Expr::TextSub { .. } => "text sub-location",
+        ir::Expr::StructLiteral { .. } => "structure literal",
         ir::Expr::ArrayLiteral { .. } => "array literal",
         ir::Expr::MultiArrayLiteral { .. } => "multidimensional array literal",
         ir::Expr::ArraySlice { .. } => "array slice",

@@ -542,6 +542,34 @@ fn build_mode_definition(
                     }
                 }
             }
+            // Nested mode components inherited from a base mode remain addressable
+            // through the derived mode's qualified path.
+            let derived_prefix = mode_path.as_deref().unwrap_or(&mode_def.name);
+            let inherited_mode_aliases: Vec<(String, Type, ComponentVisibility)> = components
+                .iter()
+                .filter_map(|component| {
+                    let crate::modes::MoretaComponent::Mode {
+                        name,
+                        ty,
+                        visibility,
+                    } = component
+                    else {
+                        return None;
+                    };
+                    let leaf = name.rsplit('!').next().unwrap_or(name);
+                    let alias = format!("{derived_prefix}!{leaf}");
+                    (alias != *name).then_some((alias, *ty, *visibility))
+                })
+                .collect();
+            for (alias, ty, visibility) in inherited_mode_aliases {
+                if !components.iter().any(|component| component.name() == alias) {
+                    components.push(crate::modes::MoretaComponent::Mode {
+                        name: alias,
+                        ty,
+                        visibility,
+                    });
+                }
+            }
             for interface in implements {
                 let interface_ref = ModeRef {
                     name: interface.clone(),

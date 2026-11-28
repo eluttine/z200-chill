@@ -4966,6 +4966,37 @@ impl Checker {
             self.types.insert(*span, target);
             return Ok(target);
         }
+        if let Type::Struct(id) = target {
+            if elements
+                .iter()
+                .any(|item| item.labels.is_some() || item.range_end.is_some())
+            {
+                return Err(Error::coded(
+                    "E0400",
+                    *span,
+                    "structure literals do not accept labels or ranges",
+                ));
+            }
+            let fields = self.modes.get(id).fields.clone();
+            if elements.len() != fields.len() {
+                return Err(Error::coded(
+                    "E0400",
+                    *span,
+                    format!(
+                        "structure literal has {} element(s), but the target structure has {}",
+                        elements.len(),
+                        fields.len()
+                    ),
+                ));
+            }
+            for (item, field) in elements.iter().zip(fields) {
+                let item_ty = self.check_expr_for_mode(&item.value, field.ty)?;
+                self.ensure_assignable(field.ty, item_ty, item.value.span())?;
+                self.check_constant_range(&item.value, field.ty)?;
+            }
+            self.types.insert(*span, target);
+            return Ok(target);
+        }
         if elements.iter().any(|item| item.range_end.is_some()) {
             return Err(Error::coded(
                 "E0400",

@@ -1015,6 +1015,44 @@ impl Generator<'_> {
         Ok(())
     }
 
+    fn emit_struct_literal(
+        &mut self,
+        out: &mut String,
+        target: &str,
+        id: ModeId,
+        elements: &[crate::ast::ArrayTupleElement],
+    ) -> Result<(), String> {
+        let fields = self.modes.get(id).fields.clone();
+        if fields.len() != elements.len() {
+            return Err(format!(
+                "native backend: structure literal has {} element(s), expected {}",
+                elements.len(),
+                fields.len()
+            ));
+        }
+        for (item, field) in elements.iter().zip(fields) {
+            let field_code = format!("{target}.{}", c_ident(&field.name));
+            let field_kind = kind_from_type(field.ty)?;
+            if let Expr::ArrayTuple {
+                elements: nested, ..
+            } = &item.value
+            {
+                if let Kind::Struct(nested_id) = field_kind {
+                    self.emit_struct_literal(out, &field_code, nested_id, nested)?;
+                    continue;
+                }
+            }
+            let (code, _) = self.emit_expr(&item.value)?;
+            if let Kind::Int(kind) = field_kind {
+                let code = self.checked_int(&code, kind)?;
+                self.line(out, &format!("{field_code} = {code};"));
+            } else {
+                self.copy_kind(out, &field_code, &code, field_kind)?;
+            }
+        }
+        Ok(())
+    }
+
     fn temporary(&mut self, expression: &str, kind: Kind) -> Result<String, String> {
         let unique = self.temp_counter;
         self.temp_counter += 1;
@@ -1082,6 +1120,13 @@ impl Generator<'_> {
                     })?;
                 if matches!(info.kind, Kind::Array { .. }) {
                     self.emit_array_literal(out, &info, &init.value, var.span)?;
+                    self.drop_temporaries(out)?;
+                    continue;
+                }
+                if let (Kind::Struct(id), Expr::ArrayTuple { elements, .. }) =
+                    (info.kind, &init.value)
+                {
+                    self.emit_struct_literal(out, &info.c_name, id, elements)?;
                     self.drop_temporaries(out)?;
                     continue;
                 }
@@ -1303,6 +1348,34 @@ impl Generator<'_> {
                             if let Some(init) = &var.init {
                                 let (code, value_kind) = self.emit_expr(&init.value)?;
                                 self.emit_text_store(out, &c_name, length, &code, value_kind)?;
+                                self.drop_temporaries(out)?;
+                            }
+                            self.register_owned_local(out, &c_name, kind)?;
+                            self.vars.insert(var.name.clone(), VarInfo { c_name, kind });
+                            continue;
+                        }
+                        if let Kind::Struct(id) = kind {
+                            self.line(
+                                out,
+                                &format!(
+                                    "{} = {};",
+                                    kind.c_declaration(&c_name),
+                                    kind.default_value()
+                                ),
+                            );
+                            if let Some(init) = &var.init {
+                                if let Expr::ArrayTuple { elements, .. } = &init.value {
+                                    self.emit_struct_literal(out, &c_name, id, elements)?;
+                                } else {
+                                    let (code, value_kind) = self.emit_expr(&init.value)?;
+                                    if value_kind != kind {
+                                        return Err(format!(
+                                            "native backend: initializer for `{}` has incompatible kind",
+                                            var.name
+                                        ));
+                                    }
+                                    self.copy_kind(out, &c_name, &code, kind)?;
+                                }
                                 self.drop_temporaries(out)?;
                             }
                             self.register_owned_local(out, &c_name, kind)?;
@@ -2449,6 +2522,16 @@ impl Generator<'_> {
                 )
             }
         };
+        if let (Kind::Struct(id), Expr::ArrayTuple { elements, .. }) = (target_kind, value) {
+            if op != AssignOp::Assign {
+                return Err(
+                    "native backend: compound structure literal assignment is not supported"
+                        .to_owned(),
+                );
+            }
+            self.emit_struct_literal(out, &target_code, id, elements)?;
+            return Ok(());
+        }
         let (code, value_kind) = self.emit_expr(value)?;
         if let Kind::Int(kind) = target_kind {
             let result = match op {

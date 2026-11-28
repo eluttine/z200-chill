@@ -4778,6 +4778,32 @@ impl<'a> Interpreter<'a> {
                     }
                 }
             }
+            ir::Expr::StructLiteral { values, ty, .. } => {
+                let Type::Struct(id) = ty else {
+                    return Err(Error::coded(
+                        "E0507",
+                        expr.span(),
+                        "structure literal has no structure mode",
+                    ));
+                };
+                let fields = self.modes.get(*id).fields.clone();
+                if values.len() != fields.len() {
+                    return Err(Error::coded(
+                        "E0507",
+                        expr.span(),
+                        "structure literal field count mismatch",
+                    ));
+                }
+                let mut lowered = Vec::with_capacity(values.len());
+                for (node, field) in values.iter().zip(fields) {
+                    let value = self.eval_ir(node)?;
+                    lowered.push((
+                        field.name.clone(),
+                        self.convert(value, field.ty, node.span())?,
+                    ));
+                }
+                Ok(Value::Struct(lowered))
+            }
             ir::Expr::ArrayLiteral { values, array, .. } => {
                 let element = array.element.ty();
                 let mut lowered = Vec::with_capacity(values.len());

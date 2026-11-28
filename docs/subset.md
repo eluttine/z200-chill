@@ -205,7 +205,8 @@ fields), whole-value assignment with copy semantics, `IN` parameters, results, a
 initialization from another structure value. Fields start undefined and reading one
 before assignment is an error. Equality and inequality are defined recursively for
 values of the same structure mode (§5.3.5); ordering comparisons remain undefined for
-structures. There are no structure literals in the v0 subset.
+structures. Structure literals are written in field order, e.g. `[10, TRUE, "name"]`,
+and are supported by the interpreter and both native backends.
 
 For `v0`, assign the implementation-defined integer mode names directly rather than
 requiring the user to write `NEWMODE` declarations.
