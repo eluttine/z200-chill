@@ -53,10 +53,10 @@ asserts end-to-end delivery invariants.
   processes interleave with main-process actions.
 - Main-process `DELAY`/timed `DELAY` and `RECEIVE CASE` block by pumping the scheduler
   until a continuation, signal, buffer message, or timeout wakes the main process.
-- Known limitation: region-mode procedures currently keep their region/object lock while
-  blocked in `DELAY`. A producer and consumer that both delay inside region methods can
-  therefore deadlock; the lock must be released and object state committed/reloaded
-  around cooperative waits.
+- Cooperative `DELAY` inside region-mode procedures commits the method-local object
+  state, releases its region/object locks, waits, then reacquires the locks and reloads
+  the object state. Component event identities are keyed by module, object name, and
+  event name so signaling works across process forks.
 - At program end the scheduler drains ready and timed processes, then static object
   destructors run, task workers are stopped, and remaining scheduler state is cleared.
   Pending region/object/buffer waits are reported as deadlock.

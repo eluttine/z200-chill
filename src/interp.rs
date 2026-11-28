@@ -391,7 +391,9 @@ pub fn run_checked(
         bodies: lowered.bodies,
         refs: Rc::new(RefCell::new(Vec::new())),
         ref_allocated: Rc::new(RefCell::new(Vec::new())),
+        event_cells: Rc::new(RefCell::new(HashMap::new())),
         self_cells: Vec::new(),
+        self_object_names: Vec::new(),
         self_modes: Vec::new(),
     };
 
@@ -601,6 +603,8 @@ impl Var {
 }
 
 type VarCell = Rc<RefCell<Var>>;
+type ObjectEventKey = (usize, String, String);
+type EventCells = Rc<RefCell<HashMap<ObjectEventKey, VarCell>>>;
 
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -1260,7 +1264,9 @@ struct Interpreter<'a> {
     bodies: ir::BodyTable,
     refs: Rc<RefCell<Vec<Option<RefSlot>>>>,
     ref_allocated: Rc<RefCell<Vec<bool>>>,
+    event_cells: EventCells,
     self_cells: Vec<VarCell>,
+    self_object_names: Vec<String>,
     self_modes: Vec<types::MoretaId>,
 }
 
@@ -2108,11 +2114,14 @@ impl<'a> Interpreter<'a> {
                             ));
                         }
                     }
-                    let wake = if self.process_id == usize::MAX {
-                        self.wait_main_event(key, priority, self.deadline, *span)?
+                    let (held_objects, held_regions) = self.release_locks_for_delay();
+                    let wake_result = if self.process_id == usize::MAX {
+                        self.wait_main_event(key, priority, self.deadline, *span)
                     } else {
-                        cooperative_delay(key, priority, self.deadline)?
+                        cooperative_delay(key, priority, self.deadline)
                     };
+                    let wake = wake_result?;
+                    self.reacquire_locks_for_delay(&held_objects, &held_regions)?;
                     match wake {
                         ProcessInput::Timeout => return Ok(Flow::Timeout),
                         ProcessInput::Delay { .. } | ProcessInput::None => {}
@@ -5336,7 +5345,9 @@ impl<'a> Interpreter<'a> {
                 ))
             }
         };
+        let object_name = self.self_object_names.last().cloned().unwrap_or_default();
         self.self_cells.push(object_cell.clone());
+        self.self_object_names.push(object_name);
         self.self_modes.push(id);
         self.locals.push(Scope::default());
         self.call_bases.push(self.locals.len() - 1);
@@ -5373,6 +5384,7 @@ impl<'a> Interpreter<'a> {
         };
         self.locals.pop();
         self.self_cells.pop();
+        self.self_object_names.pop();
         self.self_modes.pop();
         if let Some(updated) = updated {
             if let Value::Moreta(components) = &updated {
@@ -5392,6 +5404,76 @@ impl<'a> Interpreter<'a> {
             self.assign_target(&target, value, span)?;
         }
         Ok(result)
+    }
+
+    fn commit_method_object_state(&mut self) {
+        let Some(cell) = self.self_cells.last().cloned() else {
+            return;
+        };
+        let Some(scope_index) = self.call_bases.last().copied() else {
+            return;
+        };
+        let mut components = match &cell.borrow().value {
+            Value::Moreta(components) => components.clone(),
+            _ => return,
+        };
+        let scope = &self.locals[scope_index];
+        for (name, value) in &mut components {
+            if let Some(local) = scope.vars.get(name) {
+                *value = local.borrow().value.clone();
+            }
+        }
+        cell.borrow_mut().value = Value::Moreta(components);
+    }
+
+    fn release_locks_for_delay(&mut self) -> (Vec<usize>, Vec<usize>) {
+        let region_context = self
+            .self_modes
+            .iter()
+            .any(|id| self.modes.get_moreta(*id).kind == crate::ast::MoretaKind::Region);
+        if !region_context {
+            return (Vec::new(), Vec::new());
+        }
+        self.commit_method_object_state();
+        let objects: Vec<usize> = self.object_depths.keys().copied().collect();
+        for object in &objects {
+            while self.object_depths.contains_key(object) {
+                self.release_object(*object);
+            }
+        }
+        let regions: Vec<usize> = self.region_depths.keys().copied().collect();
+        for region in &regions {
+            while self.region_depths.contains_key(region) {
+                self.release_region(*region);
+            }
+        }
+        (objects, regions)
+    }
+
+    fn reacquire_locks_for_delay(
+        &mut self,
+        objects: &[usize],
+        regions: &[usize],
+    ) -> Result<(), Error> {
+        for region in regions {
+            self.acquire_region(*region)?;
+        }
+        for object in objects {
+            self.acquire_object(*object)?;
+        }
+        if let Some(cell) = self.self_cells.last().cloned() {
+            if let Value::Moreta(components) = &cell.borrow().value {
+                if let Some(scope_index) = self.call_bases.last().copied() {
+                    let scope = &mut self.locals[scope_index];
+                    for (name, value) in components {
+                        if let Some(local) = scope.vars.get(name) {
+                            local.borrow_mut().value = value.clone();
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn call_method(
@@ -5487,6 +5569,7 @@ impl<'a> Interpreter<'a> {
             }
         };
         self.self_cells.push(object_cell);
+        self.self_object_names.push(object_name.to_owned());
         self.self_modes.push(id);
 
         self.locals.push(Scope::default());
@@ -5529,6 +5612,7 @@ impl<'a> Interpreter<'a> {
         };
         self.locals.pop();
         self.self_cells.pop();
+        self.self_object_names.pop();
         self.self_modes.pop();
         let update_result = if let Some(updated) = updated {
             self.assign_var(object_name, updated, span)
@@ -6309,6 +6393,20 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    fn moreta_component_var(&self, id: types::MoretaId, name: &str) -> Option<Type> {
+        if let Some(crate::modes::MoretaComponent::Var { ty, .. }) =
+            self.modes.moreta_component(id, name)
+        {
+            return Some(*ty);
+        }
+        for base in &self.modes.get_moreta(id).bases {
+            if let Some(ty) = self.moreta_component_var(*base, name) {
+                return Some(ty);
+            }
+        }
+        None
+    }
+
     fn moreta_component_mode(&self, id: types::MoretaId, name: &str) -> Option<Type> {
         if let Some(crate::modes::MoretaComponent::Mode { ty, .. }) =
             self.modes.moreta_component(id, name)
@@ -7040,6 +7138,28 @@ impl<'a> Interpreter<'a> {
     }
 
     fn event_location(&self, name: &str, span: Span) -> Result<(usize, Option<usize>), Error> {
+        if let Some(id) = self.self_modes.last().copied() {
+            if let Some(ty @ Type::Event { length }) = self.moreta_component_var(id, name) {
+                let object_name = self
+                    .self_object_names
+                    .last()
+                    .cloned()
+                    .or_else(|| {
+                        self.self_cells
+                            .last()
+                            .map(|cell| (Rc::as_ptr(cell) as usize).to_string())
+                    })
+                    .unwrap_or_default();
+                let key = (self.active_module, object_name, name.to_owned());
+                let cell = self
+                    .event_cells
+                    .borrow_mut()
+                    .entry(key)
+                    .or_insert_with(|| Rc::new(RefCell::new(Var::new(ty, Value::Undefined))))
+                    .clone();
+                return Ok((Rc::as_ptr(&cell) as usize, length));
+            }
+        }
         let cell = self
             .find_var_cell(name)
             .ok_or_else(|| Error::coded("E0505", span, format!("unknown event `{name}`")))?;
@@ -7518,7 +7638,9 @@ impl<'a> Interpreter<'a> {
             bodies: self.bodies.clone(),
             refs: Rc::clone(&self.refs),
             ref_allocated: Rc::clone(&self.ref_allocated),
+            event_cells: Rc::clone(&self.event_cells),
             self_cells: Vec::new(),
+            self_object_names: Vec::new(),
             self_modes: Vec::new(),
         }
     }

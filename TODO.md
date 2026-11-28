@@ -166,7 +166,7 @@ The interpreter remains the reference while native work proceeds.
 - [ ] Full coroutine-based main-process termination semantics.
 - [ ] Scheduler: starting a process that immediately delays must not prevent the main
       process from starting later processes before deadlock is reported.
-- [ ] Release region/object locks and commit/reload object state around cooperative
+- [x] Release region/object locks and commit/reload object state around cooperative
       `DELAY` inside region-mode procedures.
 - [ ] Arrays of references, nested references, and remaining reference-to-sub-location
       cases that are still deferred.
