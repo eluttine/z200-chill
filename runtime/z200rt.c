@@ -350,10 +350,20 @@ static int z_main_deadline_depth = 0;
 static int z_main_woken = 0;
 static ZProcess *z_last_sender_process = NULL;
 
-static int64_t z_now_ms(void) {
+static int z_virtual_time = 0;
+static int64_t z_virtual_now_ms = 0;
+
+static int64_t z_real_now_ms(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int64_t z_now_ms(void) {
+    if (z_virtual_time) {
+        return z_virtual_now_ms;
+    }
+    return z_real_now_ms();
 }
 
 int64_t z_runtime_now(void) {
@@ -457,8 +467,11 @@ static void z_advance_timers(void) {
     if (!z_timer_next(&deadline)) {
         return;
     }
-    const char *virtual_time = getenv("Z200C_VIRTUAL_TIME");
-    if (virtual_time == NULL) {
+    if (z_virtual_time) {
+        if (deadline > z_virtual_now_ms) {
+            z_virtual_now_ms = deadline;
+        }
+    } else {
         int64_t now = z_now_ms();
         if (deadline > now) {
             struct timespec sleep_for;
@@ -1159,6 +1172,8 @@ void z_runtime_init(void) {
         return;
     }
     z_runtime_initialized = 1;
+    z_virtual_time = getenv("Z200C_VIRTUAL_TIME") != NULL;
+    z_virtual_now_ms = z_real_now_ms();
     z_main_handlers = z_handlers;
     z_main_cleanups = z_cleanups;
     z_main_deadline_depth = z_deadline_depth;

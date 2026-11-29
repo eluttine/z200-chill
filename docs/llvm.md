@@ -121,6 +121,7 @@ so `-O0` is the safe preview default.
   - `TASK` object method calls as async, lock-serialized processes,
   - nested `START` from process bodies,
   - deadlock reporting when blocked processes remain at shutdown,
+  - deterministic virtual time for timer tests (`Z200C_VIRTUAL_TIME=1`),
   - event lengths, priorities, and multi-event waits,
   - module-body pumping at `START`,
   - process-local exception handlers and cleanup,

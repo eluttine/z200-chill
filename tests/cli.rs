@@ -6245,6 +6245,72 @@ END M;
 }
 
 #[test]
+fn llvm_virtual_time_skips_timer_delays() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-virtual-time");
+    let package = "llvmvirtualtime";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL never EVENT;
+  P: PROCESS ();
+    AFTER SECS(30) DELAY IN
+      DELAY never;
+    TIMEOUT
+      WRITELINE("virtual timeout");
+    END;
+  END P;
+  START P();
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let started = std::time::Instant::now();
+    let run = std::process::Command::new(binary)
+        .env("Z200C_VIRTUAL_TIME", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "virtual timeout
+"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "virtual time should not wait for the real timer"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
