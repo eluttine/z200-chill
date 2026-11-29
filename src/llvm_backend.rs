@@ -41,6 +41,7 @@ enum LlvmType {
     Double,
     Ptr,
     Ref,
+    Range { low: i128, high: i128 },
     Struct(ModeId),
     Array(ArrayElement, usize),
     Slice(ArrayElement),
@@ -67,6 +68,7 @@ impl LlvmType {
             Self::I64 => "i64".to_owned(),
             Self::Double => "double".to_owned(),
             Self::Ptr | Self::Ref => "ptr".to_owned(),
+            Self::Range { .. } => "i64".to_owned(),
             Self::Struct(id) => format!("%struct.{}", id.0),
             Self::Array(element, len) => format!("[{} x {}]", len, element.text()),
             Self::Slice(_) => "%slice".to_owned(),
@@ -183,6 +185,7 @@ pub fn generate(
     out.push_str("declare void @z_string_drop_slot(ptr)\n");
     out.push_str("declare i64 @z_rc_live_count()\n");
     out.push_str("declare ptr @z_check_ref(ptr)\n");
+    out.push_str("declare i64 @z_check_range(i64, i64, i64)\n");
     out.push_str("declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)\n\n");
 
     let mut globals = HashMap::new();
@@ -774,6 +777,10 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         }
         Type::Ref(_) | Type::Ptr => Ok(LlvmType::Ref),
         Type::Null => Ok(LlvmType::Ref),
+        Type::Range { low, high } => Ok(LlvmType::Range {
+            low: *low,
+            high: *high,
+        }),
         Type::DynamicArray { element, .. } => {
             let element = llvm_array_element(element.ty(), modes)?;
             Ok(LlvmType::Slice(element))
@@ -1458,6 +1465,10 @@ impl<'a> Generator<'a> {
                         local.ty.text(),
                         local.symbol
                     ));
+                    let current_ty = match local.ty {
+                        LlvmType::Range { .. } => LlvmType::I64,
+                        ty => ty,
+                    };
                     value = self.binary_values(
                         match op {
                             crate::ast::AssignOp::Add => BinaryOp::Add,
@@ -1484,7 +1495,7 @@ impl<'a> Generator<'a> {
                         },
                         Value {
                             repr: current,
-                            ty: local.ty,
+                            ty: current_ty,
                         },
                         value,
                     )?;
@@ -3226,9 +3237,13 @@ impl<'a> Generator<'a> {
                     target.text(),
                     checked
                 ));
+                let value_ty = match target {
+                    LlvmType::Range { .. } => LlvmType::I64,
+                    ty => ty,
+                };
                 Ok(Value {
                     repr: tmp,
-                    ty: target,
+                    ty: value_ty,
                 })
             }
             ir::Expr::DerefIndex {
@@ -3263,9 +3278,13 @@ impl<'a> Generator<'a> {
                     target.text(),
                     pointer
                 ));
+                let value_ty = match target {
+                    LlvmType::Range { .. } => LlvmType::I64,
+                    ty => ty,
+                };
                 Ok(Value {
                     repr: tmp,
-                    ty: target,
+                    ty: value_ty,
                 })
             }
             ir::Expr::Field {
@@ -3283,9 +3302,13 @@ impl<'a> Generator<'a> {
                     field_ty.text(),
                     pointer
                 ));
+                let value_ty = match field_ty {
+                    LlvmType::Range { .. } => LlvmType::I64,
+                    ty => ty,
+                };
                 Ok(Value {
                     repr: tmp,
-                    ty: field_ty,
+                    ty: value_ty,
                 })
             }
             ir::Expr::Index {
@@ -4030,9 +4053,13 @@ impl<'a> Generator<'a> {
                 if result == LlvmType::Ptr {
                     Ok(self.own_string(tmp))
                 } else {
+                    let value_ty = match result {
+                        LlvmType::Range { .. } => LlvmType::I64,
+                        ty => ty,
+                    };
                     Ok(Value {
                         repr: tmp,
-                        ty: result,
+                        ty: value_ty,
                     })
                 }
             }
@@ -4071,7 +4098,7 @@ impl<'a> Generator<'a> {
                                 fmt, value.repr
                             ));
                         }
-                        LlvmType::I64 => {
+                        LlvmType::I64 | LlvmType::Range { .. } => {
                             let fmt = self.string_constant(if newline { "%lld\n" } else { "%lld" });
                             self.inst(&format!(
                                 "call i32 (ptr, ...) @printf(ptr {}, i64 {})",
@@ -4151,6 +4178,10 @@ impl<'a> Generator<'a> {
                     ty: local.ty,
                 });
             }
+            let value_ty = match local.ty {
+                LlvmType::Range { .. } => LlvmType::I64,
+                ty => ty,
+            };
             let tmp = self.temp("load");
             self.inst(&format!(
                 "{} = load {}, ptr {}",
@@ -4160,7 +4191,7 @@ impl<'a> Generator<'a> {
             ));
             return Ok(Value {
                 repr: tmp,
-                ty: local.ty,
+                ty: value_ty,
             });
         }
         if let Some(symbol) = self.check.imports.get(&(self.module, name.to_owned())) {
@@ -4175,6 +4206,10 @@ impl<'a> Generator<'a> {
                         ty: global.ty,
                     });
                 }
+                let value_ty = match global.ty {
+                    LlvmType::Range { .. } => LlvmType::I64,
+                    ty => ty,
+                };
                 let tmp = self.temp("load_import");
                 self.inst(&format!(
                     "{} = load {}, ptr {}",
@@ -4184,7 +4219,7 @@ impl<'a> Generator<'a> {
                 ));
                 return Ok(Value {
                     repr: tmp,
-                    ty: global.ty,
+                    ty: value_ty,
                 });
             }
         }
@@ -4228,6 +4263,18 @@ impl<'a> Generator<'a> {
     }
 
     fn convert(&mut self, value: Value, ty: LlvmType) -> Result<Value, String> {
+        if let LlvmType::Range { low, high } = ty {
+            let value = self.convert(value, LlvmType::I64)?;
+            let checked = self.temp("range_check");
+            self.inst(&format!(
+                "{} = call i64 @z_check_range(i64 {}, i64 {}, i64 {})",
+                checked, value.repr, low, high
+            ));
+            return Ok(Value {
+                repr: checked,
+                ty: LlvmType::I64,
+            });
+        }
         if value.ty == ty {
             return Ok(value);
         }
@@ -4501,6 +4548,7 @@ fn zero(ty: LlvmType) -> String {
         LlvmType::Double => "0.0".to_owned(),
         LlvmType::Ptr => "@str_empty".to_owned(),
         LlvmType::Ref => "null".to_owned(),
+        LlvmType::Range { .. } => "0".to_owned(),
         LlvmType::Slice(_) => "zeroinitializer".to_owned(),
         LlvmType::Struct(_) => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),

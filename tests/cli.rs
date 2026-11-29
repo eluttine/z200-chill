@@ -3906,6 +3906,118 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_ranges() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-ranges");
+    let package = "llvmranges";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  Bad: PROC(n INT) RETURNS(RANGE(0:5));
+    RETURN n;
+  END Bad;
+  Take: PROC(v RANGE(0:5)) RETURNS(INT);
+    RETURN v;
+  END Take;
+  DCL x RANGE(0:5);
+  DCL y RANGE(0:5) INIT := 2;
+  x := 3;
+  x +:= 1;
+  ASSERT x = 4;
+  ASSERT y = 2;
+  x := Bad(5);
+  ASSERT x = 5;
+  ASSERT Take(x) = 5;
+  WRITELINE("llvm ranges ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "llvm ranges ok\n");
+}
+
+#[test]
+fn llvm_range_bounds_fail_cleanly() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-range-fail");
+    let package = "llvmrangefail";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  Bad: PROC() RETURNS(RANGE(0:5));
+    RETURN 6;
+  END Bad;
+  DCL x RANGE(0:5);
+  x := Bad();
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("RANGEFAIL"),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

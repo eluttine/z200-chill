@@ -57,7 +57,7 @@ subset and exercise the same typed information the LLVM backend will need.
 - [x] Add C backend runtime bounds checks for variable, field, initializer, and
       procedure-result storage.
 - [ ] Add C backend range-valued procedure argument checks.
-- [ ] Add LLVM `RANGE` runtime checks and range-valued procedure boundary checks.
+- [x] Add LLVM `RANGE` runtime checks, arguments, and procedure-result checks.
 - [x] Implement `REIMPLEMENT` dispatch and base-mode `Base!Proc(...)` calls in the
       interpreter, including inherited procedure lookup and state propagation.
 - [ ] Implement `REIMPLEMENT`/base-mode dispatch in the C and LLVM backends.

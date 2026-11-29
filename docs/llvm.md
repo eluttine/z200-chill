@@ -33,6 +33,11 @@ backend.
   - structure equality, including nested string fields,
   - string fields with ownership-aware field, whole-structure, and element
     assignment and scope cleanup,
+- `RANGE(low:high)` modes:
+  - `i64` representation,
+  - runtime `RANGEFAIL` checks on variable, field, initializer, argument, and
+    procedure-result storage,
+  - range values through procedure calls and results,
 - references (`REF M`):
   - address-of variables, array elements, structure fields, and array elements of
     structures,
@@ -69,7 +74,8 @@ procedures, and local declaration structure.
 - arrays of references and untyped `PTR` field selection
 - text locations and formatting
 - exceptions and handlers
-- array/bounds/range checks beyond scalar integer overflow and division by zero
+- bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
+  and slices
 - modules beyond simple global/procedure symbol separation
 - moreta, generics, processes, signals, timing, and concurrency
 
