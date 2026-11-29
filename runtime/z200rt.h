@@ -242,6 +242,17 @@ ZPowerSet z_ps_union(ZPowerSet left, ZPowerSet right);
 ZPowerSet z_ps_intersection(ZPowerSet left, ZPowerSet right);
 ZPowerSet z_ps_difference(ZPowerSet left, ZPowerSet right);
 int z_ps_array_equal(ZPowerSet *left, ZPowerSet *right, size_t count);
+void z_ps_assign_slot(ZPowerSet *target, const ZPowerSet *value);
+void z_ps_drop_slot(void *value);
+int z_ps_equal_slot(const ZPowerSet *left, const ZPowerSet *right);
+int z_ps_contains_slot(const ZPowerSet *set, int64_t value);
+int z_ps_le_slot(const ZPowerSet *left, const ZPowerSet *right);
+int z_ps_lt_slot(const ZPowerSet *left, const ZPowerSet *right);
+int z_ps_ge_slot(const ZPowerSet *left, const ZPowerSet *right);
+int z_ps_gt_slot(const ZPowerSet *left, const ZPowerSet *right);
+ZPowerSet z_ps_union_slot(const ZPowerSet *left, const ZPowerSet *right);
+ZPowerSet z_ps_intersection_slot(const ZPowerSet *left, const ZPowerSet *right);
+ZPowerSet z_ps_difference_slot(const ZPowerSet *left, const ZPowerSet *right);
 int z_string_array_equal(const char **left, const char **right, size_t count);
 ZSlice z_slice_make(
     void *data,

@@ -54,6 +54,7 @@ enum LlvmType {
         low: i128,
         high: i128,
     },
+    PowerSet,
 }
 
 impl ArrayElement {
@@ -82,6 +83,7 @@ impl LlvmType {
             Self::Array(element, len) => format!("[{} x {}]", len, element.text()),
             Self::Slice(_) => "%slice".to_owned(),
             Self::Text { .. } => "%ZText".to_owned(),
+            Self::PowerSet => "%ZPowerSet".to_owned(),
         }
     }
 
@@ -179,7 +181,9 @@ pub fn generate(
     out.push_str("@str_empty = private unnamed_addr constant [1 x i8] c\"\\00\"\n\n");
     out.push_str("%slice = type { ptr, i64, i64 }\n");
     out.push_str("%ZAccess = type { ptr, i32, i32, i32, i64, i32, ptr }\n");
-    out.push_str("%ZText = type { ptr, ptr, i64, i64, %ZAccess, ptr }\n\n");
+    out.push_str("%ZText = type { ptr, ptr, i64, i64, %ZAccess, ptr }\n");
+    out.push_str("%ZPowerSet = type { ptr, i64 }\n");
+    out.push_str("%ZPSRange = type { i64, i64 }\n\n");
     out.push_str("declare i32 @puts(ptr)\n");
     out.push_str("declare i32 @printf(ptr, ...)\n");
     out.push_str("declare void @abort()\n");
@@ -206,6 +210,20 @@ pub fn generate(
     out.push_str("declare ptr @z_check_ref(ptr)\n");
     out.push_str("declare i64 @z_check_range(i64, i64, i64)\n");
     out.push_str("declare i64 @z_check_int(i64, i64, i64)\n");
+    out.push_str("declare %ZPowerSet @z_ps_literal(i64, ptr)\n");
+    out.push_str("declare void @z_ps_assign_slot(ptr, ptr)\n");
+    out.push_str("declare void @z_ps_drop(ptr)\n");
+    out.push_str("declare void @z_ps_drop_slot(ptr)\n");
+    out.push_str("declare i32 @z_ps_equal_slot(ptr, ptr)\n");
+    out.push_str("declare i32 @z_ps_contains_slot(ptr, i64)\n");
+    out.push_str("declare i32 @z_ps_le_slot(ptr, ptr)\n");
+    out.push_str("declare i32 @z_ps_lt_slot(ptr, ptr)\n");
+    out.push_str("declare i32 @z_ps_ge_slot(ptr, ptr)\n");
+    out.push_str("declare i32 @z_ps_gt_slot(ptr, ptr)\n");
+    out.push_str("declare %ZPowerSet @z_ps_union_slot(ptr, ptr)\n");
+    out.push_str("declare %ZPowerSet @z_ps_intersection_slot(ptr, ptr)\n");
+    out.push_str("declare %ZPowerSet @z_ps_difference_slot(ptr, ptr)\n");
+
     out.push_str("declare i32 @z_text_equal_text(ptr, ptr)\n");
     out.push_str("declare i32 @z_text_equal_string(ptr, ptr)\n");
     out.push_str("declare i64 @z_text_index_slot(ptr)\n");
@@ -453,6 +471,8 @@ pub fn generate(
                         "  call void @z_text_drop(ptr {})\n",
                         global.symbol
                     ));
+                } else if matches!(global.ty, LlvmType::PowerSet) {
+                    out.push_str(&format!("  call void @z_ps_drop(ptr {})\n", global.symbol));
                 } else if let Some((ArrayElement::Ptr, len)) = global.ty.array_parts() {
                     for position in 0..len {
                         let slot = format!("%drop_ga_{}_{}_{}", index, ident(&var.name), position);
@@ -736,7 +756,7 @@ fn emit_struct_types(out: &mut String, modes: &ModeTable, ids: &[ModeId]) -> Res
 
 fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, String> {
     match ty {
-        LlvmType::Ptr | LlvmType::Text { .. } => Ok(true),
+        LlvmType::Ptr | LlvmType::Text { .. } | LlvmType::PowerSet => Ok(true),
         LlvmType::Struct(id) => {
             for field in &modes.get(id).fields {
                 let field_ty = llvm_type(&field.ty, modes)?;
@@ -806,6 +826,11 @@ fn emit_drop_value(
         LlvmType::Text { .. } => {
             out.push_str(&format!(
                 "{prefix}call void @z_text_drop_slot(ptr {pointer})\n"
+            ));
+        }
+        LlvmType::PowerSet => {
+            out.push_str(&format!(
+                "{prefix}call void @z_ps_drop_slot(ptr {pointer})\n"
             ));
         }
         LlvmType::Struct(id) => {
@@ -923,6 +948,7 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         Type::Text { wide: true, .. } => {
             Err("llvm backend: wide text modes are not supported yet".to_owned())
         }
+        Type::PowerSet(_) => Ok(LlvmType::PowerSet),
         Type::Ref(_) | Type::Ptr => Ok(LlvmType::Ref),
         Type::Null => Ok(LlvmType::Ref),
         Type::Range { low, high } => Ok(LlvmType::Range {
@@ -1044,6 +1070,10 @@ impl<'a> Generator<'a> {
                     let value = self.expr(&expr)?;
                     let symbol = global.symbol.clone();
                     self.text_assign(&symbol, length, &value)?;
+                } else if matches!(global.ty, LlvmType::PowerSet) {
+                    let value = self.expr(&expr)?;
+                    let symbol = global.symbol.clone();
+                    self.ps_assign(&symbol, &value)?;
                 } else if self.type_owns(global.ty)? {
                     let symbol = global.symbol.clone();
                     self.store_owned_value(&symbol, global.ty, &expr)?;
@@ -1100,12 +1130,14 @@ impl<'a> Generator<'a> {
         for (param, ty) in proc_def.params.iter().zip(&sig.params) {
             let pointer = ty.is_array()
                 || param.passing != Passing::In
+                || matches!(ty, LlvmType::PowerSet)
                 || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?);
             let text = if pointer { "ptr".to_owned() } else { ty.text() };
             param_texts.push(format!("{} %arg_{}", text, ident(&param.name)));
         }
         let pointer_result = match sig.result {
             Some(result) if result.is_array() => true,
+            Some(LlvmType::PowerSet) => true,
             Some(result) if matches!(result, LlvmType::Struct(_)) => self.type_owns(result)?,
             _ => false,
         };
@@ -1142,6 +1174,7 @@ impl<'a> Generator<'a> {
         for (param, ty) in proc_def.params.iter().zip(&sig.params) {
             if ty.is_array()
                 || param.passing != Passing::In
+                || matches!(ty, LlvmType::PowerSet)
                 || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?)
             {
                 let symbol = format!("%arg_{}", ident(&param.name));
@@ -1248,6 +1281,11 @@ impl<'a> Generator<'a> {
                         "call void @z_cleanup_push(ptr @z_text_drop_slot, ptr {})",
                         symbol
                     ));
+                } else if matches!(ty, LlvmType::PowerSet) {
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                        symbol
+                    ));
                 } else if let LlvmType::Struct(id) = ty {
                     if self.type_owns(ty)? {
                         self.inst(&format!(
@@ -1288,6 +1326,9 @@ impl<'a> Generator<'a> {
                     } else if let LlvmType::Text { length, .. } = ty {
                         let value = self.expr(&expr)?;
                         self.text_assign(&symbol, length, &value)?;
+                    } else if matches!(ty, LlvmType::PowerSet) {
+                        let value = self.expr(&expr)?;
+                        self.ps_assign(&symbol, &value)?;
                     } else {
                         let value = self.expr(&expr)?;
                         let value = self.convert(value, ty)?;
@@ -1721,6 +1762,9 @@ impl<'a> Generator<'a> {
                 if let LlvmType::Text { length, .. } = expected {
                     let value = self.expr(value)?;
                     self.text_assign(&pointer, length, &value)?;
+                } else if matches!(expected, LlvmType::PowerSet) {
+                    let value = self.expr(value)?;
+                    self.ps_assign(&pointer, &value)?;
                 } else if expected == LlvmType::Ptr || self.type_owns(expected)? {
                     self.store_owned_value(&pointer, expected, value)?;
                 } else {
@@ -1795,6 +1839,17 @@ impl<'a> Generator<'a> {
                     }
                     let value = self.expr(value)?;
                     self.text_assign(&local.symbol, length, &value)?;
+                    return Ok(());
+                }
+                if matches!(local.ty, LlvmType::PowerSet) {
+                    if *op != crate::ast::AssignOp::Assign {
+                        return Err(
+                            "llvm backend: compound powerset assignment is not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    let value = self.expr(value)?;
+                    self.ps_assign(&local.symbol, &value)?;
                     return Ok(());
                 }
                 if let LlvmType::Struct(_) = local.ty {
@@ -1920,6 +1975,9 @@ impl<'a> Generator<'a> {
                     if ty.is_array() {
                         let value = self.array_value(value, ty)?;
                         self.copy_array_into(&symbol, ty, &value)?;
+                    } else if ty == LlvmType::PowerSet {
+                        let value = self.expr(value)?;
+                        self.ps_assign(&symbol, &value)?;
                     } else if matches!(ty, LlvmType::Struct(_)) && self.type_owns(ty)? {
                         let value = self.expr(value)?;
                         let value = self.convert(value, ty)?;
@@ -1956,6 +2014,9 @@ impl<'a> Generator<'a> {
                 if ty.is_array() {
                     let value = self.array_value(value, ty)?;
                     self.copy_array_into(&symbol, ty, &value)?;
+                } else if ty == LlvmType::PowerSet {
+                    let value = self.expr(value)?;
+                    self.ps_assign(&symbol, &value)?;
                 } else if matches!(ty, LlvmType::Struct(_)) && self.type_owns(ty)? {
                     let value = self.expr(value)?;
                     let value = self.convert(value, ty)?;
@@ -3706,7 +3767,7 @@ impl<'a> Generator<'a> {
                 if field_ty != expected {
                     return Err("llvm backend: field type mismatch".to_owned());
                 }
-                if matches!(field_ty, LlvmType::Text { .. }) {
+                if matches!(field_ty, LlvmType::Text { .. } | LlvmType::PowerSet) {
                     return Ok(Value {
                         repr: pointer,
                         ty: field_ty,
@@ -3865,6 +3926,75 @@ impl<'a> Generator<'a> {
                         ty: LlvmType::I64,
                     })
                 }
+            }
+            ir::Expr::PowerSetLiteral { entries, .. } => {
+                let slot = self.temp("ps_literal");
+                self.inst(&format!("{} = alloca %ZPowerSet", slot));
+                self.inst(&format!("store %ZPowerSet zeroinitializer, ptr {}", slot));
+                let mut low_values = Vec::with_capacity(entries.len());
+                let mut high_values = Vec::with_capacity(entries.len());
+                for (low, high) in entries {
+                    let low = self.expr(low)?;
+                    let low = self.convert(low, LlvmType::I64)?;
+                    let high = match high {
+                        Some(high) => {
+                            let high = self.expr(high)?;
+                            self.convert(high, LlvmType::I64)?
+                        }
+                        None => low.clone(),
+                    };
+                    low_values.push(low.repr);
+                    high_values.push(high.repr);
+                }
+                let ranges = if entries.is_empty() {
+                    "null".to_owned()
+                } else {
+                    let ranges = self.temp("ps_ranges");
+                    self.inst(&format!(
+                        "{} = alloca [{} x %ZPSRange]",
+                        ranges,
+                        entries.len()
+                    ));
+                    for (index, (low, high)) in low_values.iter().zip(&high_values).enumerate() {
+                        let pointer = self.temp("ps_range");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x %ZPSRange], ptr {}, i64 0, i64 {}",
+                            pointer,
+                            entries.len(),
+                            ranges,
+                            index
+                        ));
+                        let low_slot = self.temp("ps_range_low");
+                        self.inst(&format!(
+                            "{} = getelementptr %ZPSRange, ptr {}, i32 0, i32 0",
+                            low_slot, pointer
+                        ));
+                        self.inst(&format!("store i64 {}, ptr {}", low, low_slot));
+                        let high_slot = self.temp("ps_range_high");
+                        self.inst(&format!(
+                            "{} = getelementptr %ZPSRange, ptr {}, i32 0, i32 1",
+                            high_slot, pointer
+                        ));
+                        self.inst(&format!("store i64 {}, ptr {}", high, high_slot));
+                    }
+                    ranges
+                };
+                let value = self.temp("ps_value");
+                self.inst(&format!(
+                    "{} = call %ZPowerSet @z_ps_literal(i64 {}, ptr {})",
+                    value,
+                    entries.len(),
+                    ranges
+                ));
+                self.inst(&format!("store %ZPowerSet {}, ptr {}", value, slot));
+                self.inst(&format!(
+                    "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                    slot
+                ));
+                Ok(Value {
+                    repr: slot,
+                    ty: LlvmType::PowerSet,
+                })
             }
             ir::Expr::TextIo {
                 kind,
@@ -4464,6 +4594,79 @@ impl<'a> Generator<'a> {
         })
     }
 
+    fn ps_binary(&mut self, op: BinaryOp, left: Value, right: Value) -> Result<Value, String> {
+        if left.ty != LlvmType::PowerSet || right.ty != LlvmType::PowerSet {
+            return Err(format!(
+                "llvm backend: cannot combine {} with {}",
+                left.ty.text(),
+                right.ty.text()
+            ));
+        }
+        let result = self.temp("ps_result");
+        match op {
+            BinaryOp::Eq
+            | BinaryOp::Ne
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge => {
+                let function = match op {
+                    BinaryOp::Eq | BinaryOp::Ne => "z_ps_equal_slot",
+                    BinaryOp::Lt => "z_ps_lt_slot",
+                    BinaryOp::Le => "z_ps_le_slot",
+                    BinaryOp::Gt => "z_ps_gt_slot",
+                    BinaryOp::Ge => "z_ps_ge_slot",
+                    _ => unreachable!(),
+                };
+                self.inst(&format!(
+                    "{} = call i32 @{}(ptr {}, ptr {})",
+                    result, function, left.repr, right.repr
+                ));
+                let compared = self.temp("ps_compare");
+                self.inst(&format!("{} = icmp ne i32 {}, 0", compared, result));
+                if op == BinaryOp::Ne {
+                    let inverted = self.temp("ps_not_equal");
+                    self.inst(&format!("{} = xor i1 {}, true", inverted, compared));
+                    return Ok(Value {
+                        repr: inverted,
+                        ty: LlvmType::I1,
+                    });
+                }
+                Ok(Value {
+                    repr: compared,
+                    ty: LlvmType::I1,
+                })
+            }
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                let function = match op {
+                    BinaryOp::Add => "z_ps_union_slot",
+                    BinaryOp::Sub => "z_ps_difference_slot",
+                    BinaryOp::Mul => "z_ps_intersection_slot",
+                    _ => unreachable!(),
+                };
+                self.inst(&format!(
+                    "{} = call %ZPowerSet @{}(ptr {}, ptr {})",
+                    result, function, left.repr, right.repr
+                ));
+                let slot = self.temp("ps_owned");
+                self.inst(&format!("{} = alloca %ZPowerSet", slot));
+                self.inst(&format!("store %ZPowerSet {}, ptr {}", result, slot));
+                self.inst(&format!(
+                    "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                    slot
+                ));
+                Ok(Value {
+                    repr: slot,
+                    ty: LlvmType::PowerSet,
+                })
+            }
+            _ => Err(format!(
+                "llvm backend: operator `{:?}` is not supported for powersets",
+                op
+            )),
+        }
+    }
+
     fn text_equality(&mut self, op: BinaryOp, left: Value, right: Value) -> Result<Value, String> {
         if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
             return Err(
@@ -4542,6 +4745,47 @@ impl<'a> Generator<'a> {
         }
         if left.ty.array_element().is_some() || right.ty.array_element().is_some() {
             return self.array_equality(op, left, right);
+        }
+        if op == BinaryOp::In && right.ty == LlvmType::PowerSet {
+            let member = match left.ty {
+                LlvmType::I64 | LlvmType::Range { .. } => left,
+                LlvmType::I1 => {
+                    let widened = self.temp("ps_member_bool");
+                    self.inst(&format!("{} = zext i1 {} to i64", widened, left.repr));
+                    Value {
+                        repr: widened,
+                        ty: LlvmType::I64,
+                    }
+                }
+                LlvmType::I32 => {
+                    let widened = self.temp("ps_member_char");
+                    self.inst(&format!("{} = sext i32 {} to i64", widened, left.repr));
+                    Value {
+                        repr: widened,
+                        ty: LlvmType::I64,
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "llvm backend: `{}` cannot be a powerset member",
+                        other.text()
+                    ))
+                }
+            };
+            let contained = self.temp("ps_contains");
+            self.inst(&format!(
+                "{} = call i32 @z_ps_contains_slot(ptr {}, i64 {})",
+                contained, right.repr, member.repr
+            ));
+            let result = self.temp("ps_in");
+            self.inst(&format!("{} = icmp ne i32 {}, 0", result, contained));
+            return Ok(Value {
+                repr: result,
+                ty: LlvmType::I1,
+            });
+        }
+        if left.ty == LlvmType::PowerSet || right.ty == LlvmType::PowerSet {
+            return self.ps_binary(op, left, right);
         }
         if matches!(left.ty, LlvmType::Text { .. }) || matches!(right.ty, LlvmType::Text { .. }) {
             return self.text_equality(op, left, right);
@@ -4719,6 +4963,20 @@ impl<'a> Generator<'a> {
             return Err("llvm backend: procedure argument count mismatch".to_owned());
         }
         let result_slot = match sig.result {
+            Some(result @ LlvmType::PowerSet) => {
+                let slot = self.temp("ps_result");
+                self.inst(&format!("{} = alloca {}", slot, result.text()));
+                self.inst(&format!(
+                    "store {} zeroinitializer, ptr {}",
+                    result.text(),
+                    slot
+                ));
+                self.inst(&format!(
+                    "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                    slot
+                ));
+                Some((slot, result))
+            }
             Some(result @ LlvmType::Array(element, len)) => {
                 let slot = self.temp("array_result");
                 self.inst(&format!("{} = alloca {}", slot, result.text()));
@@ -4788,6 +5046,14 @@ impl<'a> Generator<'a> {
                 lowered.push(format!("ptr {}", pointer));
                 continue;
             }
+            if matches!(ty, LlvmType::PowerSet) {
+                let value = self.expr(arg)?;
+                if value.ty != LlvmType::PowerSet {
+                    return Err("llvm backend: powerset argument mode mismatch".to_owned());
+                }
+                lowered.push(format!("ptr {}", value.repr));
+                continue;
+            }
             if matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)? {
                 let value = self.expr(arg)?;
                 let value = self.convert(value, *ty)?;
@@ -4803,7 +5069,7 @@ impl<'a> Generator<'a> {
             Some(result) if result_slot.is_some() => {
                 self.inst(&format!("call void {}({})", sig.symbol, lowered.join(", ")));
                 let (slot, _) = result_slot.clone().expect("result slot");
-                if result.is_array() {
+                if result.is_array() || result == LlvmType::PowerSet {
                     Ok(Value {
                         repr: slot,
                         ty: result,
@@ -4873,6 +5139,12 @@ impl<'a> Generator<'a> {
                                 "call i32 (ptr, ...) @printf(ptr {}, ptr {})",
                                 fmt, value.repr
                             ));
+                        }
+                        LlvmType::PowerSet => {
+                            return Err(
+                                "llvm backend: powersets cannot be written with WRITE/WRITELINE"
+                                    .to_owned(),
+                            )
                         }
                         LlvmType::Text { .. } => {
                             let view = self.temp("text_view");
@@ -4964,7 +5236,8 @@ impl<'a> Generator<'a> {
                 })
         });
         if let Some(local) = local {
-            if local.ty.is_array() || matches!(local.ty, LlvmType::Text { .. }) {
+            if local.ty.is_array() || matches!(local.ty, LlvmType::Text { .. } | LlvmType::PowerSet)
+            {
                 return Ok(Value {
                     repr: local.symbol,
                     ty: local.ty,
@@ -5112,7 +5385,7 @@ impl<'a> Generator<'a> {
 
     fn type_owns(&self, ty: LlvmType) -> Result<bool, String> {
         match ty {
-            LlvmType::Ptr | LlvmType::Text { .. } => Ok(true),
+            LlvmType::Ptr | LlvmType::Text { .. } | LlvmType::PowerSet => Ok(true),
             LlvmType::Struct(id) => {
                 for field in &self.modes.get(id).fields {
                     let field_ty = llvm_type(&field.ty, self.modes)?;
@@ -5549,6 +5822,20 @@ impl<'a> Generator<'a> {
         Ok(value)
     }
 
+    fn ps_assign(&mut self, target: &str, value: &Value) -> Result<(), String> {
+        if value.ty != LlvmType::PowerSet {
+            return Err(format!(
+                "llvm backend: cannot assign {} to a powerset",
+                value.ty.text()
+            ));
+        }
+        self.inst(&format!(
+            "call void @z_ps_assign_slot(ptr {}, ptr {})",
+            target, value.repr
+        ));
+        Ok(())
+    }
+
     fn text_assign(&mut self, target: &str, length: usize, value: &Value) -> Result<(), String> {
         match value.ty {
             LlvmType::Text { .. } => {
@@ -5655,7 +5942,9 @@ fn zero(ty: LlvmType) -> String {
         LlvmType::Ref => "null".to_owned(),
         LlvmType::Range { .. } => "0".to_owned(),
         LlvmType::Slice(_) => "zeroinitializer".to_owned(),
-        LlvmType::Struct(_) | LlvmType::Text { .. } => "zeroinitializer".to_owned(),
+        LlvmType::Struct(_) | LlvmType::Text { .. } | LlvmType::PowerSet => {
+            "zeroinitializer".to_owned()
+        }
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
     }
 }

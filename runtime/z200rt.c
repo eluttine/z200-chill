@@ -429,6 +429,50 @@ ZPowerSet z_ps_difference(ZPowerSet left, ZPowerSet right) {
     return set;
 }
 
+void z_ps_assign_slot(ZPowerSet *target, const ZPowerSet *value) {
+    z_ps_assign(target, *value);
+}
+
+void z_ps_drop_slot(void *value) {
+    z_ps_drop((ZPowerSet *)value);
+}
+
+int z_ps_equal_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_equal(*left, *right);
+}
+
+int z_ps_contains_slot(const ZPowerSet *set, int64_t value) {
+    return z_ps_contains(*set, value);
+}
+
+int z_ps_le_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_le(*left, *right);
+}
+
+int z_ps_lt_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_lt(*left, *right);
+}
+
+int z_ps_ge_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_ge(*left, *right);
+}
+
+int z_ps_gt_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_gt(*left, *right);
+}
+
+ZPowerSet z_ps_union_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_union(*left, *right);
+}
+
+ZPowerSet z_ps_intersection_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_intersection(*left, *right);
+}
+
+ZPowerSet z_ps_difference_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_difference(*left, *right);
+}
+
 int z_ps_array_equal(ZPowerSet *left, ZPowerSet *right, size_t count) {
     for (size_t index = 0; index < count; index++) {
         if (!z_ps_equal(left[index], right[index])) { return 0; }

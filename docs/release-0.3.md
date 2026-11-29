@@ -25,6 +25,9 @@ Branch: `0.3-dev`
   infinite runs.
 - LLVM now enforces `SHORT_INT`/`INT`/`LONG_INT` widths at runtime instead of
   silently wrapping narrow arithmetic.
+- LLVM powersets are implemented: literals/ranges, assignment, `IN`, equality,
+  subset comparisons, union/intersection/difference, globals, structure fields,
+  parameters, results, and cleanup.
 
 ## Resolved issue
 
