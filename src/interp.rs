@@ -6411,37 +6411,9 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    fn moreta_component_var(&self, id: types::MoretaId, name: &str) -> Option<Type> {
-        if let Some(crate::modes::MoretaComponent::Var { ty, .. }) =
-            self.modes.moreta_component(id, name)
-        {
-            return Some(*ty);
-        }
-        for base in &self.modes.get_moreta(id).bases {
-            if let Some(ty) = self.moreta_component_var(*base, name) {
-                return Some(ty);
-            }
-        }
-        None
-    }
-
-    fn moreta_component_mode(&self, id: types::MoretaId, name: &str) -> Option<Type> {
-        if let Some(crate::modes::MoretaComponent::Mode { ty, .. }) =
-            self.modes.moreta_component(id, name)
-        {
-            return Some(*ty);
-        }
-        for base in &self.modes.get_moreta(id).bases {
-            if let Some(ty) = self.moreta_component_mode(*base, name) {
-                return Some(ty);
-            }
-        }
-        None
-    }
-
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
         if let Some(id) = self.self_modes.last().copied() {
-            if let Some(ty) = self.moreta_component_mode(id, &mode.name) {
+            if let Some(ty) = self.modes.moreta_mode_inherited(id, &mode.name) {
                 return Ok(ty);
             }
         }
@@ -7181,7 +7153,7 @@ impl<'a> Interpreter<'a> {
 
     fn event_location(&self, name: &str, span: Span) -> Result<(usize, Option<usize>), Error> {
         if let Some(id) = self.self_modes.last().copied() {
-            if let Some(ty @ Type::Event { length }) = self.moreta_component_var(id, name) {
+            if let Some(ty @ Type::Event { length }) = self.modes.moreta_var_inherited(id, name) {
                 let object_id = self
                     .self_cells
                     .last()

@@ -3870,17 +3870,6 @@ impl Checker {
         }
     }
 
-    fn moreta_is_base_of(&self, current: types::MoretaId, candidate: types::MoretaId) -> bool {
-        if current == candidate {
-            return true;
-        }
-        self.modes
-            .get_moreta(current)
-            .bases
-            .iter()
-            .any(|base| self.moreta_is_base_of(*base, candidate))
-    }
-
     fn check_call_arguments(
         &mut self,
         name: &str,
@@ -3985,7 +3974,7 @@ impl Checker {
                 ));
             };
             if let Some(current) = self.current_moreta {
-                if !self.moreta_is_base_of(current, base_id) {
+                if !self.modes.moreta_is_base_of(current, base_id) {
                     return Err(Error::coded(
                         "E0400",
                         span,
