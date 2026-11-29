@@ -4358,6 +4358,127 @@ END M;
 }
 
 #[test]
+fn llvm_checks_integer_mode_bounds() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-int-bounds");
+    let package = "llvmintbounds";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE Rec = STRUCT(value SHORT_INT);
+
+  DCL log INT := 0;
+  DCL a SHORT_INT INIT := 32767;
+  DCL b SHORT_INT INIT := 20000;
+  DCL c SHORT_INT;
+  DCL wide INT := 40000;
+  DCL rec Rec;
+  DCL values ARRAY(1:2) SHORT_INT;
+
+  Take: PROC(v SHORT_INT) RETURNS(SHORT_INT) EXCEPTIONS(OVERFLOW);
+    RETURN v;
+  END Take;
+
+  BEGIN
+    a +:= 1;
+  END
+  ON (OVERFLOW):
+    log := 1;
+  END;
+  ASSERT log = 1;
+
+  BEGIN
+    c := b + b;
+  END
+  ON (OVERFLOW):
+    log := 2;
+  END;
+  ASSERT log = 2;
+
+  BEGIN
+    a := SHORT_INT(wide);
+  END
+  ON (OVERFLOW):
+    log := 3;
+  END;
+  ASSERT log = 3;
+
+  BEGIN
+    rec.value := SHORT_INT(wide);
+  END
+  ON (OVERFLOW):
+    log := 4;
+  END;
+  ASSERT log = 4;
+
+  BEGIN
+    values(1) := SHORT_INT(wide);
+  END
+  ON (OVERFLOW):
+    log := 5;
+  END;
+  ASSERT log = 5;
+
+  BEGIN
+    ASSERT Take(SHORT_INT(wide)) = SHORT_INT(0);
+  END
+  ON (OVERFLOW):
+    log := 6;
+  END;
+  ASSERT log = 6;
+
+  a := Take(3);
+  ASSERT a = 3;
+
+  WRITELINE("llvm integer bounds ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm integer bounds ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

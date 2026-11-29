@@ -23,6 +23,8 @@ Branch: `0.3-dev`
   `llvm_unhandled_exception_fails_cleanly` in `tests/cli.rs`.
 - Process loops yield once per iteration; `Z200C_MAX_PROCESS_STEPS` bounds otherwise
   infinite runs.
+- LLVM now enforces `SHORT_INT`/`INT`/`LONG_INT` widths at runtime instead of
+  silently wrapping narrow arithmetic.
 
 ## Resolved issue
 

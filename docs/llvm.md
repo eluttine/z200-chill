@@ -6,7 +6,10 @@ backend.
 
 ## Current scope
 
-- scalar integer modes (`SHORT_INT`, `INT`, `LONG_INT`) represented as `i64`
+- scalar integer modes (`SHORT_INT`, `INT`, `LONG_INT`) represented as `i64`,
+  with runtime `OVERFLOW` checks against the configured width on arithmetic
+  results, variable/global/field/array-element storage, initializers, `IN`
+  parameters, and procedure results
 - `BOOL` (`i1`), `CHAR` (`i32`), `FLOAT` (`double`), and string literals (`ptr`)
 - module and local variables and initializers
 - integer/float arithmetic, comparisons, boolean operators, unary negation/not

@@ -131,6 +131,7 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
             &package.manifest.package.name,
             &info.modes,
             &module_modes,
+            crate::manifest::WidthProfile::default(),
         )?;
         let llvm_path = out_dir.join(format!("{}.ll", package.manifest.package.name));
         std::fs::write(&llvm_path, llvm_source).map_err(|error| {

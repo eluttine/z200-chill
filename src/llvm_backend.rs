@@ -138,6 +138,7 @@ struct Generator<'a> {
     lowered: &'a Lowered,
     modes: &'a ModeTable,
     module_modes: &'a [HashMap<String, Type>],
+    profile: crate::manifest::WidthProfile,
     module: usize,
     globals: &'a HashMap<(usize, String), Global>,
     procs: &'a HashMap<(usize, String), ProcSig>,
@@ -155,6 +156,8 @@ struct Generator<'a> {
     scope_cleanup: Vec<String>,
     handler_states: HashMap<crate::lexer::Span, String>,
     entry_handler: Option<String>,
+    int_kinds: HashMap<String, crate::types::IntKind>,
+    result_kind: Option<crate::types::IntKind>,
 }
 
 pub fn generate(
@@ -163,6 +166,7 @@ pub fn generate(
     _package: &str,
     modes: &ModeTable,
     module_modes: &[HashMap<String, Type>],
+    profile: crate::manifest::WidthProfile,
 ) -> Result<String, String> {
     if !program.mode_declarations.is_empty() {
         return Err("llvm backend: top-level mode execution is not supported yet".to_owned());
@@ -200,6 +204,7 @@ pub fn generate(
     out.push_str("declare i64 @z_rc_live_count()\n");
     out.push_str("declare ptr @z_check_ref(ptr)\n");
     out.push_str("declare i64 @z_check_range(i64, i64, i64)\n");
+    out.push_str("declare i64 @z_check_int(i64, i64, i64)\n");
     out.push_str("declare i32 @z_text_equal_text(ptr, ptr)\n");
     out.push_str("declare i32 @z_text_equal_string(ptr, ptr)\n");
     out.push_str("declare i64 @z_text_index_slot(ptr)\n");
@@ -358,6 +363,7 @@ pub fn generate(
                     lowered: &lowered,
                     modes,
                     module_modes,
+                    profile,
                     module: *index,
                     globals: &globals,
                     procs: &procs,
@@ -375,6 +381,8 @@ pub fn generate(
                     scope_cleanup: Vec::new(),
                     handler_states: HashMap::new(),
                     entry_handler: None,
+                    int_kinds: HashMap::new(),
+                    result_kind: None,
                 };
                 let function = generator.procedure(proc_def, module)?;
                 out.push_str(&function);
@@ -389,6 +397,7 @@ pub fn generate(
             lowered: &lowered,
             modes,
             module_modes,
+            profile,
             module: *index,
             globals: &globals,
             procs: &procs,
@@ -406,6 +415,8 @@ pub fn generate(
             scope_cleanup: Vec::new(),
             handler_states: HashMap::new(),
             entry_handler: None,
+            int_kinds: HashMap::new(),
+            result_kind: None,
         };
         let run = generator.module_run(module)?;
         out.push_str(&run);
@@ -995,6 +1006,19 @@ impl<'a> Generator<'a> {
                 continue;
             };
             for var in vars {
+                let resolved = resolve_mode(&var.mode, self.module_modes, self.module)?;
+                if let Type::Int(kind) = resolved {
+                    if let Some(global) = self.globals.get(&(self.module, var.name.clone())) {
+                        self.int_kinds.insert(global.symbol.clone(), kind);
+                    }
+                }
+            }
+        }
+        for declaration in &module.declarations {
+            let Declaration::Var(vars) = declaration else {
+                continue;
+            };
+            for var in vars {
                 let Some(init) = &var.init else {
                     continue;
                 };
@@ -1023,6 +1047,7 @@ impl<'a> Generator<'a> {
                 } else {
                     let value = self.expr(&expr)?;
                     let converted = self.convert(value, global.ty)?;
+                    let converted = self.check_int_symbol(&global.symbol.clone(), converted)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         global.ty.text(),
@@ -1058,6 +1083,16 @@ impl<'a> Generator<'a> {
             .ok_or_else(|| format!("llvm backend: missing signature for `{}`", proc_def.name))?
             .clone();
         self.return_label = self.new_label("ret");
+        self.result_kind = match &proc_def.result {
+            Some(mode) => {
+                let ty = resolve_mode(mode, self.module_modes, self.module)?;
+                match ty {
+                    Type::Int(kind) => Some(kind),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
         let mut param_texts = Vec::new();
         for (param, ty) in proc_def.params.iter().zip(&sig.params) {
             let pointer = ty.is_array()
@@ -1122,10 +1157,16 @@ impl<'a> Generator<'a> {
                 self.string_assign(&symbol, &format!("%arg_{}", ident(&param.name)));
                 self.string_slot_push(&symbol);
             } else {
+                let mut value = Value {
+                    repr: format!("%arg_{}", ident(&param.name)),
+                    ty: *ty,
+                };
+                let param_type = resolve_mode(&param.mode, self.module_modes, self.module)?;
+                value = self.check_int_type(&param_type, value)?;
                 self.inst(&format!(
-                    "store {} %arg_{}, ptr {}",
+                    "store {} {}, ptr {}",
                     ty.text(),
-                    ident(&param.name),
+                    value.repr,
                     symbol
                 ));
             }
@@ -1179,11 +1220,12 @@ impl<'a> Generator<'a> {
                 continue;
             };
             for var in vars {
-                let ty = llvm_type(
-                    &resolve_mode(&var.mode, self.module_modes, self.module)?,
-                    self.modes,
-                )?;
+                let resolved = resolve_mode(&var.mode, self.module_modes, self.module)?;
+                let ty = llvm_type(&resolved, self.modes)?;
                 let symbol = self.temp(&format!("{}_addr", ident(&var.name)));
+                if let Type::Int(kind) = resolved {
+                    self.int_kinds.insert(symbol.clone(), kind);
+                }
                 self.inst(&format!("{} = alloca {}", symbol, ty.text()));
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), zero(ty), symbol));
                 if ty == LlvmType::Ptr {
@@ -1236,6 +1278,7 @@ impl<'a> Generator<'a> {
                     } else {
                         let value = self.expr(&expr)?;
                         let value = self.convert(value, ty)?;
+                        let value = self.check_int_symbol(&symbol, value)?;
                         self.inst(&format!(
                             "store {} {}, ptr {}",
                             ty.text(),
@@ -1670,6 +1713,7 @@ impl<'a> Generator<'a> {
                 } else {
                     let value = self.expr(value)?;
                     let value = self.convert(value, expected)?;
+                    let value = self.check_int_type(ty, value)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         expected.text(),
@@ -1703,6 +1747,7 @@ impl<'a> Generator<'a> {
                 } else {
                     let value = self.expr(value)?;
                     let value = self.convert(value, element_ty)?;
+                    let value = self.check_int_type(ty, value)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         element_ty.text(),
@@ -1822,6 +1867,7 @@ impl<'a> Generator<'a> {
                     )?;
                 }
                 let value = self.convert(value, local.ty)?;
+                let value = self.check_int_symbol(&local.symbol.clone(), value)?;
                 self.inst(&format!(
                     "store {} {}, ptr {}",
                     local.ty.text(),
@@ -1869,6 +1915,10 @@ impl<'a> Generator<'a> {
                     } else {
                         let value = self.expr(value)?;
                         let value = self.convert(value, ty)?;
+                        let value = match self.result_kind {
+                            Some(kind) => self.check_int_kind(value, kind)?,
+                            None => value,
+                        };
                         if ty == LlvmType::Ptr {
                             self.string_assign(&symbol, &value.repr);
                         } else {
@@ -1901,6 +1951,10 @@ impl<'a> Generator<'a> {
                 } else {
                     let value = self.expr(value)?;
                     let value = self.convert(value, ty)?;
+                    let value = match self.result_kind {
+                        Some(kind) => self.check_int_kind(value, kind)?,
+                        None => value,
+                    };
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         ty.text(),
@@ -3514,11 +3568,24 @@ impl<'a> Generator<'a> {
                 }
             }
             ir::Expr::Binary {
-                op, left, right, ..
+                op, left, right, ty, ..
             } => {
                 let left = self.expr(left)?;
                 let right = self.expr(right)?;
-                self.binary_values(*op, left, right)
+                let value = self.binary_values(*op, left, right)?;
+                if matches!(
+                    op,
+                    BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Mul
+                        | BinaryOp::Div
+                        | BinaryOp::Mod
+                        | BinaryOp::Rem
+                        | BinaryOp::Pow
+                ) {
+                    return self.check_int_type(ty, value);
+                }
+                Ok(value)
             }
             ir::Expr::Conversion { arg, .. } => {
                 let value = self.expr(arg)?;
@@ -5407,6 +5474,53 @@ impl<'a> Generator<'a> {
             repr: "0".to_owned(),
             ty: LlvmType::I64,
         })
+    }
+
+    fn int_kind_bounds(&self, kind: crate::types::IntKind) -> Option<(i64, i64)> {
+        let (low, high) = crate::types::int_bounds(kind, self.profile)?;
+        if low < i64::MIN as i128 || high > i64::MAX as i128 {
+            return None;
+        }
+        Some((low as i64, high as i64))
+    }
+
+    fn check_int_kind(
+        &mut self,
+        value: Value,
+        kind: crate::types::IntKind,
+    ) -> Result<Value, String> {
+        if value.ty != LlvmType::I64 {
+            return Ok(value);
+        }
+        let Some((low, high)) = self.int_kind_bounds(kind) else {
+            return Ok(value);
+        };
+        let checked = self.temp("int_check");
+        self.inst(&format!(
+            "{} = call i64 @z_check_int(i64 {}, i64 {}, i64 {})",
+            checked, value.repr, low, high
+        ));
+        Ok(Value {
+            repr: checked,
+            ty: LlvmType::I64,
+        })
+    }
+
+    fn check_int_symbol(&mut self, symbol: &str, value: Value) -> Result<Value, String> {
+        if let Some(kind) = self.int_kinds.get(symbol).copied() {
+            return self.check_int_kind(value, kind);
+        }
+        Ok(value)
+    }
+
+    fn check_int_type(&mut self, ty: &Type, value: Value) -> Result<Value, String> {
+        if let Type::Int(kind) = ty {
+            return self.check_int_kind(value, *kind);
+        }
+        if matches!(ty, Type::IntLiteral | Type::Range { .. }) {
+            return self.check_int_kind(value, crate::types::IntKind::Long);
+        }
+        Ok(value)
     }
 
     fn text_assign(&mut self, target: &str, length: usize, value: &Value) -> Result<(), String> {
