@@ -472,6 +472,12 @@ int z_slice_equal_text(
 );
 
 typedef struct ZProcess ZProcess;
+typedef struct ZEventWaiter ZEventWaiter;
+typedef struct ZEvent {
+    ZEventWaiter *waiters;
+    int64_t length;
+    int64_t count;
+} ZEvent;
 typedef struct ZInstance { ZProcess *process; } ZInstance;
 
 void z_runtime_init(void);
@@ -482,6 +488,10 @@ ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_si
 void z_process_yield(void);
 void z_process_stop(void);
 ZInstance z_process_this(void);
+void z_event_init(ZEvent *event, int64_t length);
+void z_event_wait(ZEvent *event, int64_t priority);
+void z_event_continue(ZEvent *event);
+int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority);
 
 const char *z_exception_current(void);
 ZHandler *z_handler_current(void);

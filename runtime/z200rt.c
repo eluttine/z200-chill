@@ -201,6 +201,20 @@ typedef struct ZProcess {
     struct ZProcess *next;
 } ZProcess;
 
+typedef struct ZWaitGroup {
+    ZProcess *process;
+    int32_t index;
+    int done;
+} ZWaitGroup;
+
+struct ZEventWaiter {
+    ZWaitGroup *group;
+    int32_t index;
+    int64_t priority;
+    uint64_t sequence;
+    struct ZEventWaiter *next;
+};
+
 static ucontext_t z_scheduler_context;
 static ZProcess *z_current_process = NULL;
 static ZProcess *z_ready_head = NULL;
@@ -253,6 +267,130 @@ static void z_process_trampoline(void) {
     process->handlers = z_handlers;
     process->cleanups = z_cleanups;
     swapcontext(&process->context, &z_scheduler_context);
+}
+
+static uint64_t z_waiter_sequence = 0;
+
+static void z_event_wait_begin(ZEvent *event, ZWaitGroup *group, int32_t index, int64_t priority) {
+    ZEventWaiter *waiter = (ZEventWaiter *)calloc(1, sizeof(ZEventWaiter));
+    if (waiter == NULL) {
+        z_fail("STORAGE", "out of memory waiting on an event");
+    }
+    waiter->group = group;
+    waiter->index = index;
+    waiter->priority = priority;
+    waiter->sequence = z_waiter_sequence++;
+    if (event->length > 0 && event->count >= event->length) {
+        z_fail("DELAYFAIL", "event length exceeded");
+    }
+    waiter->next = event->waiters;
+    event->waiters = waiter;
+    event->count++;
+}
+
+static void z_event_wait_remove(ZEvent *event, ZWaitGroup *group) {
+    ZEventWaiter **cursor = &event->waiters;
+    while (*cursor != NULL) {
+        ZEventWaiter *waiter = *cursor;
+        if (waiter->group == group) {
+            *cursor = waiter->next;
+            if (event->count > 0) {
+                event->count--;
+            }
+            free(waiter);
+            return;
+        }
+        cursor = &waiter->next;
+    }
+}
+
+static void z_event_wake_one(ZEvent *event) {
+    ZEventWaiter *best = NULL;
+    ZEventWaiter **cursor = &event->waiters;
+    while (*cursor != NULL) {
+        ZEventWaiter *waiter = *cursor;
+        if (waiter->group->done) {
+            cursor = &waiter->next;
+            continue;
+        }
+        if (best == NULL || waiter->priority > best->priority
+            || (waiter->priority == best->priority && waiter->sequence < best->sequence)) {
+            best = waiter;
+        }
+        cursor = &waiter->next;
+    }
+    if (best == NULL) {
+        return;
+    }
+    ZWaitGroup *group = best->group;
+    if (group->done) {
+        return;
+    }
+    group->done = 1;
+    group->index = best->index;
+    if (group->process != NULL) {
+        z_ready_push(group->process);
+    }
+}
+
+void z_event_continue(ZEvent *event) {
+    z_event_wake_one(event);
+}
+
+static void z_wait_process(void) {
+    ZProcess *process = z_current_process;
+    if (process == NULL) {
+        return;
+    }
+    process->handlers = z_handlers;
+    process->cleanups = z_cleanups;
+    swapcontext(&process->context, &z_scheduler_context);
+    z_handlers = process->handlers;
+    z_cleanups = process->cleanups;
+}
+
+void z_event_init(ZEvent *event, int64_t length) {
+    event->waiters = NULL;
+    event->length = length;
+    event->count = 0;
+}
+
+void z_event_wait(ZEvent *event, int64_t priority) {
+    ZProcess *process = z_current_process;
+    if (process == NULL) {
+        return;
+    }
+    ZWaitGroup group;
+    group.process = process;
+    group.index = 0;
+    group.done = 0;
+    z_event_wait_begin(event, &group, 0, priority);
+    while (!group.done) {
+        z_wait_process();
+    }
+    z_event_wait_remove(event, &group);
+}
+
+int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority) {
+    ZProcess *process = z_current_process;
+    if (process == NULL || count <= 0) {
+        return -1;
+    }
+    ZWaitGroup group;
+    group.process = process;
+    group.index = -1;
+    group.done = 0;
+    for (int64_t index = 0; index < count; index++) {
+        ZEvent *event = events[index];
+        z_event_wait_begin(event, &group, (int32_t)index, priority);
+    }
+    while (!group.done) {
+        z_wait_process();
+    }
+    for (int64_t index = 0; index < count; index++) {
+        z_event_wait_remove(events[index], &group);
+    }
+    return group.index;
 }
 
 void z_runtime_init(void) {
@@ -343,15 +481,19 @@ static void z_drain_ready(void) {
         process->handlers = z_handlers;
         process->cleanups = z_cleanups;
         z_current_process = NULL;
-        if (process->cleanups != process->cleanup_base) {
-            z_cleanups = process->cleanups;
-            z_cleanup_run(process->cleanup_base);
-        }
         z_handlers = z_main_handlers;
         z_cleanups = z_main_cleanups;
-        free(process->env);
-        free(process->stack);
-        free(process);
+        if (process->done) {
+            if (process->cleanups != process->cleanup_base) {
+                z_cleanups = process->cleanups;
+                z_cleanup_run(process->cleanup_base);
+            }
+            z_handlers = z_main_handlers;
+            z_cleanups = z_main_cleanups;
+            free(process->env);
+            free(process->stack);
+            free(process);
+        }
     }
 }
 

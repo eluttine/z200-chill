@@ -103,9 +103,11 @@ backend.
   - `POWERSET` parameters and results,
   - arrays of powersets, including whole-array copy, element assignment,
     equality, and per-element cleanup,
-- concurrency phase 1a:
+- concurrency phase 1b:
   - `PROCESS` definitions and `START`/`STOP`,
   - cooperative runtime scheduler with per-process stacks,
+  - `EVENT`, `DELAY`, `CONTINUE`, and `DELAY CASE`,
+  - event lengths, priorities, and multi-event waits,
   - module-body pumping at `START`,
   - process-local exception handlers and cleanup,
   - see [llvm-concurrency.md](llvm-concurrency.md),
@@ -157,8 +159,8 @@ procedures, and local declaration structure.
   and slices
 - moreta/module objects, dynamic module dispatch, and cross-package grants beyond
   linked `SEIZE` variables and procedures
-- events/timers, signals, buffers, `THIS`/`INSTANCE`, region/task objects, and
-  nested `START` from inside a process
+- timers (`AFTER`/`AT`/`CYCLE`), signals, buffers, `THIS`/`INSTANCE`,
+  region/task objects, and nested `START` from inside a process
   (design: [llvm-concurrency.md](llvm-concurrency.md))
 - generics
 - `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)

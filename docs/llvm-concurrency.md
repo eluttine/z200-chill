@@ -1,9 +1,9 @@
 # LLVM backend: concurrency and region/task design
 
-Status: **phase 1a implemented**. The runtime scheduler, process stacks,
-`PROCESS` definitions, `START`, `STOP`, module-body execution, and
-pump-at-`START` interleaving work. Events, timers, signals, buffers, and
-region/task objects remain. This note defines the runtime and codegen
+Status: **phase 1b partially implemented**. The runtime scheduler, process
+stacks, `PROCESS`/`START`/`STOP`, events, `DELAY`, `CONTINUE`, `DELAY CASE`, and
+module-body pumping work. Timers, signals, buffers, and region/task objects
+remain. This note defines the runtime and codegen
 model needed to close that gap.
 
 The interpreter is the semantic reference. The C backend intentionally stays
@@ -256,7 +256,8 @@ beyond the interpreter subset stay deferred.
 - runtime scheduler and process stacks. **Implemented** with `ucontext`.
 - `PROCESS`/`START`/`STOP`. **Implemented**; `THIS`/`INSTANCE` remain.
 - Module-body execution with pump-at-`START`.
-- `EVENT`, `DELAY`, `DELAY CASE`, `CONTINUE`. **Remaining**.
+- `EVENT`, `DELAY`, `DELAY CASE`, `CONTINUE`. **Implemented**, including event
+  lengths, priorities, and multi-event waits.
 - `AFTER`/`AT`/`CYCLE` timing. **Remaining**.
 - Main-process blocking and deadlock detection. **Remaining**.
 - Starting a process from inside another process is not scheduler-reentrant

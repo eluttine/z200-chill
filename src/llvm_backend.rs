@@ -65,6 +65,7 @@ enum LlvmType {
         high: i128,
     },
     Moreta(crate::types::MoretaId),
+    Event,
 }
 
 impl ArrayElement {
@@ -99,6 +100,7 @@ impl LlvmType {
             Self::Association => "%ZAssociation".to_owned(),
             Self::Access { .. } => "%ZAccess".to_owned(),
             Self::Moreta(id) => format!("%moreta.{}", id.0),
+            Self::Event => "%ZEvent".to_owned(),
         }
     }
 
@@ -220,6 +222,7 @@ pub fn generate(
     out.push_str("%ZText = type { ptr, ptr, i64, i64, %ZAccess, ptr }\n");
     out.push_str("%ZPowerSet = type { ptr, i64 }\n");
     out.push_str("%ZAssociation = type { ptr, i32, i32, i32 }\n");
+    out.push_str("%ZEvent = type { ptr, i64, i64 }\n");
     out.push_str("%ZPSRange = type { i64, i64 }\n\n");
     out.push_str("declare i32 @puts(ptr)\n");
     out.push_str("declare i32 @printf(ptr, ...)\n");
@@ -229,6 +232,10 @@ pub fn generate(
     out.push_str("declare void @z_runtime_shutdown()\n");
     out.push_str("declare ptr @z_process_start(ptr, ptr, i64)\n");
     out.push_str("declare void @z_process_stop()\n");
+    out.push_str("declare void @z_event_init(ptr, i64)\n");
+    out.push_str("declare void @z_event_wait(ptr, i64)\n");
+    out.push_str("declare void @z_event_continue(ptr)\n");
+    out.push_str("declare i32 @z_delay_case(ptr, i64, i64)\n");
     out.push_str("declare void @z_runtime_pump()\n");
     out.push_str("declare void @free(ptr)\n");
     out.push_str("declare i64 @z_add(i64, i64)\n");
@@ -1470,6 +1477,7 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         Type::PowerSet(_) => Ok(LlvmType::PowerSet),
         Type::Buffer { .. } => Ok(LlvmType::Buffer),
         Type::Moreta(id) => Ok(LlvmType::Moreta(*id)),
+        Type::Event { .. } => Ok(LlvmType::Event),
         Type::Association => Ok(LlvmType::Association),
         Type::Access(access) => Ok(LlvmType::Access {
             indexed: access.indexed,
@@ -1578,6 +1586,16 @@ impl<'a> Generator<'a> {
             };
             for var in vars {
                 if let Some(global) = self.globals.get(&(self.module, var.name.clone())) {
+                    if let Type::Event { length } =
+                        resolve_mode(&var.mode, self.module_modes, self.module)?
+                    {
+                        let length = length.map(|value| value as i64).unwrap_or(0);
+                        let symbol = global.symbol.clone();
+                        self.inst(&format!(
+                            "call void @z_event_init(ptr {}, i64 {})",
+                            symbol, length
+                        ));
+                    }
                     if let LlvmType::Moreta(id) = global.ty {
                         let symbol = global.symbol.clone();
                         self.initialize_moreta(&symbol, id)?;
@@ -2391,6 +2409,13 @@ impl<'a> Generator<'a> {
                     if self.type_owns(LlvmType::Struct(id))? {
                         self.register_array_cleanup(&symbol, ArrayElement::Struct(id), len)?;
                     }
+                }
+                if let Type::Event { length } = resolved {
+                    let length = length.map(|value| value as i64).unwrap_or(0);
+                    self.inst(&format!(
+                        "call void @z_event_init(ptr {}, i64 {})",
+                        symbol, length
+                    ));
                 }
                 if let LlvmType::Moreta(id) = ty {
                     self.initialize_moreta(&symbol, id)?;
@@ -3283,6 +3308,99 @@ impl<'a> Generator<'a> {
                 self.scopes.pop();
             }
             Stmt::Empty { .. } => {}
+            Stmt::Delay {
+                event, priority, ..
+            } => {
+                let location = self.location(event)?;
+                let priority = match priority {
+                    Some(priority) => {
+                        let value = self.expr(priority)?;
+                        self.convert(value, LlvmType::I64)?.repr
+                    }
+                    None => "0".to_owned(),
+                };
+                self.inst(&format!(
+                    "call void @z_event_wait(ptr {}, i64 {})",
+                    location.symbol, priority
+                ));
+            }
+            Stmt::Continue { event, .. } => {
+                let location = self.location(event)?;
+                self.inst(&format!(
+                    "call void @z_event_continue(ptr {})",
+                    location.symbol
+                ));
+            }
+            Stmt::DelayCase {
+                alternatives,
+                priority,
+                ..
+            } => {
+                let priority = match priority {
+                    Some(priority) => {
+                        let value = self.expr(priority)?;
+                        self.convert(value, LlvmType::I64)?.repr
+                    }
+                    None => "0".to_owned(),
+                };
+                let mut entries = Vec::new();
+                for (index, alternative) in alternatives.iter().enumerate() {
+                    for event in &alternative.events {
+                        let location = self.location(event)?;
+                        entries.push((location.symbol, index));
+                    }
+                }
+                let count = entries.len();
+                let array = self.temp("delay_events");
+                if count == 0 {
+                    self.inst(&format!("{} = alloca ptr", array));
+                } else {
+                    self.inst(&format!("{} = alloca [{} x ptr]", array, count));
+                    for (position, (pointer, _)) in entries.iter().enumerate() {
+                        let slot = self.temp("delay_event_slot");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x ptr], ptr {}, i64 0, i64 {}",
+                            slot, count, array, position
+                        ));
+                        self.inst(&format!("store ptr {}, ptr {}", pointer, slot));
+                    }
+                }
+                let data = self.temp("delay_events_data");
+                self.inst(&format!(
+                    "{} = getelementptr [{} x ptr], ptr {}, i64 0, i64 0",
+                    data,
+                    count.max(1),
+                    array
+                ));
+                let selected = self.temp("delay_selected");
+                self.inst(&format!(
+                    "{} = call i32 @z_delay_case(ptr {}, i64 {}, i64 {})",
+                    selected, data, count, priority
+                ));
+                let end = self.new_label("delay_case_end");
+                for (index, alternative) in alternatives.iter().enumerate() {
+                    let next = self.new_label("delay_case_next");
+                    let body = self.new_label("delay_case_body");
+                    let condition = self.temp("delay_case_match");
+                    self.inst(&format!(
+                        "{} = icmp eq i32 {}, {}",
+                        condition, selected, index
+                    ));
+                    self.inst(&format!(
+                        "br i1 {}, label %{}, label %{}",
+                        condition, body, next
+                    ));
+                    self.terminated = true;
+                    self.start_block(&body);
+                    self.stmts(&alternative.actions)?;
+                    if !self.terminated {
+                        self.br(&end);
+                    }
+                    self.start_block(&next);
+                }
+                self.br(&end);
+                self.start_block(&end);
+            }
             Stmt::Start {
                 process,
                 args,
@@ -7250,9 +7368,9 @@ impl<'a> Generator<'a> {
                                     .to_owned(),
                             )
                         }
-                        LlvmType::Moreta(_) => {
+                        LlvmType::Moreta(_) | LlvmType::Event => {
                             return Err(
-                                "llvm backend: module-mode objects cannot be written with WRITE/WRITELINE"
+                                "llvm backend: this location cannot be written with WRITE/WRITELINE"
                                     .to_owned(),
                             )
                         }
@@ -8168,7 +8286,8 @@ fn zero(ty: LlvmType) -> String {
         | LlvmType::PowerSet
         | LlvmType::Association
         | LlvmType::Access { .. }
-        | LlvmType::Moreta(_) => "zeroinitializer".to_owned(),
+        | LlvmType::Moreta(_)
+        | LlvmType::Event => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
         LlvmType::Buffer => "0".to_owned(),
     }

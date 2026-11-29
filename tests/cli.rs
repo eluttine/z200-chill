@@ -5540,6 +5540,103 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_events() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-events");
+    let package = "llvmevents";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL ready EVENT;
+  DCL one_slot EVENT(1);
+  DCL first INT INIT := 0;
+  DCL second INT INIT := 0;
+
+  Waiter: PROCESS ();
+    DELAY ready;
+    ASSERT first = 1;
+  END Waiter;
+
+  Signaler: PROCESS ();
+    first := 1;
+    CONTINUE ready;
+  END Signaler;
+
+  Single: PROCESS ();
+    DELAY one_slot PRIORITY 5;
+    ASSERT second = 2;
+  END Single;
+
+  Waker: PROCESS ();
+    second := 2;
+    CONTINUE one_slot;
+  END Waker;
+
+  Chooser: PROCESS ();
+    DELAY CASE
+      (ready):
+        second := 3;
+      (one_slot):
+        second := 4;
+    ESAC;
+  END Chooser;
+
+  START Waiter();
+  START Signaler();
+  START Single();
+  START Waker();
+  START Chooser();
+  CONTINUE ready;
+
+  WRITELINE("llvm events ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm events ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
