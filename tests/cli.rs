@@ -4390,10 +4390,15 @@ M: MODULE
   DCL wide INT := 40000;
   DCL rec Rec;
   DCL values ARRAY(1:2) SHORT_INT;
+  DCL out_value SHORT_INT := 0;
 
   Take: PROC(v SHORT_INT) RETURNS(SHORT_INT) EXCEPTIONS(OVERFLOW);
     RETURN v;
   END Take;
+
+  Fill: PROC(p SHORT_INT OUT) EXCEPTIONS(OVERFLOW);
+    p := SHORT_INT(wide);
+  END Fill;
 
   BEGIN
     a +:= 1;
@@ -4442,6 +4447,14 @@ M: MODULE
     log := 6;
   END;
   ASSERT log = 6;
+
+  BEGIN
+    Fill(out_value);
+  END
+  ON (OVERFLOW):
+    log := 7;
+  END;
+  ASSERT log = 7;
 
   a := Take(3);
   ASSERT a = 3;

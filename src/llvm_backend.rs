@@ -157,6 +157,7 @@ struct Generator<'a> {
     handler_states: HashMap<crate::lexer::Span, String>,
     entry_handler: Option<String>,
     int_kinds: HashMap<String, crate::types::IntKind>,
+    range_bounds: HashMap<String, (i64, i64)>,
     result_kind: Option<crate::types::IntKind>,
 }
 
@@ -382,6 +383,7 @@ pub fn generate(
                     handler_states: HashMap::new(),
                     entry_handler: None,
                     int_kinds: HashMap::new(),
+                    range_bounds: HashMap::new(),
                     result_kind: None,
                 };
                 let function = generator.procedure(proc_def, module)?;
@@ -416,6 +418,7 @@ pub fn generate(
             handler_states: HashMap::new(),
             entry_handler: None,
             int_kinds: HashMap::new(),
+            range_bounds: HashMap::new(),
             result_kind: None,
         };
         let run = generator.module_run(module)?;
@@ -1141,13 +1144,23 @@ impl<'a> Generator<'a> {
                 || param.passing != Passing::In
                 || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?)
             {
-                self.scopes.last_mut().expect("scope").insert(
-                    param.name.clone(),
-                    Local {
-                        symbol: format!("%arg_{}", ident(&param.name)),
-                        ty: *ty,
-                    },
-                );
+                let symbol = format!("%arg_{}", ident(&param.name));
+                let param_type = resolve_mode(&param.mode, self.module_modes, self.module)?;
+                match param_type {
+                    Type::Int(kind) => {
+                        self.int_kinds.insert(symbol.clone(), kind);
+                    }
+                    Type::Range { low, high } => {
+                        let low = i64::try_from(low).unwrap_or(i64::MIN);
+                        let high = i64::try_from(high).unwrap_or(i64::MAX);
+                        self.range_bounds.insert(symbol.clone(), (low, high));
+                    }
+                    _ => {}
+                }
+                self.scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(param.name.clone(), Local { symbol, ty: *ty });
                 continue;
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
@@ -5509,6 +5522,19 @@ impl<'a> Generator<'a> {
     fn check_int_symbol(&mut self, symbol: &str, value: Value) -> Result<Value, String> {
         if let Some(kind) = self.int_kinds.get(symbol).copied() {
             return self.check_int_kind(value, kind);
+        }
+        if let Some((low, high)) = self.range_bounds.get(symbol).copied() {
+            if value.ty == LlvmType::I64 {
+                let checked = self.temp("range_check");
+                self.inst(&format!(
+                    "{} = call i64 @z_check_range(i64 {}, i64 {}, i64 {})",
+                    checked, value.repr, low, high
+                ));
+                return Ok(Value {
+                    repr: checked,
+                    ty: LlvmType::I64,
+                });
+            }
         }
         Ok(value)
     }
