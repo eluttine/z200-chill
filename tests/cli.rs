@@ -5637,6 +5637,112 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_timers() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-timers");
+    let package = "llvmtimers";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL never EVENT;
+  DCL ready EVENT;
+  DCL x INT INIT := 0;
+  DCL y INT INIT := 0;
+  DCL z INT INIT := 0;
+  DCL count INT INIT := 0;
+
+  Timed: PROCESS ();
+    AFTER MILLISECS(5) DELAY IN
+      DELAY never;
+    TIMEOUT
+      x := 1;
+    END;
+    ASSERT x = 1;
+  END Timed;
+
+  Absolute: PROCESS ();
+    AT ABSTIME() IN
+      DELAY never;
+    TIMEOUT
+      y := 1;
+    END;
+    ASSERT y = 1;
+  END Absolute;
+
+  Cyclic: PROCESS ();
+    CYCLE MILLISECS(1) IN
+      count := count + 1;
+      IF count = 2 THEN
+        EXIT;
+      FI;
+    END;
+    ASSERT count = 2;
+  END Cyclic;
+
+  Signaler: PROCESS ();
+    z := 3;
+    CONTINUE ready;
+  END Signaler;
+
+  START Timed();
+  START Absolute();
+  START Cyclic();
+  START Signaler();
+  DELAY ready;
+  ASSERT z = 3;
+
+  WRITELINE("llvm timers ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_VIRTUAL_TIME", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm timers ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

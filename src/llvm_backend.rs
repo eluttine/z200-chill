@@ -236,7 +236,13 @@ pub fn generate(
     out.push_str("declare void @z_event_wait(ptr, i64)\n");
     out.push_str("declare void @z_event_continue(ptr)\n");
     out.push_str("declare i32 @z_delay_case(ptr, i64, i64)\n");
+    out.push_str("declare void @z_deadline_push(i64)\n");
+    out.push_str("declare void @z_deadline_pop()\n");
+    out.push_str("declare void @z_sleep_ms(i64)\n");
+    out.push_str("declare i64 @z_runtime_now()\n");
+    out.push_str("declare i64 @z_abs_time(i64, i64, i64, i64, i64, i64)\n");
     out.push_str("declare void @z_runtime_pump()\n");
+    out.push_str("declare void @z_runtime_pump_one()\n");
     out.push_str("declare void @free(ptr)\n");
     out.push_str("declare i64 @z_add(i64, i64)\n");
     out.push_str("declare i64 @z_sub(i64, i64)\n");
@@ -1006,6 +1012,55 @@ fn collect_stmt_types(
     Ok(())
 }
 
+fn collect_timing_spans(stmts: &[Stmt], out: &mut Vec<crate::lexer::Span>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Timing {
+                body,
+                timeout,
+                span,
+                ..
+            } => {
+                out.push(*span);
+                collect_timing_spans(body, out);
+                collect_timing_spans(timeout, out);
+            }
+            Stmt::Cycle { body, .. } => collect_timing_spans(body, out),
+            Stmt::Begin { actions, .. } => collect_timing_spans(actions, out),
+            Stmt::If {
+                branches,
+                else_actions,
+                ..
+            } => {
+                for branch in branches {
+                    collect_timing_spans(&branch.body, out);
+                }
+                if let Some(actions) = else_actions {
+                    collect_timing_spans(actions, out);
+                }
+            }
+            Stmt::Do { body, .. } => collect_timing_spans(body, out),
+            Stmt::Case {
+                alternatives,
+                else_actions,
+                ..
+            } => {
+                for alternative in alternatives {
+                    collect_timing_spans(&alternative.body, out);
+                }
+                if let Some(actions) = else_actions {
+                    collect_timing_spans(actions, out);
+                }
+            }
+            Stmt::Labelled { action, .. } | Stmt::Handled { action, .. } => {
+                collect_timing_spans(std::slice::from_ref(action.as_ref()), out);
+            }
+            Stmt::Module { actions, .. } => collect_timing_spans(actions, out),
+            _ => {}
+        }
+    }
+}
+
 /// The body table keys a handled `BEGIN` block by the block span, not by the
 /// `Handled` wrapper span.
 fn handler_key(stmt: &Stmt, span: crate::lexer::Span) -> crate::lexer::Span {
@@ -1051,6 +1106,17 @@ fn collect_handler_spans(stmts: &[Stmt], out: &mut Vec<crate::lexer::Span>) {
                 out.push(handler_key(action, *span));
                 collect_handler_spans(std::slice::from_ref(action.as_ref()), out);
             }
+            Stmt::Timing {
+                body,
+                timeout,
+                span,
+                ..
+            } => {
+                out.push(*span);
+                collect_handler_spans(body, out);
+                collect_handler_spans(timeout, out);
+            }
+            Stmt::Cycle { body, .. } => collect_handler_spans(body, out),
             Stmt::Module { actions, .. } => collect_handler_spans(actions, out),
             _ => {}
         }
@@ -1667,7 +1733,7 @@ impl<'a> Generator<'a> {
         if module.handler.is_some() {
             self.handled(module.span, body.as_slice())?;
         } else {
-            self.stmts(body.as_slice())?;
+            self.stmts_with_pump(body.as_slice())?;
         }
         if !self.terminated {
             self.cleanup_run(&cleanup);
@@ -2517,6 +2583,11 @@ impl<'a> Generator<'a> {
         keys.sort_by_key(|span| (span.source.0, span.start, span.end));
         keys.dedup();
         keys.retain(|span| self.lowered.bodies.handler(*span).is_some());
+        let mut timing_keys = Vec::new();
+        collect_timing_spans(body, &mut timing_keys);
+        keys.extend(timing_keys);
+        keys.sort_by_key(|span| (span.source.0, span.start, span.end));
+        keys.dedup();
 
         let size = self.temp("handler_size");
         if !keys.is_empty() {
@@ -2650,6 +2721,28 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
+    fn stmts_with_pump(&mut self, stmts: &[Stmt]) -> Result<(), String> {
+        for (index, stmt) in stmts.iter().enumerate() {
+            if self.terminated {
+                break;
+            }
+            if index > 0
+                && !matches!(
+                    stmt,
+                    Stmt::Delay { .. } | Stmt::DelayCase { .. } | Stmt::Timing { .. }
+                )
+            {
+                self.inst("call void @z_runtime_pump_one()");
+            }
+            let mark = self.cleanup_mark();
+            self.stmt(stmt)?;
+            if !self.terminated {
+                self.cleanup_run(&mark);
+            }
+        }
+        Ok(())
+    }
+
     fn stmts(&mut self, stmts: &[Stmt]) -> Result<(), String> {
         for stmt in stmts {
             if self.terminated {
@@ -2661,6 +2754,93 @@ impl<'a> Generator<'a> {
                 self.cleanup_run(&mark);
             }
         }
+        Ok(())
+    }
+
+    fn timing_stmt(
+        &mut self,
+        span: crate::lexer::Span,
+        duration: &Node,
+        absolute: bool,
+        body: &[Stmt],
+        timeout: &[Stmt],
+    ) -> Result<(), String> {
+        let duration = self.expr(duration)?;
+        let duration = self.convert(duration, LlvmType::I64)?.repr;
+        let deadline = if absolute {
+            duration
+        } else {
+            let now = self.temp("now");
+            self.inst(&format!("{} = call i64 @z_runtime_now()", now));
+            let deadline = self.temp("deadline");
+            self.inst(&format!("{} = add i64 {}, {}", deadline, now, duration));
+            deadline
+        };
+        self.inst(&format!("call void @z_deadline_push(i64 {})", deadline));
+        let mark = self.cleanup_mark();
+        let state = self
+            .handler_states
+            .get(&span)
+            .cloned()
+            .ok_or_else(|| "llvm backend: missing timing handler state".to_owned())?;
+        self.inst(&format!(
+            "call void @z_handler_init(ptr {}, ptr {})",
+            state, mark
+        ));
+        let env = self.temp("timing_env");
+        self.inst(&format!("{} = call ptr @z_handler_env(ptr {})", env, state));
+        let setjmp = self.temp("timing_setjmp");
+        self.inst(&format!("{} = call i32 @setjmp(ptr {})", setjmp, env));
+        let failed = self.temp("timing_failed");
+        self.inst(&format!("{} = icmp ne i32 {}, 0", failed, setjmp));
+        let caught = self.new_label("timing_caught");
+        let action = self.new_label("timing_action");
+        let end = self.new_label("timing_end");
+        self.inst(&format!(
+            "br i1 {}, label %{}, label %{}",
+            failed, caught, action
+        ));
+        self.terminated = true;
+
+        self.start_block(&action);
+        self.stmts(body)?;
+        if !self.terminated {
+            self.inst(&format!("call void @z_handler_leave(ptr {})", state));
+            self.inst("call void @z_deadline_pop()");
+            self.cleanup_run(&mark);
+            self.br(&end);
+        }
+
+        self.start_block(&caught);
+        self.inst(&format!("call void @z_handler_leave(ptr {})", state));
+        self.inst("call void @z_deadline_pop()");
+        let exception = self.temp("timing_exception");
+        self.inst(&format!("{} = call ptr @z_exception_current()", exception));
+        let timeout_name = self.string_constant("Z200_TIMEOUT");
+        let comparison = self.temp("timing_exception_cmp");
+        self.inst(&format!(
+            "{} = call i32 @strcmp(ptr {}, ptr {})",
+            comparison, exception, timeout_name
+        ));
+        let is_timeout = self.temp("timing_is_timeout");
+        self.inst(&format!("{} = icmp eq i32 {}, 0", is_timeout, comparison));
+        let run_timeout = self.new_label("timing_timeout");
+        let rethrow = self.new_label("timing_rethrow");
+        self.inst(&format!(
+            "br i1 {}, label %{}, label %{}",
+            is_timeout, run_timeout, rethrow
+        ));
+        self.terminated = true;
+        self.start_block(&rethrow);
+        self.inst(&format!("call void @z_throw(ptr {})", exception));
+        self.inst("unreachable");
+        self.terminated = true;
+        self.start_block(&run_timeout);
+        self.stmts(timeout)?;
+        if !self.terminated {
+            self.br(&end);
+        }
+        self.start_block(&end);
         Ok(())
     }
 
@@ -3308,6 +3488,33 @@ impl<'a> Generator<'a> {
                 self.scopes.pop();
             }
             Stmt::Empty { .. } => {}
+            Stmt::Timing {
+                duration,
+                absolute,
+                body,
+                timeout,
+                span,
+            } => self.timing_stmt(*span, duration, *absolute, body, timeout)?,
+            Stmt::Cycle { duration, body, .. } => {
+                let duration = self.expr(duration)?;
+                let duration = self.convert(duration, LlvmType::I64)?.repr;
+                let start = self.new_label("cycle_start");
+                let end = self.new_label("cycle_end");
+                let mark = self.cleanup_mark();
+                self.break_labels.push((end.clone(), mark.clone()));
+                if !self.terminated {
+                    self.br(&start);
+                }
+                self.start_block(&start);
+                self.stmts(body)?;
+                if !self.terminated {
+                    self.inst(&format!("call void @z_sleep_ms(i64 {})", duration));
+                    self.cleanup_run(&mark);
+                    self.br(&start);
+                }
+                self.break_labels.pop();
+                self.start_block(&end);
+            }
             Stmt::Delay {
                 event, priority, ..
             } => {
@@ -3319,10 +3526,26 @@ impl<'a> Generator<'a> {
                     }
                     None => "0".to_owned(),
                 };
+                let timed_out = self.temp("delay_timeout");
                 self.inst(&format!(
-                    "call void @z_event_wait(ptr {}, i64 {})",
-                    location.symbol, priority
+                    "{} = call i32 @z_event_wait(ptr {}, i64 {})",
+                    timed_out, location.symbol, priority
                 ));
+                let ok = self.new_label("delay_ok");
+                let fail = self.new_label("delay_timeout_throw");
+                let condition = self.temp("delay_expired");
+                self.inst(&format!("{} = icmp ne i32 {}, 0", condition, timed_out));
+                self.inst(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    condition, fail, ok
+                ));
+                self.terminated = true;
+                self.start_block(&fail);
+                let name = self.string_constant("Z200_TIMEOUT");
+                self.inst(&format!("call void @z_throw(ptr {})", name));
+                self.inst("unreachable");
+                self.terminated = true;
+                self.start_block(&ok);
             }
             Stmt::Continue { event, .. } => {
                 let location = self.location(event)?;
@@ -3377,6 +3600,21 @@ impl<'a> Generator<'a> {
                     "{} = call i32 @z_delay_case(ptr {}, i64 {}, i64 {})",
                     selected, data, count, priority
                 ));
+                let timeout = self.new_label("delay_case_timeout");
+                let timed_out = self.temp("delay_case_timed_out");
+                self.inst(&format!("{} = icmp slt i32 {}, 0", timed_out, selected));
+                let ready = self.new_label("delay_case_ready");
+                self.inst(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    timed_out, timeout, ready
+                ));
+                self.terminated = true;
+                self.start_block(&timeout);
+                let name = self.string_constant("Z200_TIMEOUT");
+                self.inst(&format!("call void @z_throw(ptr {})", name));
+                self.inst("unreachable");
+                self.terminated = true;
+                self.start_block(&ready);
                 let end = self.new_label("delay_case_end");
                 for (index, alternative) in alternatives.iter().enumerate() {
                     let next = self.new_label("delay_case_next");
@@ -3450,7 +3688,6 @@ impl<'a> Generator<'a> {
                     "{} = call ptr @z_process_start(ptr {}, ptr {}, i64 {})",
                     started, sig.symbol, env, size
                 ));
-                self.inst("call void @z_runtime_pump()");
             }
             Stmt::Stop { .. } => {
                 if self.in_process {
@@ -7436,6 +7673,57 @@ impl<'a> Generator<'a> {
                 }
                 Ok(Value {
                     repr: "0".to_owned(),
+                    ty: LlvmType::I64,
+                })
+            }
+            Builtin::Duration(unit) => {
+                let value = args
+                    .first()
+                    .ok_or_else(|| "llvm backend: duration requires an argument".to_owned())?;
+                let value = self.expr(value)?;
+                let value = self.convert(value, LlvmType::I64)?;
+                let multiplier = match unit {
+                    crate::builtins::DurationUnit::Milliseconds => 1,
+                    crate::builtins::DurationUnit::Seconds => 1_000,
+                    crate::builtins::DurationUnit::Minutes => 60_000,
+                    crate::builtins::DurationUnit::Hours => 3_600_000,
+                    crate::builtins::DurationUnit::Days => 86_400_000,
+                };
+                let result = self.temp("duration");
+                self.inst(&format!(
+                    "{} = mul i64 {}, {}",
+                    result, value.repr, multiplier
+                ));
+                Ok(Value {
+                    repr: result,
+                    ty: LlvmType::I64,
+                })
+            }
+            Builtin::AbsoluteTime => {
+                if args.is_empty() {
+                    let value = self.temp("abstime");
+                    self.inst(&format!("{} = call i64 @z_runtime_now()", value));
+                    return Ok(Value {
+                        repr: value,
+                        ty: LlvmType::I64,
+                    });
+                }
+                if args.len() != 6 {
+                    return Err("llvm backend: ABSTIME expects zero or six arguments".to_owned());
+                }
+                let mut lowered = Vec::new();
+                for arg in args {
+                    let value = self.expr(arg)?;
+                    let value = self.convert(value, LlvmType::I64)?;
+                    lowered.push(value.repr);
+                }
+                let value = self.temp("abstime");
+                self.inst(&format!(
+                    "{} = call i64 @z_abs_time(i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    value, lowered[0], lowered[1], lowered[2], lowered[3], lowered[4], lowered[5]
+                ));
+                Ok(Value {
+                    repr: value,
                     ty: LlvmType::I64,
                 })
             }

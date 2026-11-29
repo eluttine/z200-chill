@@ -1,5 +1,7 @@
+#define _POSIX_C_SOURCE 200809L
 #include "z200rt.h"
 #include <ucontext.h>
+#include <time.h>
 
 static ZRcEntry *z_rc_entries = NULL;
 
@@ -197,14 +199,25 @@ typedef struct ZProcess {
     ZHandler *handlers;
     ZCleanup *cleanups;
     ZCleanup *cleanup_base;
+    int64_t deadlines[64];
+    int deadline_depth;
     int done;
     struct ZProcess *next;
 } ZProcess;
+
+typedef struct ZTimer {
+    int64_t deadline;
+    struct ZWaitGroup *group;
+    struct ZTimer *next;
+} ZTimer;
 
 typedef struct ZWaitGroup {
     ZProcess *process;
     int32_t index;
     int done;
+    int timed_out;
+    int64_t deadline;
+    ZTimer *timer;
 } ZWaitGroup;
 
 struct ZEventWaiter {
@@ -270,6 +283,177 @@ static void z_process_trampoline(void) {
 }
 
 static uint64_t z_waiter_sequence = 0;
+static void z_wait_process(void);
+static ZTimer *z_timers = NULL;
+static int64_t z_deadline_stack[64];
+static int z_deadline_depth = 0;
+static int64_t z_main_deadlines[64];
+static int z_main_deadline_depth = 0;
+static int z_main_woken = 0;
+
+static int64_t z_now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+int64_t z_runtime_now(void) {
+    return z_now_ms();
+}
+
+void z_deadline_push(int64_t deadline_ms) {
+    if (z_deadline_depth < 64) {
+        z_deadline_stack[z_deadline_depth++] = deadline_ms;
+    }
+}
+
+void z_deadline_pop(void) {
+    if (z_deadline_depth > 0) {
+        z_deadline_depth--;
+    }
+}
+
+static int64_t z_current_deadline(void) {
+    if (z_deadline_depth == 0) {
+        return INT64_MAX;
+    }
+    return z_deadline_stack[z_deadline_depth - 1];
+}
+
+static void z_timer_register(ZWaitGroup *group, int64_t deadline) {
+    if (deadline == INT64_MAX) {
+        return;
+    }
+    ZTimer *timer = (ZTimer *)malloc(sizeof(ZTimer));
+    if (timer == NULL) {
+        z_fail("STORAGE", "out of memory registering a timer");
+    }
+    timer->deadline = deadline;
+    timer->group = group;
+    timer->next = z_timers;
+    z_timers = timer;
+    group->deadline = deadline;
+    group->timer = timer;
+}
+
+static void z_timer_cancel(ZWaitGroup *group) {
+    ZTimer **cursor = &z_timers;
+    while (*cursor != NULL) {
+        ZTimer *timer = *cursor;
+        if (timer == group->timer) {
+            *cursor = timer->next;
+            free(timer);
+            group->timer = NULL;
+            return;
+        }
+        cursor = &timer->next;
+    }
+    group->timer = NULL;
+}
+
+static int z_timer_next(int64_t *deadline) {
+    ZTimer *timer = z_timers;
+    int found = 0;
+    int64_t best = INT64_MAX;
+    while (timer != NULL) {
+        if (!timer->group->done && timer->deadline < best) {
+            best = timer->deadline;
+            found = 1;
+        }
+        timer = timer->next;
+    }
+    if (found && deadline != NULL) {
+        *deadline = best;
+    }
+    return found;
+}
+
+static void z_timer_expire(int64_t now) {
+    ZTimer **cursor = &z_timers;
+    while (*cursor != NULL) {
+        ZTimer *timer = *cursor;
+        if (timer->deadline <= now) {
+            *cursor = timer->next;
+            ZWaitGroup *group = timer->group;
+            free(timer);
+            group->timer = NULL;
+            if (!group->done) {
+                group->done = 1;
+                group->timed_out = 1;
+                group->index = -1;
+                if (group->process != NULL) {
+                    z_ready_push(group->process);
+                } else {
+                    z_main_woken = 1;
+                }
+            }
+            continue;
+        }
+        cursor = &timer->next;
+    }
+}
+
+static void z_advance_timers(void) {
+    int64_t deadline;
+    if (!z_timer_next(&deadline)) {
+        return;
+    }
+    const char *virtual_time = getenv("Z200C_VIRTUAL_TIME");
+    if (virtual_time == NULL) {
+        int64_t now = z_now_ms();
+        if (deadline > now) {
+            struct timespec sleep_for;
+            sleep_for.tv_sec = (time_t)((deadline - now) / 1000);
+            sleep_for.tv_nsec = (long)(((deadline - now) % 1000) * 1000000);
+            nanosleep(&sleep_for, NULL);
+        }
+    }
+    z_timer_expire(z_now_ms());
+}
+
+void z_sleep_ms(int64_t milliseconds) {
+    ZProcess *process = z_current_process;
+    if (milliseconds <= 0) {
+        return;
+    }
+    ZWaitGroup group;
+    group.process = process;
+    group.index = 0;
+    group.done = 0;
+    group.timed_out = 0;
+    group.deadline = INT64_MAX;
+    group.timer = NULL;
+    z_timer_register(&group, z_now_ms() + milliseconds);
+    if (process == NULL) {
+        while (!group.done) {
+            z_runtime_pump();
+            if (group.done) {
+                break;
+            }
+            z_timer_expire(z_now_ms());
+            if (!group.done) {
+                struct timespec sleep_for = {0, 1000000};
+                nanosleep(&sleep_for, NULL);
+            }
+        }
+    } else {
+        while (!group.done) {
+            z_wait_process();
+        }
+    }
+    z_timer_cancel(&group);
+}
+
+int64_t z_abs_time(int64_t year, int64_t month, int64_t day, int64_t hour, int64_t minute, int64_t second) {
+    int64_t y = year - (month <= 2 ? 1 : 0);
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    int64_t yoe = y - era * 400;
+    int64_t m = month + (month > 2 ? -3 : 9);
+    int64_t doy = (153 * m + 2) / 5 + day - 1;
+    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days = era * 146097 + doe - 719468;
+    return (days * 86400 + hour * 3600 + minute * 60 + second) * 1000;
+}
 
 static void z_event_wait_begin(ZEvent *event, ZWaitGroup *group, int32_t index, int64_t priority) {
     ZEventWaiter *waiter = (ZEventWaiter *)calloc(1, sizeof(ZEventWaiter));
@@ -344,9 +528,13 @@ static void z_wait_process(void) {
     }
     process->handlers = z_handlers;
     process->cleanups = z_cleanups;
+    process->deadline_depth = z_deadline_depth;
+    memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
     swapcontext(&process->context, &z_scheduler_context);
     z_handlers = process->handlers;
     z_cleanups = process->cleanups;
+    z_deadline_depth = process->deadline_depth;
+    memcpy(z_deadline_stack, process->deadlines, sizeof(process->deadlines));
 }
 
 void z_event_init(ZEvent *event, int64_t length) {
@@ -355,20 +543,34 @@ void z_event_init(ZEvent *event, int64_t length) {
     event->count = 0;
 }
 
-void z_event_wait(ZEvent *event, int64_t priority) {
+int32_t z_event_wait(ZEvent *event, int64_t priority) {
     ZProcess *process = z_current_process;
-    if (process == NULL) {
-        return;
-    }
     ZWaitGroup group;
     group.process = process;
     group.index = 0;
     group.done = 0;
+    group.timed_out = 0;
+    group.deadline = z_current_deadline();
+    group.timer = NULL;
+    z_timer_register(&group, group.deadline);
     z_event_wait_begin(event, &group, 0, priority);
-    while (!group.done) {
-        z_wait_process();
+    if (process == NULL) {
+        while (!group.done) {
+            z_runtime_pump();
+            z_timer_expire(z_now_ms());
+            if (!group.done) {
+                struct timespec sleep_for = {0, 1000000};
+                nanosleep(&sleep_for, NULL);
+            }
+        }
+    } else {
+        while (!group.done) {
+            z_wait_process();
+        }
     }
     z_event_wait_remove(event, &group);
+    z_timer_cancel(&group);
+    return group.timed_out ? 1 : 0;
 }
 
 int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority) {
@@ -380,6 +582,10 @@ int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority) {
     group.process = process;
     group.index = -1;
     group.done = 0;
+    group.timed_out = 0;
+    group.deadline = z_current_deadline();
+    group.timer = NULL;
+    z_timer_register(&group, group.deadline);
     for (int64_t index = 0; index < count; index++) {
         ZEvent *event = events[index];
         z_event_wait_begin(event, &group, (int32_t)index, priority);
@@ -390,7 +596,8 @@ int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority) {
     for (int64_t index = 0; index < count; index++) {
         z_event_wait_remove(events[index], &group);
     }
-    return group.index;
+    z_timer_cancel(&group);
+    return group.timed_out ? -1 : group.index;
 }
 
 void z_runtime_init(void) {
@@ -400,6 +607,8 @@ void z_runtime_init(void) {
     z_runtime_initialized = 1;
     z_main_handlers = z_handlers;
     z_main_cleanups = z_cleanups;
+    z_main_deadline_depth = z_deadline_depth;
+    memcpy(z_main_deadlines, z_deadline_stack, sizeof(z_main_deadlines));
     z_current_process = NULL;
 }
 
@@ -443,10 +652,14 @@ void z_process_yield(void) {
     }
     process->handlers = z_handlers;
     process->cleanups = z_cleanups;
+    process->deadline_depth = z_deadline_depth;
+    memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
     z_ready_push(process);
     swapcontext(&process->context, &z_scheduler_context);
     z_handlers = process->handlers;
     z_cleanups = process->cleanups;
+    z_deadline_depth = process->deadline_depth;
+    memcpy(z_deadline_stack, process->deadlines, sizeof(process->deadlines));
 }
 
 void z_process_stop(void) {
@@ -467,22 +680,36 @@ ZInstance z_process_this(void) {
     return instance;
 }
 
-int64_t z_runtime_now(void) {
-    return 0;
-}
-
 static void z_drain_ready(void) {
     ZProcess *process;
-    while ((process = z_ready_pop()) != NULL) {
+    for (;;) {
+        int64_t next_deadline;
+        if (z_ready_head == NULL) {
+            if (z_timer_next(&next_deadline)) {
+                z_advance_timers();
+                continue;
+            }
+            break;
+        }
+        process = z_ready_pop();
+        if (process == NULL) {
+            break;
+        }
         z_current_process = process;
         z_handlers = process->handlers;
         z_cleanups = process->cleanups;
+        z_deadline_depth = process->deadline_depth;
+        memcpy(z_deadline_stack, process->deadlines, sizeof(process->deadlines));
         swapcontext(&z_scheduler_context, &process->context);
         process->handlers = z_handlers;
         process->cleanups = z_cleanups;
+        process->deadline_depth = z_deadline_depth;
+        memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
         z_current_process = NULL;
         z_handlers = z_main_handlers;
         z_cleanups = z_main_cleanups;
+        z_deadline_depth = z_main_deadline_depth;
+        memcpy(z_deadline_stack, z_main_deadlines, sizeof(z_main_deadlines));
         if (process->done) {
             if (process->cleanups != process->cleanup_base) {
                 z_cleanups = process->cleanups;
@@ -502,6 +729,45 @@ void z_runtime_pump(void) {
         return;
     }
     z_drain_ready();
+}
+
+void z_runtime_pump_one(void) {
+    if (!z_runtime_initialized) {
+        return;
+    }
+    ZProcess *process = z_ready_pop();
+    if (process == NULL) {
+        if (z_timer_next(&(int64_t){0})) {
+            z_advance_timers();
+        }
+        return;
+    }
+    z_current_process = process;
+    z_handlers = process->handlers;
+    z_cleanups = process->cleanups;
+    z_deadline_depth = process->deadline_depth;
+    memcpy(z_deadline_stack, process->deadlines, sizeof(process->deadlines));
+    swapcontext(&z_scheduler_context, &process->context);
+    process->handlers = z_handlers;
+    process->cleanups = z_cleanups;
+    process->deadline_depth = z_deadline_depth;
+    memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
+    z_current_process = NULL;
+    z_handlers = z_main_handlers;
+    z_cleanups = z_main_cleanups;
+    z_deadline_depth = z_main_deadline_depth;
+    memcpy(z_deadline_stack, z_main_deadlines, sizeof(z_main_deadlines));
+    if (process->done) {
+        if (process->cleanups != process->cleanup_base) {
+            z_cleanups = process->cleanups;
+            z_cleanup_run(process->cleanup_base);
+        }
+        z_handlers = z_main_handlers;
+        z_cleanups = z_main_cleanups;
+        free(process->env);
+        free(process->stack);
+        free(process);
+    }
 }
 
 void z_runtime_shutdown(void) {
