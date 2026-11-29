@@ -22,8 +22,9 @@ objects were initialized. Process lookup now prefers the active module scope.
 
 `tests/run_ok/process_names_are_module_scoped.ch` covers this.
 
-The infinite example now runs without the former state error; terminating and validating
-the unbounded concurrent workloads remains future concurrency work.
+The infinite example now runs without the former state error. Loop iterations yield even
+when the body is a single statement, and `Z200C_MAX_PROCESS_STEPS=N` provides bounded
+scheduler runs for validating otherwise infinite workloads.
 
 ## Constraints
 

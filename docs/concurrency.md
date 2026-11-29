@@ -53,6 +53,10 @@ asserts end-to-end delivery invariants.
 
 - The main module body pumps one ready process at action boundaries, so spawned
   processes interleave with main-process actions.
+- Every `DO`/`DO FOR`/`DO FOR EVER` iteration yields once, so single-statement process
+  loops remain cooperative.
+- `Z200C_MAX_PROCESS_STEPS=N` stops the scheduler after roughly N process resumes. It is
+  intended for bounded validation of otherwise infinite concurrency examples.
 - Main-process `DELAY`/timed `DELAY` and `RECEIVE CASE` block by pumping the scheduler
   until a continuation, signal, buffer message, or timeout wakes the main process.
 - Cooperative `DELAY` inside region-mode procedures commits the method-local object
