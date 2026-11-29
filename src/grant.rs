@@ -993,6 +993,7 @@ fn external_type_name(ty: &program::ExternalType) -> String {
 fn type_name(ty: Type) -> String {
     match ty {
         Type::Int(kind) => kind.name().to_owned(),
+        Type::Range { low, high } => format!("RANGE({low}:{high})"),
         Type::Bool => "BOOL".to_owned(),
         Type::Float => "FLOAT".to_owned(),
         Type::Char => "CHAR".to_owned(),

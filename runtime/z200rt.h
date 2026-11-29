@@ -209,6 +209,7 @@ typedef struct {
 
 void z_string_assign(const char **target, const char *value);
 void z_string_drop(const char *value);
+void z_string_drop_slot(void *slot);
 const char *z_concat(const char *a, const char *b);
 const char *z_readline(void);
 ZCleanup *z_cleanup_mark(void);
@@ -225,6 +226,7 @@ int64_t z_sub(int64_t a, int64_t b);
 int64_t z_mul(int64_t a, int64_t b);
 int64_t z_neg(int64_t a);
 int64_t z_check_int(int64_t value, int64_t low, int64_t high);
+int64_t z_check_range(int64_t value, int64_t low, int64_t high);
 void *z_check_ref(const void *pointer);
 ZPowerSet z_ps_empty(void);
 void z_ps_assign(ZPowerSet *target, ZPowerSet value);

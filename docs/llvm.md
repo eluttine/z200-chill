@@ -1,0 +1,90 @@
+# LLVM Backend
+
+`z200c compile --llvm [path]` emits textual LLVM IR and invokes `clang` to produce
+`target/z200c/<package>-llvm`. The default `z200c compile [path]` still uses the C
+backend.
+
+## Current scope
+
+- scalar integer modes (`SHORT_INT`, `INT`, `LONG_INT`) represented as `i64`
+- `BOOL` (`i1`), `CHAR` (`i32`), `FLOAT` (`double`), and string literals (`ptr`)
+- module and local variables and initializers
+- integer/float arithmetic, comparisons, boolean operators, unary negation/not
+- integer and `FLOAT(...)` conversions
+- procedures with `IN`, `OUT`, `INOUT`, and `LOC` parameters, including scalar,
+  string, structure, and array modes,
+- procedure calls
+- `ASSERT`
+- `IF` / `ELSE`
+- `CASE` with one or more selectors, ranges, typed labels, `ELSE`, and `(*)`
+- string variables and literals:
+  - ownership-aware assignment, concatenation, and `//:=`,
+  - equality and ordering comparisons,
+  - cleanup of string locals, temporaries, string arrays, and module globals,
+  - string arrays,
+  - `READLINE`,
+  - `Z200C_RC_STATS=1` reporting through the runtime,
+- named structure modes:
+  - scalar and nested structure fields,
+  - field reads and writes,
+  - whole-structure assignment,
+  - structure parameters and results, including ownership-aware string fields,
+  - arrays of structures, including structures with string fields,
+  - structure equality, including nested string fields,
+  - string fields with ownership-aware field, whole-structure, and element
+    assignment and scope cleanup,
+- `RANGE(low:high)` modes:
+  - `i64` representation,
+  - runtime `RANGEFAIL` checks on variable, field, initializer, argument, and
+    procedure-result storage,
+  - range values through procedure calls and results,
+- references (`REF M`):
+  - address-of variables, array elements, structure fields, and array elements of
+    structures,
+  - dereference reads and writes, including string targets,
+  - field and index selection through references (`r->.x`, `r->(i)`),
+  - equality comparison and `NULL`,
+  - runtime null-dereference checks,
+  - `REF` parameters and results,
+  - `REF` fields inside structures,
+- one- and multidimensional arrays:
+  - array literals and initializers,
+  - indexed reads and writes,
+  - whole-array copying,
+  - constant-bound one- and multidimensional slices,
+  - dynamic one-dimensional slices with runtime bounds and length checks,
+  - static and dynamic slice assignment targets,
+  - equality with arrays and other slices,
+  - fixed array parameters, including slices and array literals as arguments,
+  - array results through a caller-provided result buffer,
+  - runtime bounds checks,
+- `DO WHILE`, `DO FOR`, `DO FOR EVER`
+- unlabelled and labelled `EXIT`
+- `BEGIN` blocks and local declarations
+- `WRITE` / `WRITELINE` for string, integer, boolean, character, and float values
+- linkage against `libz200rt.a` for checked integer arithmetic, division/modulo,
+  assertion failures, and runtime diagnostics
+
+The backend lowers typed IR bodies (`ir::lower`) and uses AST declarations for globals,
+procedures, and local declaration structure.
+
+## Explicitly unsupported for now
+
+- sets and powersets
+- arrays of references and untyped `PTR` field selection
+- text locations and formatting
+- exceptions and handlers
+- bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
+  and slices
+- modules beyond simple global/procedure symbol separation
+- moreta, generics, processes, signals, timing, and concurrency
+
+Unsupported constructs return a diagnostic containing the backend name and the
+unsupported construct.
+
+## Tests
+
+LLVM CLI tests are skipped when `clang` is not on `PATH`.
+
+The first vertical slice covers hello-world output, scalar arithmetic/control flow,
+procedures, calls, assertions, and diagnostic behavior for unsupported constructs.

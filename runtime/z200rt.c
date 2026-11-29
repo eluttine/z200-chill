@@ -79,6 +79,10 @@ void z_string_drop(const char *value) {
     z_rc_release((void *)value);
 }
 
+void z_string_drop_slot(void *slot) {
+    z_string_drop(*(const char **)slot);
+}
+
 const char *z_concat(const char *a, const char *b) {
     size_t la = strlen(a);
     size_t lb = strlen(b);
@@ -214,6 +218,13 @@ int64_t z_neg(int64_t a) {
 int64_t z_check_int(int64_t value, int64_t low, int64_t high) {
     if (value < low || value > high) {
         z_fail("OVERFLOW", "integer value does not fit its mode");
+    }
+    return value;
+}
+
+int64_t z_check_range(int64_t value, int64_t low, int64_t high) {
+    if (value < low || value > high) {
+        z_fail("RANGEFAIL", "integer value does not fit its RANGE mode");
     }
     return value;
 }

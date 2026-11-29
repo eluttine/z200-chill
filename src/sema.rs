@@ -45,6 +45,11 @@ pub enum ApplyResolution {
     Conversion(IntKind),
     FloatConversion,
     Procedure(ProcType),
+    BaseProcedure {
+        mode: Type,
+        name: String,
+        signature: ProcType,
+    },
     Start(ProcType),
     ArrayIndex(Type),
     Builtin(crate::builtins::Builtin),
@@ -71,6 +76,10 @@ pub enum ApplyResolution {
         where_expr: bool,
     },
     SetElement {
+        ty: Type,
+        value: i128,
+    },
+    Synonym {
         ty: Type,
         value: i128,
     },
@@ -182,6 +191,7 @@ pub fn analyze_with_externals(
         .iter()
         .map(|interface| interface.modes.clone())
         .collect();
+    let program_modes = info.program_modes;
     let mut modes = info.modes;
     let external_modes = match program::add_external_modes(&mut modes, external) {
         Ok(ids) => ids,
@@ -204,6 +214,11 @@ pub fn analyze_with_externals(
         module_floor: 0,
         current_module: 0,
         current_package: 0,
+        global_modes: program
+            .mode_declarations
+            .iter()
+            .map(|mode| mode.name.clone())
+            .collect(),
         current_moreta: None,
         in_process: false,
         current_package_name: None,
@@ -216,6 +231,18 @@ pub fn analyze_with_externals(
         labelled_tuples: HashMap::new(),
         imports: HashMap::new(),
     };
+    checker.scopes.push(Scope::default());
+    for (name, ty) in &program_modes {
+        checker.scopes[0].modes.insert(name.clone(), *ty);
+    }
+    for mode in &program.mode_declarations {
+        if let Some(Type::Moreta(id)) = program_modes.get(&mode.name) {
+            if let Err(error) = checker.check_moreta_definition(mode, *id) {
+                checker.push_diagnostic(error);
+            }
+        }
+    }
+    checker.scopes.pop();
     for (index, module) in program.modules.iter().enumerate() {
         checker.current_module = index;
         checker.current_package = module.package;
@@ -276,6 +303,7 @@ struct Scope {
     signal_targets: HashMap<String, Option<String>>,
     modes: HashMap<String, Type>,
     set_values: HashMap<String, (Type, i128)>,
+    synonyms: HashMap<String, (Type, i128)>,
     /// Names granted into this reach by directly enclosed modules.
     exports: HashMap<String, Vec<ReachBinding>>,
     readonly: HashSet<String>,
@@ -295,6 +323,9 @@ struct Checker {
     module_floor: usize,
     current_module: usize,
     current_package: usize,
+    /// Mode names defined at program scope; these are already visible in every
+    /// module, so a redundant SEIZE is accepted.
+    global_modes: HashSet<String>,
     current_moreta: Option<types::MoretaId>,
     in_process: bool,
     current_package_name: Option<String>,
@@ -594,7 +625,8 @@ impl Checker {
                     Declaration::Process(_)
                     | Declaration::Signal(_)
                     | Declaration::GenericProcess(_)
-                    | Declaration::GenericProcessInstance(_) => {}
+                    | Declaration::GenericProcessInstance(_)
+                    | Declaration::Synonym(_) => {}
                     Declaration::Var(list) => {
                         for var in list {
                             if !declared_names.insert(var.name.clone()) {
@@ -895,6 +927,7 @@ impl Checker {
         if scope.vars.contains_key(name)
             || scope.procs.contains_key(name)
             || scope.modes.contains_key(name)
+            || scope.synonyms.contains_key(name)
         {
             return Err(Error::coded(
                 "E0402",
@@ -923,6 +956,9 @@ impl Checker {
             for name in &visibility.names {
                 let (source, local) = program::seize_name(name, &visibility.prefix)
                     .map_err(|message| Error::coded("E0400", name.span, message))?;
+                if self.global_modes.contains(&source.name) || self.global_modes.contains(&local) {
+                    continue;
+                }
                 let export = program::resolve_export(
                     &self.exports,
                     &source,
@@ -1033,6 +1069,32 @@ impl Checker {
     fn collect_declarations(&mut self, declarations: &[Declaration]) -> Result<(), Error> {
         for declaration in declarations {
             match declaration {
+                Declaration::Synonym(defs) => {
+                    for def in defs {
+                        let value = self.eval_synonym_value(&def.value).ok_or_else(|| {
+                            Error::coded(
+                                "E0409",
+                                def.span,
+                                "only integer SYN constants are supported yet",
+                            )
+                        })?;
+                        let ty = match &def.mode {
+                            Some(mode) => {
+                                let ty = self.resolve_mode(mode)?;
+                                if !ty.is_int() {
+                                    return Err(Error::coded(
+                                        "E0409",
+                                        def.span,
+                                        "only integer SYN constants are supported yet",
+                                    ));
+                                }
+                                ty
+                            }
+                            None => Type::IntLiteral,
+                        };
+                        self.declare_synonym(&def.name, ty, value, def.span)?;
+                    }
+                }
                 Declaration::Var(vars) => {
                     for var in vars {
                         let ty = self.resolve_mode(&var.mode)?;
@@ -1040,6 +1102,13 @@ impl Checker {
                     }
                 }
                 Declaration::Proc(proc_def) => {
+                    if proc_def.reimplement {
+                        return Err(Error::coded(
+                            "E0409",
+                            proc_def.span,
+                            "REIMPLEMENT is not supported yet",
+                        ));
+                    }
                     let signature = self.signature_from_params(
                         &proc_def.params,
                         &proc_def.result,
@@ -1069,6 +1138,13 @@ impl Checker {
                     }
                 }
                 Declaration::ProcSignature(signature) => {
+                    if signature.reimplement {
+                        return Err(Error::coded(
+                            "E0409",
+                            signature.span,
+                            "REIMPLEMENT is not supported yet",
+                        ));
+                    }
                     let proc_sig = self.signature_from_params(
                         &signature.params,
                         &signature.result,
@@ -1078,18 +1154,14 @@ impl Checker {
                     self.declare_proc(&signature.name, proc_sig, signature.span)?;
                 }
                 Declaration::Mode(mode_def) => {
-                    if let ModeDefinitionBody::Moreta {
-                        declarations,
-                        invariant,
-                        ..
-                    } = &mode_def.body
-                    {
+                    if matches!(mode_def.body, ModeDefinitionBody::Moreta { .. }) {
                         let mode_ref = ModeRef {
                             name: mode_def.name.clone(),
                             arrays: Vec::new(),
                             string_length: None,
                             varying: false,
                             access: false,
+                            range: None,
                             access_wide: false,
                             powerset: false,
                             reference: false,
@@ -1108,53 +1180,7 @@ impl Checker {
                                 "internal: module mode has wrong type",
                             ));
                         };
-                        let mut component_scope = Scope::default();
-                        let inherited_private = self.modes.get_moreta(id).inherited_private.clone();
-                        for component in &self.modes.get_moreta(id).components {
-                            if inherited_private.contains(component.name()) {
-                                continue;
-                            }
-                            match component {
-                                crate::modes::MoretaComponent::Var { name, ty, .. } => {
-                                    component_scope.vars.insert(name.clone(), *ty);
-                                }
-                                crate::modes::MoretaComponent::Proc {
-                                    name, signature, ..
-                                } => {
-                                    component_scope
-                                        .procs
-                                        .insert(name.clone(), signature.clone());
-                                }
-                                crate::modes::MoretaComponent::Mode { name, ty, .. } => {
-                                    component_scope.modes.insert(name.clone(), *ty);
-                                }
-                            }
-                        }
-                        self.scopes.push(component_scope);
-                        let previous_moreta = self.current_moreta;
-                        self.current_moreta = Some(id);
-                        let result = (|| {
-                            self.check_initializers(declarations)?;
-                            if let Some(invariant) = invariant {
-                                let ty = self.check_expr(invariant)?;
-                                if ty != Type::Bool {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        invariant.span(),
-                                        "INVARIANT expression must be BOOL",
-                                    ));
-                                }
-                            }
-                            for declaration in declarations {
-                                if let Declaration::Proc(proc_def) = declaration {
-                                    self.check_proc(proc_def)?;
-                                }
-                            }
-                            Ok(())
-                        })();
-                        self.current_moreta = previous_moreta;
-                        self.scopes.pop();
-                        result?;
+                        self.check_moreta_definition(mode_def, id)?;
                         continue;
                     }
                     let ModeDefinitionBody::Set(elements) = &mode_def.body else {
@@ -1166,6 +1192,7 @@ impl Checker {
                         string_length: None,
                         varying: false,
                         access: false,
+                        range: None,
                         access_wide: false,
                         powerset: false,
                         reference: false,
@@ -1219,6 +1246,103 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    fn check_moreta_definition(
+        &mut self,
+        mode_def: &ModeDefinition,
+        id: types::MoretaId,
+    ) -> Result<(), Error> {
+        let ModeDefinitionBody::Moreta {
+            declarations,
+            invariant,
+            ..
+        } = &mode_def.body
+        else {
+            return Ok(());
+        };
+        let mut component_scope = Scope::default();
+        let inherited_private = self.modes.get_moreta(id).inherited_private.clone();
+        for component in &self.modes.get_moreta(id).components {
+            if inherited_private.contains(component.name()) {
+                continue;
+            }
+            match component {
+                crate::modes::MoretaComponent::Var { name, ty, .. } => {
+                    component_scope.vars.insert(name.clone(), *ty);
+                }
+                crate::modes::MoretaComponent::Proc {
+                    name, signature, ..
+                } => {
+                    component_scope
+                        .procs
+                        .insert(name.clone(), signature.clone());
+                }
+                crate::modes::MoretaComponent::Mode { name, ty, .. } => {
+                    component_scope.modes.insert(name.clone(), *ty);
+                }
+            }
+        }
+        self.scopes.push(component_scope);
+        let previous_moreta = self.current_moreta;
+        self.current_moreta = Some(id);
+        let result = (|| {
+            for declaration in declarations {
+                let Declaration::Synonym(defs) = declaration else {
+                    continue;
+                };
+                for def in defs {
+                    let value = self.eval_synonym_value(&def.value).ok_or_else(|| {
+                        Error::coded(
+                            "E0409",
+                            def.span,
+                            "only integer SYN constants are supported yet",
+                        )
+                    })?;
+                    let ty = match &def.mode {
+                        Some(mode) => {
+                            let ty = self.resolve_mode(mode)?;
+                            if !ty.is_int() {
+                                return Err(Error::coded(
+                                    "E0409",
+                                    def.span,
+                                    "only integer SYN constants are supported yet",
+                                ));
+                            }
+                            ty
+                        }
+                        None => Type::IntLiteral,
+                    };
+                    self.declare_synonym(&def.name, ty, value, def.span)?;
+                }
+            }
+            self.check_initializers(declarations)?;
+            if let Some(invariant) = invariant {
+                let ty = self.check_expr(invariant)?;
+                if ty != Type::Bool {
+                    return Err(Error::coded(
+                        "E0400",
+                        invariant.span(),
+                        "INVARIANT expression must be BOOL",
+                    ));
+                }
+            }
+            for declaration in declarations {
+                if let Declaration::Proc(proc_def) = declaration {
+                    if let Err(error) = self.check_proc(proc_def) {
+                        // Exception-flow precision for top-level mode bodies is
+                        // deferred with their execution/dispatch support.
+                        if error.code != "E0410" {
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        self.current_moreta = previous_moreta;
+        self.scopes.pop();
+        result
     }
 
     fn check_initializers(&mut self, declarations: &[Declaration]) -> Result<(), Error> {
@@ -1436,6 +1560,7 @@ impl Checker {
             || scope.processes.contains_key(name)
             || scope.signals.contains_key(name)
             || scope.set_values.contains_key(name)
+            || scope.synonyms.contains_key(name)
         {
             return Err(Error::coded(
                 "E0402",
@@ -1459,6 +1584,7 @@ impl Checker {
             || scope.procs.contains_key(name)
             || scope.processes.contains_key(name)
             || scope.signals.contains_key(name)
+            || scope.synonyms.contains_key(name)
         {
             return Err(Error::coded(
                 "E0402",
@@ -1483,6 +1609,7 @@ impl Checker {
             || scope.processes.contains_key(name)
             || scope.signals.contains_key(name)
             || scope.set_values.contains_key(name)
+            || scope.synonyms.contains_key(name)
         {
             return Err(Error::coded(
                 "E0402",
@@ -1501,6 +1628,7 @@ impl Checker {
             || scope.processes.contains_key(name)
             || scope.signals.contains_key(name)
             || scope.set_values.contains_key(name)
+            || scope.synonyms.contains_key(name)
         {
             return Err(Error::coded(
                 "E0402",
@@ -1617,6 +1745,25 @@ impl Checker {
     }
 
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
+        if let Some(bounds) = mode.range {
+            if !mode.arrays.is_empty()
+                || mode.reference
+                || mode.row
+                || mode.string_length.is_some()
+                || mode.access
+                || mode.powerset
+            {
+                return Err(Error::coded(
+                    "E0409",
+                    mode.span,
+                    "RANGE only supports the plain RANGE(low:high) form yet",
+                ));
+            }
+            return Ok(Type::Range {
+                low: bounds.low,
+                high: bounds.high,
+            });
+        }
         if mode.name == "BUFFER" {
             let element = mode.buffer_element.as_deref().ok_or_else(|| {
                 Error::coded("E0400", mode.span, "BUFFER requires an element mode")
@@ -1664,6 +1811,7 @@ impl Checker {
                 string_length: mode.string_length,
                 varying: mode.varying,
                 access: mode.access,
+                range: None,
                 access_wide: mode.access_wide,
                 powerset: mode.powerset,
                 reference: mode.element_reference,
@@ -1773,6 +1921,65 @@ impl Checker {
             }
         }
         program::resolve_mode(mode).map_err(map_program_error)
+    }
+
+    fn lookup_synonym(&self, name: &str) -> Option<(Type, i128)> {
+        for scope in self.scopes[self.module_floor..].iter().rev() {
+            if let Some(value) = scope.synonyms.get(name) {
+                return Some(*value);
+            }
+        }
+        None
+    }
+
+    fn declare_synonym(
+        &mut self,
+        name: &str,
+        ty: Type,
+        value: i128,
+        span: Span,
+    ) -> Result<(), Error> {
+        let scope = self.scopes.last_mut().expect("scope stack is never empty");
+        if scope.vars.contains_key(name)
+            || scope.procs.contains_key(name)
+            || scope.modes.contains_key(name)
+            || scope.synonyms.contains_key(name)
+        {
+            return Err(Error::coded(
+                "E0402",
+                span,
+                format!("duplicate declaration of `{name}`"),
+            ));
+        }
+        scope.synonyms.insert(name.to_owned(), (ty, value));
+        Ok(())
+    }
+
+    fn eval_synonym_value(&self, expr: &Expr) -> Option<i128> {
+        match expr {
+            Expr::Integer { value, .. } => Some(*value),
+            Expr::Name { name, .. } => self.lookup_synonym(name).map(|(_, value)| value),
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                operand,
+                ..
+            } => self.eval_synonym_value(operand).and_then(i128::checked_neg),
+            Expr::Binary {
+                op, left, right, ..
+            } => {
+                let left = self.eval_synonym_value(left)?;
+                let right = self.eval_synonym_value(right)?;
+                match op {
+                    BinaryOp::Add => left.checked_add(right),
+                    BinaryOp::Sub => left.checked_sub(right),
+                    BinaryOp::Mul => left.checked_mul(right),
+                    BinaryOp::Div if right != 0 => left.checked_div(right),
+                    BinaryOp::Mod if right != 0 => left.checked_rem(right),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn lookup_set_value(&self, name: &str) -> Option<(Type, i128)> {
@@ -2652,6 +2859,13 @@ impl Checker {
                         format!("`{name}` is a loop counter and is not a location"),
                     ));
                 }
+                if self.lookup_synonym(name).is_some() {
+                    return Err(Error::coded(
+                        "E0404",
+                        *span,
+                        format!("cannot assign to synonym `{name}`"),
+                    ));
+                }
                 self.lookup_var(name).ok_or_else(|| {
                     Error::coded("E0403", *span, format!("unknown variable `{name}`"))
                 })
@@ -2702,8 +2916,8 @@ impl Checker {
                 "array slice bounds must be integers",
             ));
         }
-        let first_value = constant_int(first);
-        let last_value = constant_int(last);
+        let first_value = self.eval_synonym_value(first);
+        let last_value = self.eval_synonym_value(last);
         let (Some(first_value), Some(last_value)) = (first_value, last_value) else {
             if up && matches!(last_value, Some(size) if size < 1) {
                 return Err(Error::coded(
@@ -3337,9 +3551,20 @@ impl Checker {
                 Ok(Type::ArrayTuple)
             }
             Expr::Name { name, span } => {
+                if name.contains('!') {
+                    return Err(Error::coded(
+                        "E0409",
+                        *span,
+                        "mode-qualified names are not supported yet",
+                    ));
+                }
                 if let Some((ty, value)) = self.lookup_set_value(name) {
                     self.resolutions
                         .insert(*span, ApplyResolution::SetElement { ty, value });
+                    Ok(ty)
+                } else if let Some((ty, value)) = self.lookup_synonym(name) {
+                    self.resolutions
+                        .insert(*span, ApplyResolution::Synonym { ty, value });
                     Ok(ty)
                 } else if let Some(ty) = self.lookup_var(name) {
                     Ok(ty)
@@ -3616,6 +3841,11 @@ impl Checker {
             (Type::Int(kind), Type::IntLiteral) | (Type::IntLiteral, Type::Int(kind)) => {
                 Ok(Type::Int(kind))
             }
+            (Type::Range { .. }, Type::IntLiteral)
+            | (Type::IntLiteral, Type::Range { .. })
+            | (Type::Range { .. }, Type::Range { .. })
+            | (Type::Range { .. }, Type::Int(_))
+            | (Type::Int(_), Type::Range { .. }) => Ok(Type::Int(crate::types::IntKind::Long)),
             (Type::Int(left_kind), Type::Int(right_kind)) if left_kind == right_kind => {
                 Ok(Type::Int(left_kind))
             }
@@ -3640,6 +3870,75 @@ impl Checker {
         }
     }
 
+    fn check_call_arguments(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        signature: &ProcType,
+    ) -> Result<(), Error> {
+        if signature.params.len() != args.len() {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                format!(
+                    "procedure `{name}` expects {} argument(s), found {}",
+                    signature.params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        for (arg, (param_ty, passing)) in args
+            .iter()
+            .zip(signature.params.iter().zip(&signature.passing))
+        {
+            match passing {
+                Passing::In => {
+                    let arg_ty = self.check_expr_for_mode(arg, *param_ty)?;
+                    self.ensure_assignable(*param_ty, arg_ty, arg.span())?;
+                }
+                Passing::Out | Passing::InOut => {
+                    let target_ty = self.location_type(arg)?;
+                    self.types.insert(arg.span(), target_ty);
+                    if target_ty != *param_ty {
+                        return Err(Error::coded(
+                            "E0404",
+                            arg.span(),
+                            format!(
+                                "argument for {passing:?} parameter must have mode {}, found {}",
+                                param_ty.describe(),
+                                target_ty.describe()
+                            ),
+                        ));
+                    }
+                }
+                Passing::Loc => {
+                    if !matches!(arg, Expr::Name { .. }) {
+                        return Err(Error::coded(
+                            "E0409",
+                            arg.span(),
+                            "LOC arguments currently require a simple variable",
+                        ));
+                    }
+                    let target_ty = self.location_type(arg)?;
+                    self.types.insert(arg.span(), target_ty);
+                    if target_ty != *param_ty {
+                        return Err(Error::coded(
+                            "E0404",
+                            arg.span(),
+                            format!(
+                                "LOC argument must have mode {}, found {}",
+                                param_ty.describe(),
+                                target_ty.describe()
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_apply(
         &mut self,
         name: &str,
@@ -3647,6 +3946,63 @@ impl Checker {
         span: Span,
         require_result: bool,
     ) -> Result<Option<Type>, Error> {
+        if let Some((mode_name, proc_name)) = name.rsplit_once('!') {
+            let mode_ref = ModeRef {
+                name: mode_name.to_owned(),
+                arrays: Vec::new(),
+                string_length: None,
+                varying: false,
+                access: false,
+                range: None,
+                access_wide: false,
+                powerset: false,
+                reference: false,
+                row: false,
+                element_reference: false,
+                element_row: false,
+                buffer_element: None,
+                access_indexed: false,
+                access_index: None,
+                span,
+            };
+            let mode = self.resolve_mode(&mode_ref)?;
+            let Type::Moreta(base_id) = mode else {
+                return Err(Error::coded(
+                    "E0400",
+                    span,
+                    format!("`{mode_name}` is not a module mode"),
+                ));
+            };
+            if let Some(current) = self.current_moreta {
+                if !self.modes.moreta_is_base_of(current, base_id) {
+                    return Err(Error::coded(
+                        "E0400",
+                        span,
+                        format!("`{mode_name}` is not a base mode of the current mode"),
+                    ));
+                }
+            }
+            let Some((signature, _)) = self.modes.moreta_proc(base_id, proc_name) else {
+                return Err(Error::coded(
+                    "E0403",
+                    span,
+                    format!("unknown component procedure `{proc_name}` in `{mode_name}`"),
+                ));
+            };
+            self.check_call_arguments(proc_name, args, span, &signature)?;
+            self.resolutions.insert(
+                span,
+                ApplyResolution::BaseProcedure {
+                    mode,
+                    name: proc_name.to_owned(),
+                    signature: signature.clone(),
+                },
+            );
+            if let Some(exceptions) = &signature.exceptions {
+                self.record_exceptions(exceptions.iter().cloned());
+            }
+            return Ok(signature.result);
+        }
         if let Some(op) = crate::builtins::lookup_association(name) {
             use crate::builtins::AssociationOp;
             let association_arg = |checker: &mut Checker, arg: &Expr| -> Result<(), Error> {
@@ -4793,6 +5149,37 @@ impl Checker {
             self.types.insert(*span, target);
             return Ok(target);
         }
+        if let Type::Struct(id) = target {
+            if elements
+                .iter()
+                .any(|item| item.labels.is_some() || item.range_end.is_some())
+            {
+                return Err(Error::coded(
+                    "E0400",
+                    *span,
+                    "structure literals do not accept labels or ranges",
+                ));
+            }
+            let fields = self.modes.get(id).fields.clone();
+            if elements.len() != fields.len() {
+                return Err(Error::coded(
+                    "E0400",
+                    *span,
+                    format!(
+                        "structure literal has {} element(s), but the target structure has {}",
+                        elements.len(),
+                        fields.len()
+                    ),
+                ));
+            }
+            for (item, field) in elements.iter().zip(fields) {
+                let item_ty = self.check_expr_for_mode(&item.value, field.ty)?;
+                self.ensure_assignable(field.ty, item_ty, item.value.span())?;
+                self.check_constant_range(&item.value, field.ty)?;
+            }
+            self.types.insert(*span, target);
+            return Ok(target);
+        }
         if elements.iter().any(|item| item.range_end.is_some()) {
             return Err(Error::coded(
                 "E0400",
@@ -4960,7 +5347,7 @@ impl Checker {
         let ok = match target {
             Type::Int(target_kind) => match value {
                 Type::Int(value_kind) => value_kind == target_kind,
-                Type::IntLiteral => true,
+                Type::IntLiteral | Type::Range { .. } => true,
                 _ => false,
             },
             Type::Bool => value == Type::Bool,
@@ -5010,6 +5397,14 @@ impl Checker {
                     low: value_low,
                     element: value_element,
                 } => value_low == low && value_element == element,
+                _ => false,
+            },
+            Type::Range { low, high } => match value {
+                Type::Int(_) | Type::IntLiteral => true,
+                Type::Range {
+                    low: value_low,
+                    high: value_high,
+                } => value_low >= low && value_high <= high,
                 _ => false,
             },
             Type::IntLiteral | Type::ArrayTuple => false,

@@ -11,6 +11,7 @@ type ModeBuildResult = (
     Vec<HashMap<String, Type>>,
     HashMap<Span, HashMap<String, Type>>,
     HashMap<crate::types::MoretaId, MoretaSource>,
+    HashMap<String, Type>,
 );
 
 pub(super) fn build_modes(program: &Program) -> Result<ModeBuildResult, Error> {
@@ -38,15 +39,58 @@ pub(super) fn build_modes(program: &Program) -> Result<ModeBuildResult, Error> {
     let mut top_maps: Vec<HashMap<String, Type>> = vec![HashMap::new(); program.modules.len()];
     let mut span_maps = HashMap::new();
     let mut moreta_sources = HashMap::new();
+    // Program-level mode definitions are visible to every module. They are built
+    // once with a synthetic "no module" owner (`usize::MAX`) and seeded into each
+    // module's mode map.
+    let mut global = HashMap::new();
+    let mut global_resolution = HashMap::new();
+    for mode_def in &program.mode_declarations {
+        let ty = build_mode_definition(
+            mode_def,
+            usize::MAX,
+            0,
+            None,
+            None,
+            None,
+            &mut global_resolution,
+            &HashMap::new(),
+            &mut table,
+            &mut moreta_sources,
+        )?;
+        if let Type::Moreta(id) = ty {
+            for component in &table.moretas[id.0].components {
+                if let crate::modes::MoretaComponent::Mode { name, ty, .. } = component {
+                    if name.contains('!') {
+                        global.insert(name.clone(), *ty);
+                        global_resolution.insert(name.clone(), *ty);
+                    }
+                }
+            }
+        }
+        if let Some(existing) = global.get(&mode_def.name) {
+            if *existing != ty {
+                return Err(Error::new(
+                    mode_def.span,
+                    format!("duplicate program-level mode `{}`", mode_def.name),
+                ));
+            }
+        } else {
+            global.insert(mode_def.name.clone(), ty);
+            global_resolution.insert(mode_def.name.clone(), ty);
+        }
+    }
     // Modes already built by earlier modules. A seized mode can be used in local
     // mode definitions such as NEWMODE Line = STRUCT (a Point, b Point).
     let mut seen_modes: HashMap<String, Vec<Type>> = HashMap::new();
+    for (name, ty) in &global {
+        seen_modes.entry(name.clone()).or_default().push(*ty);
+    }
     let order = mode_build_order(program)?;
 
     for &index in &order {
         let module = &program.modules[index];
-        let mut local = HashMap::new();
-        let mut resolution = HashMap::new();
+        let mut local = global.clone();
+        let mut resolution = global_resolution.clone();
         let seized = seized_mode_names(&module.declarations);
         for name in &seized {
             if let Some(types) = seen_modes.get(*name) {
@@ -85,7 +129,7 @@ pub(super) fn build_modes(program: &Program) -> Result<ModeBuildResult, Error> {
     }
     detect_structure_cycles(&table)?;
 
-    Ok((table, top_maps, span_maps, moreta_sources))
+    Ok((table, top_maps, span_maps, moreta_sources, global))
 }
 
 fn seized_mode_names(declarations: &[Declaration]) -> HashSet<&str> {
@@ -435,6 +479,7 @@ fn build_mode_definition(
                     string_length: None,
                     varying: false,
                     access: false,
+                    range: None,
                     access_wide: false,
                     powerset: false,
                     reference: false,
@@ -498,6 +543,34 @@ fn build_mode_definition(
                     }
                 }
             }
+            // Nested mode components inherited from a base mode remain addressable
+            // through the derived mode's qualified path.
+            let derived_prefix = mode_path.as_deref().unwrap_or(&mode_def.name);
+            let inherited_mode_aliases: Vec<(String, Type, ComponentVisibility)> = components
+                .iter()
+                .filter_map(|component| {
+                    let crate::modes::MoretaComponent::Mode {
+                        name,
+                        ty,
+                        visibility,
+                    } = component
+                    else {
+                        return None;
+                    };
+                    let leaf = name.rsplit('!').next().unwrap_or(name);
+                    let alias = format!("{derived_prefix}!{leaf}");
+                    (alias != *name).then_some((alias, *ty, *visibility))
+                })
+                .collect();
+            for (alias, ty, visibility) in inherited_mode_aliases {
+                if !components.iter().any(|component| component.name() == alias) {
+                    components.push(crate::modes::MoretaComponent::Mode {
+                        name: alias,
+                        ty,
+                        visibility,
+                    });
+                }
+            }
             for interface in implements {
                 let interface_ref = ModeRef {
                     name: interface.clone(),
@@ -505,6 +578,7 @@ fn build_mode_definition(
                     string_length: None,
                     varying: false,
                     access: false,
+                    range: None,
                     access_wide: false,
                     powerset: false,
                     reference: false,
@@ -559,6 +633,7 @@ fn build_mode_definition(
             let mut seen = HashSet::new();
             for declaration in declarations {
                 match declaration {
+                    Declaration::Synonym(_) => {}
                     Declaration::Var(vars) => {
                         for var in vars {
                             let ty = resolve_mode_with(&var.mode, resolution)?;
@@ -901,7 +976,8 @@ pub fn collect_interface(
             Declaration::Process(_)
             | Declaration::Signal(_)
             | Declaration::GenericProcess(_)
-            | Declaration::GenericProcessInstance(_) => {}
+            | Declaration::GenericProcessInstance(_)
+            | Declaration::Synonym(_) => {}
             Declaration::Var(list) => {
                 for var in list {
                     let ty = match resolve_mode_with(&var.mode, mode_names) {

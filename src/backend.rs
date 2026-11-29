@@ -232,6 +232,7 @@ struct Generator<'a> {
     indent: usize,
     result: Option<(String, Kind)>,
     result_wrapper: Option<String>,
+    result_range: Option<(i128, i128)>,
     temp_counter: usize,
     loop_depth: usize,
     labels: Vec<(String, String, String)>,
@@ -253,6 +254,9 @@ pub fn generate(
     modes: &ModeTable,
     module_modes: &[HashMap<String, Type>],
 ) -> Result<String, String> {
+    if !program.mode_declarations.is_empty() {
+        return Err("native backend: top-level mode execution is not supported yet".to_owned());
+    }
     let modules: Vec<(usize, &Module)> = program
         .modules
         .iter()
@@ -343,6 +347,7 @@ pub fn generate(
             indent: 1,
             result: None,
             result_wrapper: None,
+            result_range: None,
             temp_counter: 0,
             loop_depth: 0,
             labels: Vec::new(),
@@ -387,6 +392,7 @@ pub fn generate(
             indent: 1,
             result: None,
             result_wrapper: None,
+            result_range: None,
             temp_counter: 0,
             loop_depth: 0,
             labels: Vec::new(),
@@ -634,6 +640,11 @@ fn emit_proc(
         indent: 1,
         result: result_kind.map(|kind| (format!("__result_{}", c_ident(&proc_def.name)), kind)),
         result_wrapper,
+        result_range: proc_def
+            .result
+            .as_ref()
+            .and_then(|mode| mode.range)
+            .map(|bounds| (bounds.low, bounds.high)),
         temp_counter: 0,
         loop_depth: 0,
         labels: Vec::new(),
@@ -1012,6 +1023,51 @@ impl Generator<'_> {
         Ok(())
     }
 
+    fn range_bounds_for(&self, expr: &Expr) -> Option<(i128, i128)> {
+        match self.check.types.get(&expr.span()) {
+            Some(Type::Range { low, high }) => Some((*low, *high)),
+            _ => None,
+        }
+    }
+
+    fn emit_struct_literal(
+        &mut self,
+        out: &mut String,
+        target: &str,
+        id: ModeId,
+        elements: &[crate::ast::ArrayTupleElement],
+    ) -> Result<(), String> {
+        let fields = self.modes.get(id).fields.clone();
+        if fields.len() != elements.len() {
+            return Err(format!(
+                "native backend: structure literal has {} element(s), expected {}",
+                elements.len(),
+                fields.len()
+            ));
+        }
+        for (item, field) in elements.iter().zip(fields) {
+            let field_code = format!("{target}.{}", c_ident(&field.name));
+            let field_kind = kind_from_type(field.ty)?;
+            if let Expr::ArrayTuple {
+                elements: nested, ..
+            } = &item.value
+            {
+                if let Kind::Struct(nested_id) = field_kind {
+                    self.emit_struct_literal(out, &field_code, nested_id, nested)?;
+                    continue;
+                }
+            }
+            let (code, _) = self.emit_expr(&item.value)?;
+            if let Kind::Int(kind) = field_kind {
+                let code = self.checked_int(&code, kind)?;
+                self.line(out, &format!("{field_code} = {code};"));
+            } else {
+                self.copy_kind(out, &field_code, &code, field_kind)?;
+            }
+        }
+        Ok(())
+    }
+
     fn temporary(&mut self, expression: &str, kind: Kind) -> Result<String, String> {
         let unique = self.temp_counter;
         self.temp_counter += 1;
@@ -1082,9 +1138,19 @@ impl Generator<'_> {
                     self.drop_temporaries(out)?;
                     continue;
                 }
+                if let (Kind::Struct(id), Expr::ArrayTuple { elements, .. }) =
+                    (info.kind, &init.value)
+                {
+                    self.emit_struct_literal(out, &info.c_name, id, elements)?;
+                    self.drop_temporaries(out)?;
+                    continue;
+                }
                 let (code, value_kind) = self.emit_expr(&init.value)?;
                 if let Kind::Int(kind) = info.kind {
-                    let code = self.checked_int(&code, kind)?;
+                    let mut code = self.checked_int(&code, kind)?;
+                    if let Some(bounds) = var.mode.range {
+                        code = format!("z_check_range({code}, {}, {})", bounds.low, bounds.high);
+                    }
                     self.line(out, &format!("{} = {code};", info.c_name));
                 } else if let Kind::Text { length, .. } = info.kind {
                     self.emit_text_store(out, &info.c_name, length, &code, value_kind)?;
@@ -1306,6 +1372,34 @@ impl Generator<'_> {
                             self.vars.insert(var.name.clone(), VarInfo { c_name, kind });
                             continue;
                         }
+                        if let Kind::Struct(id) = kind {
+                            self.line(
+                                out,
+                                &format!(
+                                    "{} = {};",
+                                    kind.c_declaration(&c_name),
+                                    kind.default_value()
+                                ),
+                            );
+                            if let Some(init) = &var.init {
+                                if let Expr::ArrayTuple { elements, .. } = &init.value {
+                                    self.emit_struct_literal(out, &c_name, id, elements)?;
+                                } else {
+                                    let (code, value_kind) = self.emit_expr(&init.value)?;
+                                    if value_kind != kind {
+                                        return Err(format!(
+                                            "native backend: initializer for `{}` has incompatible kind",
+                                            var.name
+                                        ));
+                                    }
+                                    self.copy_kind(out, &c_name, &code, kind)?;
+                                }
+                                self.drop_temporaries(out)?;
+                            }
+                            self.register_owned_local(out, &c_name, kind)?;
+                            self.vars.insert(var.name.clone(), VarInfo { c_name, kind });
+                            continue;
+                        }
                         if self.kind_owns(kind) {
                             self.line(
                                 out,
@@ -1345,7 +1439,14 @@ impl Generator<'_> {
                                     ));
                                 }
                                 if let Kind::Int(int_kind) = kind {
-                                    self.checked_int(&code, int_kind)?
+                                    let mut code = self.checked_int(&code, int_kind)?;
+                                    if let Some(bounds) = var.mode.range {
+                                        code = format!(
+                                            "z_check_range({code}, {}, {})",
+                                            bounds.low, bounds.high
+                                        );
+                                    }
+                                    code
                                 } else {
                                     code
                                 }
@@ -1418,7 +1519,10 @@ impl Generator<'_> {
                         if let Some(value) = value {
                             let (code, value_kind) = self.emit_expr(value)?;
                             if let Kind::Int(int_kind) = kind {
-                                let code = self.checked_int(&code, int_kind)?;
+                                let mut code = self.checked_int(&code, int_kind)?;
+                                if let Some((low, high)) = self.result_range {
+                                    code = format!("z_check_range({code}, {low}, {high})");
+                                }
                                 self.line(out, &format!("{name} = {code};"));
                             } else if let Kind::Text { length, .. } = kind {
                                 self.emit_text_store(out, &name, length, &code, value_kind)?;
@@ -1449,7 +1553,10 @@ impl Generator<'_> {
                     } else {
                         let (code, value_kind) = self.emit_expr(value)?;
                         if let Kind::Int(int_kind) = kind {
-                            let code = self.checked_int(&code, int_kind)?;
+                            let mut code = self.checked_int(&code, int_kind)?;
+                            if let Some((low, high)) = self.result_range {
+                                code = format!("z_check_range({code}, {low}, {high})");
+                            }
                             self.line(out, &format!("{name} = {code};"));
                         } else if let Kind::Text { length, .. } = kind {
                             self.emit_text_store(out, &name, length, &code, value_kind)?;
@@ -2446,9 +2553,20 @@ impl Generator<'_> {
                 )
             }
         };
+        if let (Kind::Struct(id), Expr::ArrayTuple { elements, .. }) = (target_kind, value) {
+            if op != AssignOp::Assign {
+                return Err(
+                    "native backend: compound structure literal assignment is not supported"
+                        .to_owned(),
+                );
+            }
+            self.emit_struct_literal(out, &target_code, id, elements)?;
+            return Ok(());
+        }
         let (code, value_kind) = self.emit_expr(value)?;
         if let Kind::Int(kind) = target_kind {
-            let result = match op {
+            let range = self.range_bounds_for(target);
+            let mut result = match op {
                 AssignOp::Assign => self.checked_int(&code, kind)?,
                 AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div => {
                     let function = match op {
@@ -2466,6 +2584,9 @@ impl Generator<'_> {
                     )
                 }
             };
+            if let Some((low, high)) = range {
+                result = format!("z_check_range({result}, {low}, {high})");
+            }
             self.line(out, &format!("{target_code} = {result};"));
             return Ok(());
         }
@@ -3777,6 +3898,11 @@ impl Generator<'_> {
                 {
                     return Ok((value.to_string(), Kind::Int(IntKind::Long)));
                 }
+                if let Some(ApplyResolution::Synonym { ty, value }) =
+                    self.check.resolutions.get(span)
+                {
+                    return Ok((format!("INT64_C({value})"), kind_from_type(*ty)?));
+                }
                 let info = self
                     .vars
                     .get(name)
@@ -4531,6 +4657,7 @@ fn kind_from_type(ty: Type) -> Result<Kind, String> {
     match ty {
         Type::Int(kind) => Ok(Kind::Int(kind)),
         Type::IntLiteral => Ok(Kind::Int(IntKind::Long)),
+        Type::Range { .. } => Ok(Kind::Int(IntKind::Long)),
         Type::Float => Ok(Kind::Float),
         Type::Bool => Ok(Kind::Bool),
         Type::Set(_) => Ok(Kind::Int(IntKind::Long)),

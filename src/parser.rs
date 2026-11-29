@@ -1,5 +1,6 @@
 use crate::ast::*;
 use crate::lexer::{Keyword, SourceId, Span, Token, TokenKind};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
@@ -44,6 +45,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, Error> {
         index: 0,
         source,
         depth: 0,
+        constants: Vec::new(),
     }
     .parse_program()
 }
@@ -58,6 +60,7 @@ pub fn parse_context_piece(tokens: &[Token]) -> Result<Vec<Context>, Error> {
         index: 0,
         source,
         depth: 0,
+        constants: Vec::new(),
     };
     let contexts = parser.parse_context_list()?;
     if contexts.is_empty() {
@@ -82,6 +85,10 @@ struct Parser<'a> {
     index: usize,
     source: SourceId,
     depth: usize,
+    /// Parser-visible integer constants from enclosing `SYN` declarations.
+    /// Used only for static array/RANGE bounds; full constant semantics live
+    /// in the checker.
+    constants: Vec<HashMap<String, i128>>,
 }
 
 const MAX_NESTING_DEPTH: usize = 128;
@@ -89,10 +96,15 @@ const MAX_NESTING_DEPTH: usize = 128;
 impl<'a> Parser<'a> {
     fn parse_program(&mut self) -> Result<Program, Error> {
         let mut modules = Vec::new();
+        let mut mode_declarations = Vec::new();
         let mut remotes = Vec::new();
         let mut generic_modules = Vec::new();
         let mut generic_module_instances = Vec::new();
         while !self.at_end() {
+            if self.at_keyword(Keyword::NewMode) || self.at_keyword(Keyword::SynMode) {
+                mode_declarations.push(self.parse_mode_definition()?);
+                continue;
+            }
             if self.at_context_module_remote() {
                 remotes.push(self.parse_context_module_remote()?);
                 continue;
@@ -111,6 +123,7 @@ impl<'a> Parser<'a> {
             }
         }
         if modules.is_empty()
+            && mode_declarations.is_empty()
             && remotes.is_empty()
             && generic_modules.is_empty()
             && generic_module_instances.is_empty()
@@ -119,6 +132,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Program {
             modules,
+            mode_declarations,
             remotes,
             generic_modules,
             generic_module_instances,
@@ -253,6 +267,15 @@ impl<'a> Parser<'a> {
                                 "E0205",
                                 visibility.span,
                                 "a context with no enclosing context cannot contain visibility statements",
+                            ));
+                        }
+                    }
+                    Declaration::Synonym(defs) => {
+                        if let Some(def) = defs.first() {
+                            return Err(Error::coded(
+                                "E0205",
+                                def.span,
+                                "SYN declarations are not allowed in a context",
                             ));
                         }
                     }
@@ -620,6 +643,17 @@ impl<'a> Parser<'a> {
         allow_visibility: bool,
         spec: bool,
     ) -> Result<Vec<Declaration>, Error> {
+        self.constants.push(HashMap::new());
+        let result = self.parse_declarations_inner(allow_visibility, spec);
+        self.constants.pop();
+        result
+    }
+
+    fn parse_declarations_inner(
+        &mut self,
+        allow_visibility: bool,
+        spec: bool,
+    ) -> Result<Vec<Declaration>, Error> {
         let mut declarations = Vec::new();
         loop {
             if spec && (self.at_keyword(Keyword::Context) || self.at_spec_module_start()) {
@@ -633,6 +667,12 @@ impl<'a> Parser<'a> {
                 declarations.push(Declaration::Signal(self.parse_signals()?));
             } else if self.at_keyword(Keyword::Dcl) {
                 declarations.push(Declaration::Var(self.parse_dcl()?));
+            } else if self.at_keyword(Keyword::Syn) {
+                let synonyms = self.parse_synonyms()?;
+                for synonym in &synonyms {
+                    self.register_parser_synonym(synonym);
+                }
+                declarations.push(Declaration::Synonym(synonyms));
             } else if self.at_keyword(Keyword::NewMode) || self.at_keyword(Keyword::SynMode) {
                 declarations.push(Declaration::Mode(self.parse_mode_definition()?));
             } else if self.at_generic_proc_template() {
@@ -1004,6 +1044,7 @@ impl<'a> Parser<'a> {
 
     fn parse_mode_definition(&mut self) -> Result<ModeDefinition, Error> {
         let start = self.current_span();
+        let is_synmode = self.at_keyword(Keyword::SynMode);
         self.advance(); // NEWMODE or SYNMODE
         let (name, _) = self.expect_identifier()?;
         self.expect_equal()?;
@@ -1036,9 +1077,84 @@ impl<'a> Parser<'a> {
         let end = self.expect_semicolon()?;
         Ok(ModeDefinition {
             name,
+            is_synmode,
             body,
             span: Span::new(self.source, start.start, end.end),
         })
+    }
+
+    fn register_parser_synonym(&mut self, synonym: &SynonymDef) {
+        if let Some(value) = self.parser_constant(&synonym.value) {
+            if let Some(scope) = self.constants.last_mut() {
+                scope.insert(synonym.name.clone(), value);
+            }
+        }
+    }
+
+    fn parser_constant(&self, expr: &Expr) -> Option<i128> {
+        match expr {
+            Expr::Integer { value, .. } => Some(*value),
+            Expr::Name { name, .. } => self
+                .constants
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(name).copied()),
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                operand,
+                ..
+            } => self.parser_constant(operand).and_then(i128::checked_neg),
+            Expr::Binary {
+                op, left, right, ..
+            } => {
+                let left = self.parser_constant(left)?;
+                let right = self.parser_constant(right)?;
+                match op {
+                    BinaryOp::Add => left.checked_add(right),
+                    BinaryOp::Sub => left.checked_sub(right),
+                    BinaryOp::Mul => left.checked_mul(right),
+                    BinaryOp::Div if right != 0 => left.checked_div(right),
+                    BinaryOp::Mod if right != 0 => left.checked_rem(right),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_synonyms(&mut self) -> Result<Vec<SynonymDef>, Error> {
+        self.advance(); // SYN
+        let mut synonyms = Vec::new();
+        loop {
+            let mut names = vec![self.expect_identifier()?];
+            while self.at_comma() {
+                self.advance();
+                names.push(self.expect_identifier()?);
+            }
+            let mode = if matches!(self.kind(), Some(TokenKind::Eq)) {
+                None
+            } else {
+                Some(self.parse_mode_ref()?)
+            };
+            self.expect_equal()?;
+            let value = self.parse_expr()?;
+            let value_span = value.span();
+            for (name, name_span) in names {
+                synonyms.push(SynonymDef {
+                    name,
+                    mode: mode.clone(),
+                    value: value.clone(),
+                    span: Span::new(self.source, name_span.start, value_span.end),
+                });
+            }
+            if self.at_comma() {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect_semicolon()?;
+        Ok(synonyms)
     }
 
     fn parse_signals(&mut self) -> Result<Vec<SignalDef>, Error> {
@@ -1226,6 +1342,7 @@ impl<'a> Parser<'a> {
                 exceptions,
                 constructor: false,
                 destructor: false,
+                reimplement: false,
                 declarations,
                 actions,
                 handler,
@@ -1345,9 +1462,10 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_component_attributes(&mut self) -> (bool, bool) {
+    fn parse_component_attributes(&mut self) -> (bool, bool, bool) {
         let mut constructor = false;
         let mut destructor = false;
+        let mut reimplement = false;
         loop {
             if self.at_keyword(Keyword::Constr) {
                 self.advance();
@@ -1355,13 +1473,16 @@ impl<'a> Parser<'a> {
             } else if self.at_keyword(Keyword::Destr) {
                 self.advance();
                 destructor = true;
+            } else if self.at_keyword(Keyword::Reimplement) {
+                self.advance();
+                reimplement = true;
             } else if self.at_keyword(Keyword::Inline) || self.at_keyword(Keyword::Simple) {
                 self.advance();
             } else {
                 break;
             }
         }
-        (constructor, destructor)
+        (constructor, destructor, reimplement)
     }
 
     fn parse_process(&mut self) -> Result<ProcessDef, Error> {
@@ -1408,7 +1529,7 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
-        let (constructor, destructor) = self.parse_component_attributes();
+        let (constructor, destructor, reimplement) = self.parse_component_attributes();
 
         self.expect_semicolon()?;
         let declarations = self.parse_declarations(false, false)?;
@@ -1438,6 +1559,7 @@ impl<'a> Parser<'a> {
             exceptions,
             constructor,
             destructor,
+            reimplement,
             declarations,
             actions,
             handler,
@@ -1452,7 +1574,7 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
-        let (constructor, destructor) = self.parse_component_attributes();
+        let (constructor, destructor, reimplement) = self.parse_component_attributes();
 
         self.expect_keyword(Keyword::End)?;
         if let Some(TokenKind::Identifier(trailing)) = self.kind() {
@@ -1473,6 +1595,7 @@ impl<'a> Parser<'a> {
             exceptions,
             constructor,
             destructor,
+            reimplement,
             span: Span::new(self.source, start.start, end.end),
         })
     }
@@ -1569,6 +1692,40 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_mode_ref(&mut self) -> Result<ModeRef, Error> {
+        if self.at_keyword(Keyword::Range) {
+            let start = self.current_span();
+            self.advance();
+            self.expect_lparen()?;
+            let low = self.parse_mode_integer()?;
+            self.expect_colon()?;
+            let high = self.parse_mode_integer()?;
+            self.expect_rparen()?;
+            if low > high {
+                return Err(Error::coded(
+                    "E0205",
+                    start,
+                    "RANGE lower bound is greater than its upper bound",
+                ));
+            }
+            return Ok(ModeRef {
+                name: "RANGE".to_owned(),
+                arrays: Vec::new(),
+                string_length: None,
+                varying: false,
+                access: false,
+                access_wide: false,
+                powerset: false,
+                reference: false,
+                row: false,
+                element_reference: false,
+                element_row: false,
+                buffer_element: None,
+                access_indexed: false,
+                access_index: None,
+                range: Some(ArrayBounds { low, high }),
+                span: Span::new(self.source, start.start, self.current_span().start),
+            });
+        }
         if self.at_keyword(Keyword::Access) {
             let start = self.current_span();
             self.advance();
@@ -1618,6 +1775,7 @@ impl<'a> Parser<'a> {
                 string_length: None,
                 varying: false,
                 access: true,
+                range: None,
                 access_wide: record.name == "WCHARS",
                 powerset: false,
                 reference: false,
@@ -1651,6 +1809,7 @@ impl<'a> Parser<'a> {
                 string_length: None,
                 varying: false,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: true,
                 reference: false,
@@ -1711,6 +1870,7 @@ impl<'a> Parser<'a> {
                 string_length: element.string_length,
                 varying: element.varying,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: element.powerset,
                 reference: false,
@@ -1774,6 +1934,7 @@ impl<'a> Parser<'a> {
                 string_length: length,
                 varying,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: false,
                 reference: false,
@@ -1833,6 +1994,7 @@ impl<'a> Parser<'a> {
                 string_length: Some(length as usize),
                 varying: true,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: false,
                 reference: false,
@@ -1870,6 +2032,7 @@ impl<'a> Parser<'a> {
                 string_length: length,
                 varying: false,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: false,
                 reference: false,
@@ -1902,6 +2065,7 @@ impl<'a> Parser<'a> {
                 string_length: length,
                 varying: false,
                 access: false,
+                range: None,
                 access_wide: false,
                 powerset: false,
                 reference: false,
@@ -1946,6 +2110,7 @@ impl<'a> Parser<'a> {
             string_length: None,
             varying: false,
             access: false,
+            range: None,
             access_wide: false,
             powerset: false,
             reference: false,
@@ -1971,6 +2136,22 @@ impl<'a> Parser<'a> {
         };
         let value = match &token.kind {
             TokenKind::Integer { value, .. } => *value,
+            TokenKind::Identifier(name) => {
+                let value = self
+                    .constants
+                    .iter()
+                    .rev()
+                    .find_map(|scope| scope.get(name).copied())
+                    .ok_or_else(|| self.expected("an integer array bound"))?;
+                self.advance();
+                return if negative {
+                    value
+                        .checked_neg()
+                        .ok_or_else(|| self.error_here_code("E0205", "array bound is out of range"))
+                } else {
+                    Ok(value)
+                };
+            }
             _ => return Err(self.expected("an integer array bound")),
         };
         self.advance();
@@ -3069,7 +3250,14 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Identifier(_) => {
-                let (name, name_span) = self.expect_identifier()?;
+                let (mut name, mut name_span) = self.expect_identifier()?;
+                while matches!(self.kind(), Some(TokenKind::Bang)) {
+                    self.advance();
+                    let (part, part_span) = self.expect_identifier()?;
+                    name.push('!');
+                    name.push_str(&part);
+                    name_span = Span::new(self.source, name_span.start, part_span.end);
+                }
                 if name == "NULL" && !self.at_lparen() {
                     return Ok(Expr::Null { span });
                 }

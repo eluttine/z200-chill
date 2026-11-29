@@ -1,0 +1,4 @@
+M: MODULE
+  P: PROC() REIMPLEMENT;
+  END P;
+END M;

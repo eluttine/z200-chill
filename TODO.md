@@ -47,6 +47,27 @@ subset and exercise the same typed information the LLVM backend will need.
 - [x] Reduce the exported runtime ABI to generated-code operations and replace direct
       global-state access with accessor functions.
 - [ ] Freeze the exported runtime ABI and optionally add a shared-library form.
+- [x] Parse, normalize, and register top-level `SYNMODE`/`NEWMODE` program units;
+      the interpreter executes top-level module-mode objects and methods.
+- [x] Parse `SYN` declarations, evaluate integer constant synonyms in expressions and
+      static array/`RANGE` bounds, and lower them as literals in all backends.
+- [x] Implement `RANGE(low:high)` typing and interpreter runtime bounds checks.
+- [x] Implement structure literals in field order across the checker, interpreter,
+      C backend, and LLVM backend.
+- [x] Add C backend runtime bounds checks for variable, field, initializer, and
+      procedure-result storage.
+- [ ] Add C backend range-valued procedure argument checks.
+- [x] Add LLVM `RANGE` runtime checks, arguments, and procedure-result checks.
+- [x] Implement `REIMPLEMENT` dispatch and base-mode `Base!Proc(...)` calls in the
+      interpreter, including inherited procedure lookup and state propagation.
+- [ ] Implement `REIMPLEMENT`/base-mode dispatch in the C and LLVM backends.
+- [ ] Implement non-integer `SYN` constants.
+- [x] Normalize and pair top-level module/region mode SPEC/BODY units, register them in
+      a program-global mode scope, and accept `SEIZE` of globally visible modes in the
+      checker.
+- [x] Execute top-level module-mode objects, state initializers, and method dispatch in
+      the interpreter, including inherited modes.
+- [ ] Implement top-level mode objects and method dispatch in the C and LLVM backends.
 
 ## 2. C backend stop line
 
@@ -99,9 +120,38 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
 
 ## 4. LLVM roadmap after handoff
 
-- [ ] LLVM target skeleton and C ABI shim.
-- [ ] Scalar modes, variables, expressions, calls, `IF`/`DO`/`CASE`.
-- [ ] Arrays, slices, structures, strings, powersets, references, text.
+- [x] LLVM target skeleton using textual LLVM IR and `clang`.
+- [x] Scalar modes, variables, expressions, calls, procedures, `IF`/`DO`, assertions,
+      and simple output.
+- [x] `CASE` with multiple selectors and typed labels.
+- [x] LLVM scalar runtime ABI linkage for checked arithmetic, division/modulo, and
+      assertion failures.
+- [x] LLVM strings: assignment, concatenation, comparison, string arrays, and
+      `READLINE`.
+- [x] LLVM one- and multidimensional arrays with literals, indexing, copying, and
+      bounds checks.
+- [x] LLVM named structures, nested fields, structure parameters/results, and arrays of
+      structures.
+- [x] LLVM constant-bound one- and multidimensional array slices and slice
+      assignment, including string and structure elements.
+- [x] LLVM references: address-of, dereference reads/writes, field/index selection
+      through references, `NULL` comparison, null checks, and `REF` parameters/results.
+- [x] LLVM string ownership cleanup for locals, temporaries, string arrays, procedure
+      results, module globals, labelled exits, and loop exits.
+- [x] LLVM structure-field string ownership for field, whole-structure, and element
+      assignment, scope cleanup, array elements, and references.
+- [x] LLVM dynamic one-dimensional slices: runtime bounds and length checks,
+      dynamic slice assignment targets, slice/array equality, and slices passed as
+      array arguments.
+- [x] LLVM array results through a caller-provided result buffer, and array literals
+      as procedure arguments.
+- [x] LLVM structure parameters and results with owned string fields.
+- [x] LLVM `OUT`, `INOUT`, and `LOC` parameter passing for scalar, string,
+      structure, and array modes.
+- [x] LLVM structure equality and arrays of structures with owned string fields,
+      including local/global cleanup and slice equality.
+- [ ] LLVM exception-frame integration.
+- [ ] Arrays, slices, structures, strings, powersets, text.
 - [ ] Module linking, grants, and package ABI.
 - [ ] Exception frames and runtime range/overflow checks.
 - [ ] Moreta object layout, constructors/destructors, methods, and visibility.
@@ -114,6 +164,10 @@ Start the LLVM backend when these are true, rather than waiting for every C feat
 The interpreter remains the reference while native work proceeds.
 
 - [ ] Full coroutine-based main-process termination semantics.
+- [ ] Scheduler: starting a process that immediately delays must not prevent the main
+      process from starting later processes before deadlock is reported.
+- [x] Release region/object locks and commit/reload object state around cooperative
+      `DELAY` inside region-mode procedures.
 - [ ] Arrays of references, nested references, and remaining reference-to-sub-location
       cases that are still deferred.
 - [ ] Moreta task/region object modes and generic region/process templates.

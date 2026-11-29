@@ -38,8 +38,19 @@ where
             run_package(Path::new(&target))
         }
         Some("compile") => {
-            let target = args.next().unwrap_or_else(|| ".".to_owned());
-            compile_package(Path::new(&target))
+            let mut llvm = false;
+            let mut target = None;
+            for arg in args {
+                if arg == "--llvm" {
+                    llvm = true;
+                } else if target.is_none() {
+                    target = Some(arg);
+                } else {
+                    eprintln!("error: unexpected compile argument `{arg}`");
+                    return 2;
+                }
+            }
+            compile_package(Path::new(target.as_deref().unwrap_or(".")), llvm)
         }
         Some("grant") | Some("build") => {
             let target = args.next().unwrap_or_else(|| ".".to_owned());
@@ -77,8 +88,8 @@ fn run_package(target: &Path) -> i32 {
     }
 }
 
-fn compile_package(target: &Path) -> i32 {
-    match compile_impl(target) {
+fn compile_package(target: &Path, llvm: bool) -> i32 {
+    match compile_impl(target, llvm) {
         Ok(path) => {
             println!("wrote {}", path.display());
             0
@@ -90,7 +101,7 @@ fn compile_package(target: &Path) -> i32 {
     }
 }
 
-fn compile_impl(target: &Path) -> Result<PathBuf, String> {
+fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
     let package = load_package(target, false)?;
     let check = sema::analyze_with_externals(
         &package.program,
@@ -110,6 +121,47 @@ fn compile_impl(target: &Path) -> Result<PathBuf, String> {
         .iter()
         .map(|interface| interface.modes.clone())
         .collect();
+    let out_dir = package.package_dir.join("target").join("z200c");
+    let runtime_lib = prepare_native_runtime(&out_dir)?;
+
+    if llvm {
+        let llvm_source = crate::llvm_backend::generate(
+            &package.program,
+            &check,
+            &package.manifest.package.name,
+            &info.modes,
+            &module_modes,
+        )?;
+        let llvm_path = out_dir.join(format!("{}.ll", package.manifest.package.name));
+        std::fs::write(&llvm_path, llvm_source).map_err(|error| {
+            format!(
+                "error[E0600]: cannot write {}: {error}",
+                llvm_path.display()
+            )
+        })?;
+        let binary = out_dir.join(format!("{}-llvm", package.manifest.package.name));
+        let compiler = std::env::var("Z200C_LLVM_CC")
+            .or_else(|_| std::env::var("CLANG"))
+            .unwrap_or_else(|_| "clang".to_owned());
+        let output = std::process::Command::new(&compiler)
+            .arg("-O2")
+            .arg("-o")
+            .arg(&binary)
+            .arg(&llvm_path)
+            .arg(&runtime_lib)
+            .output()
+            .map_err(|error| {
+                format!("error[E0600]: cannot run LLVM compiler `{compiler}`: {error}")
+            })?;
+        if !output.status.success() {
+            return Err(format!(
+                "error[E0601]: LLVM compilation failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        return Ok(binary);
+    }
+
     let c_source = crate::backend::generate(
         &package.program,
         &check,
@@ -118,16 +170,48 @@ fn compile_impl(target: &Path) -> Result<PathBuf, String> {
         &info.modes,
         &module_modes,
     )?;
-    let out_dir = package.package_dir.join("target").join("z200c");
-    std::fs::create_dir_all(&out_dir).map_err(|error| {
+    let c_path = out_dir.join(format!("{}.c", package.manifest.package.name));
+    std::fs::write(&c_path, c_source)
+        .map_err(|error| format!("error[E0600]: cannot write {}: {error}", c_path.display()))?;
+    let binary = out_dir.join(format!(
+        "{}{}",
+        package.manifest.package.name,
+        std::env::consts::EXE_SUFFIX
+    ));
+    let compiler = c_compiler();
+    let output = std::process::Command::new(&compiler)
+        .arg("-std=c11")
+        .arg("-O2")
+        .arg("-Wall")
+        .arg("-Wextra")
+        .arg("-o")
+        .arg(&binary)
+        .arg(&c_path)
+        .arg(&runtime_lib)
+        .output()
+        .map_err(|error| format!("error[E0600]: cannot run C compiler `{compiler}`: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "error[E0601]: C compilation failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(binary)
+}
+
+fn c_compiler() -> String {
+    std::env::var("Z200C_CC")
+        .or_else(|_| std::env::var("CC"))
+        .unwrap_or_else(|_| "cc".to_owned())
+}
+
+fn prepare_native_runtime(out_dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(out_dir).map_err(|error| {
         format!(
             "error[E0600]: cannot create output directory {}: {error}",
             out_dir.display()
         )
     })?;
-    let c_path = out_dir.join(format!("{}.c", package.manifest.package.name));
-    std::fs::write(&c_path, c_source)
-        .map_err(|error| format!("error[E0600]: cannot write {}: {error}", c_path.display()))?;
     let runtime_path = out_dir.join("z200rt.h");
     std::fs::write(&runtime_path, crate::backend::RUNTIME_HEADER).map_err(|error| {
         format!(
@@ -142,20 +226,7 @@ fn compile_impl(target: &Path) -> Result<PathBuf, String> {
             runtime_source_path.display()
         )
     })?;
-    let binary = out_dir.join(format!(
-        "{}{}",
-        package.manifest.package.name,
-        std::env::consts::EXE_SUFFIX
-    ));
-    let compiler = std::env::var("Z200C_CC")
-        .or_else(|_| std::env::var("CC"))
-        .unwrap_or_else(|_| {
-            if cfg!(windows) {
-                "gcc".to_owned()
-            } else {
-                "cc".to_owned()
-            }
-        });
+    let compiler = c_compiler();
     let runtime_object_path = out_dir.join("z200rt.o");
     let runtime_lib_path = out_dir.join("libz200rt.a");
     let output = std::process::Command::new(&compiler)
@@ -175,7 +246,6 @@ fn compile_impl(target: &Path) -> Result<PathBuf, String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-
     let archiver = std::env::var("Z200C_AR")
         .or_else(|_| std::env::var("AR"))
         .unwrap_or_else(|_| "ar".to_owned());
@@ -191,25 +261,7 @@ fn compile_impl(target: &Path) -> Result<PathBuf, String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-
-    let output = std::process::Command::new(&compiler)
-        .arg("-std=c11")
-        .arg("-O2")
-        .arg("-Wall")
-        .arg("-Wextra")
-        .arg("-o")
-        .arg(&binary)
-        .arg(&c_path)
-        .arg(&runtime_lib_path)
-        .output()
-        .map_err(|error| format!("error[E0600]: cannot run C compiler `{compiler}`: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "error[E0601]: C compilation failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    Ok(binary)
+    Ok(runtime_lib_path)
 }
 
 fn grant_package(target: &Path) -> i32 {
@@ -332,6 +384,7 @@ struct LoadedPackage {
 struct Loader {
     source_map: SourceMap,
     modules: Vec<crate::ast::Module>,
+    mode_declarations: Vec<crate::ast::ModeDefinition>,
     package_dirs: Vec<std::path::PathBuf>,
     package_pieces: Vec<std::collections::HashMap<String, std::path::PathBuf>>,
     piece_visiting: HashSet<std::path::PathBuf>,
@@ -360,6 +413,7 @@ fn load_package(target: &Path, link_grant_sources: bool) -> Result<LoadedPackage
     let mut loader = Loader {
         source_map: SourceMap::default(),
         modules: Vec::new(),
+        mode_declarations: Vec::new(),
         package_dirs: Vec::new(),
         package_pieces: Vec::new(),
         piece_visiting: HashSet::new(),
@@ -380,6 +434,7 @@ fn load_package(target: &Path, link_grant_sources: bool) -> Result<LoadedPackage
         token_count: loader.token_count,
         program: Program {
             modules: loader.modules,
+            mode_declarations: loader.mode_declarations,
             remotes: Vec::new(),
             generic_modules: Vec::new(),
             generic_module_instances: Vec::new(),
@@ -418,6 +473,7 @@ fn load_script(target: &Path) -> Result<LoadedPackage, String> {
     let mut loader = Loader {
         source_map: SourceMap::default(),
         modules: Vec::new(),
+        mode_declarations: Vec::new(),
         package_dirs: vec![package_dir.clone()],
         package_pieces: vec![std::collections::HashMap::new()],
         piece_visiting: HashSet::new(),
@@ -438,6 +494,7 @@ fn load_script(target: &Path) -> Result<LoadedPackage, String> {
         token_count: loader.token_count,
         program: Program {
             modules: loader.modules,
+            mode_declarations: loader.mode_declarations,
             remotes: Vec::new(),
             generic_modules: Vec::new(),
             generic_module_instances: Vec::new(),
@@ -549,11 +606,12 @@ impl Loader {
             self.source_map
                 .format_diagnostic(error.code, error.span, &error.message)
         })?;
-        let mut modules = self.expand_program(program, path, package, package_name)?;
+        let (mut modules, modes) = self.expand_program(program, path, package, package_name)?;
         for module in &mut modules {
             assign_package(module, package, package_name);
         }
         self.modules.extend(modules);
+        self.mode_declarations.extend(modes);
         Ok(())
     }
 
@@ -563,19 +621,20 @@ impl Loader {
         containing: &Path,
         package: usize,
         package_name: &str,
-    ) -> Result<Vec<crate::ast::Module>, String> {
+    ) -> Result<(Vec<crate::ast::Module>, Vec<crate::ast::ModeDefinition>), String> {
         let program = crate::program::normalize(&program).map_err(|error| {
             self.source_map
                 .format_diagnostic(error.code, error.span, &error.message)
         })?;
         let mut modules = program.modules;
+        let modes = program.mode_declarations;
         for module in &mut modules {
             self.expand_module_contexts(module, containing, package)?;
         }
         for remote in program.remotes {
             modules.extend(self.expand_remote(remote, containing, package, package_name)?);
         }
-        Ok(modules)
+        Ok((modules, modes))
     }
 
     fn expand_module_contexts(
@@ -800,9 +859,9 @@ impl Loader {
                     canonical.display()
                 ));
             }
-            if piece.modules.len() != 1 {
+            if piece.modules.len() != 1 || !piece.mode_declarations.is_empty() {
                 return Err(format!(
-                    "error[E0700]: piece {} must contain exactly one program unit",
+                    "error[E0700]: piece {} must contain exactly one module program unit",
                     canonical.display()
                 ));
             }
@@ -1025,7 +1084,8 @@ fn print_help() {
 Usage:
   z200c check [path]    Parse and mode-check a package
   z200c run [path]      Execute a package
-  z200c compile [path]  Compile a supported subset to a native executable
+  z200c compile [--llvm] [path]
+                        Compile a supported subset with the C or LLVM backend
   z200c grant [path]    Parse, check, and write the package grant file
   z200c build [path]    Alias for `grant`
   z200c --version

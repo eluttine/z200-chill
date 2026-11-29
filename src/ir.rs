@@ -127,6 +127,15 @@ pub enum Expr {
         ty: Option<Type>,
         span: Span,
     },
+    BaseCall {
+        mode: Type,
+        name: String,
+        args: Vec<Node>,
+        passing: Vec<Passing>,
+        targets: Vec<Option<AssignTarget>>,
+        ty: Option<Type>,
+        span: Span,
+    },
     Unary {
         op: UnaryOp,
         operand: Node,
@@ -180,6 +189,11 @@ pub enum Expr {
         source: Option<String>,
         source_ref: Option<Node>,
         ty: Option<Type>,
+        span: Span,
+    },
+    StructLiteral {
+        values: Vec<Node>,
+        ty: Type,
         span: Span,
     },
     ArrayLiteral {
@@ -271,6 +285,7 @@ impl Expr {
             | Self::SetValue { span, .. }
             | Self::Conversion { span, .. }
             | Self::Call { span, .. }
+            | Self::BaseCall { span, .. }
             | Self::Unary { span, .. }
             | Self::Binary { span, .. }
             | Self::Field { span, .. }
@@ -279,6 +294,7 @@ impl Expr {
             | Self::TextIo { span, .. }
             | Self::TextIndex { span, .. }
             | Self::TextSub { span, .. }
+            | Self::StructLiteral { span, .. }
             | Self::ArrayLiteral { span, .. }
             | Self::MultiArrayLiteral { span, .. }
             | Self::ArraySlice { span, .. }
@@ -317,6 +333,7 @@ impl Expr {
             | Self::Field { ty, .. }
             | Self::Index { ty, .. } => Some(*ty),
             Self::MultiArrayLiteral { array, .. } => Some(Type::MultiArray(*array)),
+            Self::StructLiteral { ty, .. } => Some(*ty),
             Self::ArrayLiteral { array, .. }
             | Self::ArraySlice { array, .. }
             | Self::LabelledArrayLiteral { array, .. } => Some(Type::Array(*array)),
@@ -328,6 +345,7 @@ impl Expr {
             Self::PowerSetLiteral { ty, .. } => Some(*ty),
             Self::MethodCall { ty, .. } => *ty,
             Self::Call { ty, .. }
+            | Self::BaseCall { ty, .. }
             | Self::Builtin { ty, .. }
             | Self::Association { ty, .. }
             | Self::TextIndex { ty, .. }
@@ -373,6 +391,7 @@ pub enum AssignTarget {
         name: String,
         source: crate::types::MultiArrayType,
         result: crate::types::MultiArrayType,
+        span: Span,
     },
     Deref {
         reference: Node,
@@ -644,6 +663,19 @@ pub fn lower(program: &Program, check: &CheckResult) -> Result<Lowered, Error> {
     for module in &program.modules {
         lowerer.lower_module(module)?;
     }
+    for mode_def in &program.mode_declarations {
+        if let crate::ast::ModeDefinitionBody::Moreta {
+            declarations,
+            invariant,
+            ..
+        } = &mode_def.body
+        {
+            lowerer.lower_declarations(declarations)?;
+            if let Some(invariant) = invariant {
+                lowerer.lower_expr(invariant)?;
+            }
+        }
+    }
 
     Ok(Lowered {
         exprs: lowerer.exprs,
@@ -672,6 +704,7 @@ impl Lowerer<'_> {
     fn lower_declarations(&mut self, declarations: &[Declaration]) -> Result<(), Error> {
         for declaration in declarations {
             match declaration {
+                Declaration::Synonym(_) => {}
                 Declaration::Var(vars) => {
                     for var in vars {
                         if let Some(init) = &var.init {
@@ -1213,6 +1246,7 @@ impl Lowerer<'_> {
                     name: name.clone(),
                     source: *source,
                     result: *result,
+                    span: *span,
                 })
             }
             AstExpr::ArraySlice {
@@ -1329,6 +1363,33 @@ impl Lowerer<'_> {
                         .collect::<Result<Vec<_>, Error>>()?;
                     Rc::new(Expr::Call {
                         name: name.clone(),
+                        args,
+                        passing: signature.passing.clone(),
+                        targets,
+                        ty,
+                        span,
+                    })
+                }
+                Some(ApplyResolution::BaseProcedure {
+                    mode,
+                    name: component,
+                    signature,
+                }) => {
+                    let targets = signature
+                        .passing
+                        .iter()
+                        .zip(ast_args)
+                        .map(|(passing, arg)| {
+                            if *passing == Passing::In {
+                                Ok(None)
+                            } else {
+                                Ok(Some(self.lower_target(arg)?))
+                            }
+                        })
+                        .collect::<Result<Vec<_>, Error>>()?;
+                    Rc::new(Expr::BaseCall {
+                        mode: *mode,
+                        name: component.clone(),
                         args,
                         passing: signature.passing.clone(),
                         targets,
@@ -1574,6 +1635,9 @@ impl Lowerer<'_> {
                 Some(ApplyResolution::SetElement { .. }) => {
                     return Err(Error::new(span, "internal: set element used as a call"));
                 }
+                Some(ApplyResolution::Synonym { .. }) => {
+                    return Err(Error::new(span, "internal: synonym used as a call"));
+                }
                 Some(ApplyResolution::Method { .. }) => {
                     return Err(Error::new(span, "internal: method call used as an apply"));
                 }
@@ -1754,6 +1818,15 @@ impl Lowerer<'_> {
                 {
                     Rc::new(Expr::SetValue {
                         value: *value,
+                        ty: *ty,
+                        span,
+                    })
+                } else if let Some(ApplyResolution::Synonym { ty, value }) =
+                    self.check.resolutions.get(&span)
+                {
+                    Rc::new(Expr::Integer {
+                        value: *value,
+                        base: 10,
                         ty: *ty,
                         span,
                     })
@@ -1973,6 +2046,19 @@ impl Lowerer<'_> {
                         array,
                         span,
                     }));
+                }
+                if matches!(checked, Type::Struct(_)) {
+                    let values = elements
+                        .iter()
+                        .map(|element| self.lower_expr(&element.value))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let lowered = Rc::new(Expr::StructLiteral {
+                        values,
+                        ty: checked,
+                        span,
+                    });
+                    self.exprs.insert(&lowered);
+                    return Ok(lowered);
                 }
                 let Type::Array(array) = checked else {
                     return Err(Error::new(

@@ -205,7 +205,8 @@ fields), whole-value assignment with copy semantics, `IN` parameters, results, a
 initialization from another structure value. Fields start undefined and reading one
 before assignment is an error. Equality and inequality are defined recursively for
 values of the same structure mode (§5.3.5); ordering comparisons remain undefined for
-structures. There are no structure literals in the v0 subset.
+structures. Structure literals are written in field order, e.g. `[10, TRUE, "name"]`,
+and are supported by the interpreter and both native backends.
 
 For `v0`, assign the implementation-defined integer mode names directly rather than
 requiring the user to write `NEWMODE` declarations.
@@ -860,6 +861,23 @@ A complete CHILL program is a list of program units (modules, regions, spec modu
 generic declarations) considered to be enclosed in an **imaginary outermost process**.
 Module-level actions execute when that reach is entered. There is no `main` function in
 the language.
+
+Top-level `SYNMODE`/`NEWMODE` program units are normalized, SPEC/BODY pairs are merged,
+and the resulting modes are registered in a program-global mode scope visible to all
+modules. `z200c check` accepts these definitions, including `SEIZE` of a globally
+visible mode. The interpreter now executes top-level module-mode objects, their state
+initializers, and method dispatch, including inherited modes. The C and LLVM backends
+still reject top-level mode execution until their object dispatch is implemented.
+
+Integer `SYN name [mode] = constant;` declarations are evaluated by the checker and
+usable in expressions and in static array bounds. `RANGE(low:high)` is supported by the
+checker and the interpreter, including runtime `RANGEFAIL` checks on assignment. The C
+backend emits the same checks for variable, field, initializer, and procedure-result
+storage; range-valued arguments and LLVM range storage still defer these checks.
+Non-integer synonym values remain unsupported. The interpreter implements
+`REIMPLEMENT` dispatch and base-mode calls such as `Base!Push(x)`, including propagation
+of base-method state changes back to the derived method scope. Native backends still
+reject base-mode calls and reimplemented object dispatch.
 
 ---
 

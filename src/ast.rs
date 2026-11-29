@@ -3,6 +3,8 @@ use crate::lexer::Span;
 #[derive(Debug, Clone)]
 pub struct Program {
     pub modules: Vec<Module>,
+    /// Top-level `SYNMODE`/`NEWMODE` program units.
+    pub mode_declarations: Vec<ModeDefinition>,
     /// Remote program units parsed from `REMOTE`/`SPEC REMOTE`.
     pub remotes: Vec<RemoteUnit>,
     pub generic_modules: Vec<GenericModuleTemplate>,
@@ -151,6 +153,16 @@ pub enum Declaration {
     GenericProcessInstance(GenericProcessInstance),
     /// `SIGNAL name [= (modes)];`
     Signal(Vec<SignalDef>),
+    /// `SYN name [mode] = constant;`
+    Synonym(Vec<SynonymDef>),
+}
+
+#[derive(Debug, Clone)]
+pub struct SynonymDef {
+    pub name: String,
+    pub mode: Option<ModeRef>,
+    pub value: Expr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -194,6 +206,7 @@ pub struct GenericProcInstance {
 #[derive(Debug, Clone)]
 pub struct ModeDefinition {
     pub name: String,
+    pub is_synmode: bool,
     pub body: ModeDefinitionBody,
     pub span: Span,
 }
@@ -259,6 +272,7 @@ pub struct ProcSignature {
     pub exceptions: Vec<String>,
     pub constructor: bool,
     pub destructor: bool,
+    pub reimplement: bool,
     pub span: Span,
 }
 
@@ -362,6 +376,8 @@ pub struct ModeRef {
     pub access_indexed: bool,
     /// Literal index range for an indexed ACCESS mode, if specified.
     pub access_index: Option<ArrayBounds>,
+    /// `RANGE(low:high)` bounds, when this is a range mode reference.
+    pub range: Option<ArrayBounds>,
     /// True when ACCESS uses a WCHARS record mode.
     pub access_wide: bool,
     pub span: Span,
@@ -415,6 +431,7 @@ pub struct ProcDef {
     pub exceptions: Vec<String>,
     pub constructor: bool,
     pub destructor: bool,
+    pub reimplement: bool,
     pub declarations: Vec<Declaration>,
     pub actions: Vec<Action>,
     pub handler: Option<Handler>,

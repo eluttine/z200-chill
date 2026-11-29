@@ -1,0 +1,8 @@
+SYNMODE Top = MODULE SPEC
+  SYN N = 5;
+  DCL x RANGE(0:N);
+END Top;
+
+M: MODULE
+  DCL y RANGE(-2:2);
+END M;

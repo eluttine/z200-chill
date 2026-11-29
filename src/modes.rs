@@ -184,6 +184,55 @@ impl ModeTable {
         })
     }
 
+    pub fn moreta_component_inherited(&self, id: MoretaId, name: &str) -> Option<&MoretaComponent> {
+        if let Some(component) = self.moreta_component(id, name) {
+            return Some(component);
+        }
+        for base in &self.get_moreta(id).bases {
+            if let Some(component) = self.moreta_component_inherited(*base, name) {
+                return Some(component);
+            }
+        }
+        None
+    }
+
+    pub fn moreta_var_inherited(&self, id: MoretaId, name: &str) -> Option<Type> {
+        match self.moreta_component_inherited(id, name)? {
+            MoretaComponent::Var { ty, .. } => Some(*ty),
+            _ => None,
+        }
+    }
+
+    pub fn moreta_mode_inherited(&self, id: MoretaId, name: &str) -> Option<Type> {
+        match self.moreta_component_inherited(id, name)? {
+            MoretaComponent::Mode { ty, .. } => Some(*ty),
+            _ => None,
+        }
+    }
+
+    pub fn moreta_proc_inherited(
+        &self,
+        id: MoretaId,
+        name: &str,
+    ) -> Option<(ProcType, crate::lexer::Span)> {
+        match self.moreta_component_inherited(id, name)? {
+            MoretaComponent::Proc {
+                signature, span, ..
+            } => Some((signature.clone(), *span)),
+            _ => None,
+        }
+    }
+
+    pub fn moreta_is_base_of(&self, current: MoretaId, candidate: MoretaId) -> bool {
+        if current == candidate {
+            return true;
+        }
+        self.get_moreta(current)
+            .bases
+            .iter()
+            .any(|base| self.moreta_is_base_of(*base, candidate))
+    }
+
     pub fn moreta_proc(&self, id: MoretaId, name: &str) -> Option<(ProcType, crate::lexer::Span)> {
         match self.moreta_component(id, name)? {
             MoretaComponent::Proc {

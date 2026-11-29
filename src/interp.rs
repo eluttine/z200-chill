@@ -12,6 +12,7 @@ use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,8 +390,9 @@ pub fn run_checked(
         nested_scopes: HashMap::new(),
         exprs: lowered.exprs,
         bodies: lowered.bodies,
-        refs: Vec::new(),
-        ref_allocated: Vec::new(),
+        refs: Rc::new(RefCell::new(Vec::new())),
+        ref_allocated: Rc::new(RefCell::new(Vec::new())),
+        event_cells: Rc::new(RefCell::new(HashMap::new())),
         self_cells: Vec::new(),
         self_modes: Vec::new(),
     };
@@ -483,7 +485,10 @@ enum CallArgument {
 #[derive(Debug, Clone, PartialEq)]
 enum Value {
     Undefined,
-    Int { value: i128, kind: Option<IntKind> },
+    Int {
+        value: i128,
+        kind: Option<IntKind>,
+    },
     Float(f64),
     Bool(bool),
     Char(char),
@@ -494,8 +499,14 @@ enum Value {
     Time(i128),
     Ref(Option<usize>),
     Struct(Vec<(String, Value)>),
-    Moreta(Vec<(String, Value)>),
-    Array { low: i128, values: Vec<Value> },
+    Moreta {
+        id: usize,
+        components: Vec<(String, Value)>,
+    },
+    Array {
+        low: i128,
+        values: Vec<Value>,
+    },
     Set(i128),
     PowerSet(std::collections::BTreeSet<i128>),
     Association(Option<Rc<RefCell<AssociationState>>>),
@@ -601,6 +612,8 @@ impl Var {
 }
 
 type VarCell = Rc<RefCell<Var>>;
+type ObjectEventKey = (usize, String);
+type EventCells = Rc<RefCell<HashMap<ObjectEventKey, VarCell>>>;
 
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -1258,8 +1271,9 @@ struct Interpreter<'a> {
     scheduler: Rc<RefCell<ScheduleState>>,
     exprs: ir::ExprTable,
     bodies: ir::BodyTable,
-    refs: Vec<Option<RefSlot>>,
-    ref_allocated: Vec<bool>,
+    refs: Rc<RefCell<Vec<Option<RefSlot>>>>,
+    ref_allocated: Rc<RefCell<Vec<bool>>>,
+    event_cells: EventCells,
     self_cells: Vec<VarCell>,
     self_modes: Vec<types::MoretaId>,
 }
@@ -1496,6 +1510,13 @@ impl<'a> Interpreter<'a> {
                 for name in &visibility.names {
                     let (source, local) = program::seize_name(name, &visibility.prefix)
                         .map_err(|message| Error::coded("E0500", name.span, message))?;
+                    if program
+                        .mode_declarations
+                        .iter()
+                        .any(|mode| mode.name == source.name || mode.name == local)
+                    {
+                        continue;
+                    }
                     let export =
                         program::resolve_export(&self.exports, &source, package_name, module_name)
                             .map_err(|message| Error::coded("E0500", name.span, message))?;
@@ -1682,7 +1703,10 @@ impl<'a> Interpreter<'a> {
                 components.push((name.clone(), value));
             }
         }
-        Ok(Value::Moreta(components))
+        Ok(Value::Moreta {
+            id: next_object_id(),
+            components,
+        })
     }
 
     fn initialize_declarations(&mut self, declarations: &[Declaration]) -> Result<(), Error> {
@@ -1716,9 +1740,23 @@ impl<'a> Interpreter<'a> {
         Ok(())
     }
 
+    fn add_moreta_mode_names(&self, id: types::MoretaId, mode_names: &mut HashMap<String, Type>) {
+        for component in &self.modes.get_moreta(id).components {
+            if let crate::modes::MoretaComponent::Mode { name, ty, .. } = component {
+                mode_names.insert(name.clone(), *ty);
+            }
+        }
+        for base in &self.modes.get_moreta(id).bases {
+            self.add_moreta_mode_names(*base, mode_names);
+        }
+    }
+
     fn declare_local(&mut self, declarations: &'a [Declaration]) -> Result<(), Error> {
         let module = self.active_module;
-        let mode_names = self.module_modes[module].clone();
+        let mut mode_names = self.module_modes[module].clone();
+        if let Some(id) = self.self_modes.last().copied() {
+            self.add_moreta_mode_names(id, &mut mode_names);
+        }
         let modes = Rc::clone(&self.modes);
         let scope = self.locals.last_mut().expect("local scope");
         declare_into_scope(scope, declarations, module, &mode_names, &modes, None)
@@ -1732,10 +1770,14 @@ impl<'a> Interpreter<'a> {
                 mode_names.insert(name.clone(), *ty);
             }
         }
+        if let Some(id) = self.self_modes.last().copied() {
+            self.add_moreta_mode_names(id, &mut mode_names);
+        }
         let modes = Rc::clone(&self.modes);
         let scope = self.locals.last_mut().expect("local scope");
         for declaration in declarations {
             match declaration {
+                Declaration::Synonym(_) => {}
                 Declaration::Var(vars) => {
                     for var in vars {
                         let ty = resolve_mode_with(&var.mode, &mode_names)?;
@@ -2083,11 +2125,14 @@ impl<'a> Interpreter<'a> {
                             ));
                         }
                     }
-                    let wake = if self.process_id == usize::MAX {
-                        self.wait_main_event(key, priority, self.deadline, *span)?
+                    let (held_objects, held_regions) = self.release_locks_for_delay();
+                    let wake_result = if self.process_id == usize::MAX {
+                        self.wait_main_event(key, priority, self.deadline, *span)
                     } else {
-                        cooperative_delay(key, priority, self.deadline)?
+                        cooperative_delay(key, priority, self.deadline)
                     };
+                    let wake = wake_result?;
+                    self.reacquire_locks_for_delay(&held_objects, &held_regions)?;
                     match wake {
                         ProcessInput::Timeout => return Ok(Flow::Timeout),
                         ProcessInput::Delay { .. } | ProcessInput::None => {}
@@ -4379,16 +4424,21 @@ impl<'a> Interpreter<'a> {
                                 "EMPTY: TERMINATE of NULL",
                             ));
                         };
-                        if !self.ref_allocated.get(*handle).copied().unwrap_or(false) {
+                        if !self
+                            .ref_allocated
+                            .borrow()
+                            .get(*handle)
+                            .copied()
+                            .unwrap_or(false)
+                        {
                             return Err(Error::coded(
                                 "E0507",
                                 *span,
                                 "TERMINATE requires an allocated reference value",
                             ));
                         }
-                        if let Some(RefSlot::Cell(cell)) =
-                            self.refs.get(*handle).and_then(Clone::clone)
-                        {
+                        let slot = self.refs.borrow().get(*handle).cloned().flatten();
+                        if let Some(RefSlot::Cell(cell)) = slot {
                             let (value, ty) = {
                                 let var = cell.borrow();
                                 (var.value.clone(), var.ty)
@@ -4410,7 +4460,7 @@ impl<'a> Interpreter<'a> {
                             }
                             write_var_value(&mut cell.borrow_mut(), Value::Undefined);
                         }
-                        if let Some(slot) = self.refs.get_mut(*handle) {
+                        if let Some(slot) = self.refs.borrow_mut().get_mut(*handle) {
                             *slot = None;
                         }
                         Ok(Value::Undefined)
@@ -4770,6 +4820,32 @@ impl<'a> Interpreter<'a> {
                     }
                 }
             }
+            ir::Expr::StructLiteral { values, ty, .. } => {
+                let Type::Struct(id) = ty else {
+                    return Err(Error::coded(
+                        "E0507",
+                        expr.span(),
+                        "structure literal has no structure mode",
+                    ));
+                };
+                let fields = self.modes.get(*id).fields.clone();
+                if values.len() != fields.len() {
+                    return Err(Error::coded(
+                        "E0507",
+                        expr.span(),
+                        "structure literal field count mismatch",
+                    ));
+                }
+                let mut lowered = Vec::with_capacity(values.len());
+                for (node, field) in values.iter().zip(fields) {
+                    let value = self.eval_ir(node)?;
+                    lowered.push((
+                        field.name.clone(),
+                        self.convert(value, field.ty, node.span())?,
+                    ));
+                }
+                Ok(Value::Struct(lowered))
+            }
             ir::Expr::ArrayLiteral { values, array, .. } => {
                 let element = array.element.ty();
                 let mut lowered = Vec::with_capacity(values.len());
@@ -5006,6 +5082,32 @@ impl<'a> Interpreter<'a> {
                 let (value, _) = self.expect_int(value, *span)?;
                 self.make_int(value, Some(*kind), *span)
             }
+            ir::Expr::BaseCall {
+                mode,
+                name,
+                args,
+                passing,
+                targets,
+                ty: _,
+                span,
+            } => {
+                let Type::Moreta(id) = mode else {
+                    return Err(Error::coded(
+                        "E0507",
+                        *span,
+                        "base call requires a module mode",
+                    ));
+                };
+                let Some(proc_def) = self.moreta_proc_def(*id, name) else {
+                    return Err(Error::coded(
+                        "E0505",
+                        *span,
+                        format!("unknown base-mode procedure `{name}`"),
+                    ));
+                };
+                let call_args = self.prepare_call_args(args, passing, targets, *span)?;
+                self.call_base_proc(*id, proc_def, call_args, *span)
+            }
             ir::Expr::Call {
                 name,
                 args,
@@ -5211,6 +5313,183 @@ impl<'a> Interpreter<'a> {
         Ok(call_args)
     }
 
+    fn moreta_proc_def(&self, id: types::MoretaId, name: &str) -> Option<&'a ProcDef> {
+        if let Some(declarations) = self.moreta_decls.get(&id) {
+            for declaration in declarations {
+                if let Declaration::Proc(proc_def) = declaration {
+                    if proc_def.name == name {
+                        return self.proc_defs.get(&proc_def.span).copied();
+                    }
+                }
+            }
+        }
+        for base in &self.modes.get_moreta(id).bases {
+            if let Some(proc_def) = self.moreta_proc_def(*base, name) {
+                return Some(proc_def);
+            }
+        }
+        None
+    }
+
+    fn call_base_proc(
+        &mut self,
+        id: types::MoretaId,
+        proc_def: &'a ProcDef,
+        args: Vec<CallArgument>,
+        span: Span,
+    ) -> Result<Value, Error> {
+        if self.depth >= 1024 {
+            return Err(Error::coded("E0506", span, "call depth limit exceeded"));
+        }
+        let object_cell = self
+            .self_cells
+            .last()
+            .cloned()
+            .ok_or_else(|| Error::coded("E0508", span, "base-mode call outside a method"))?;
+        let (object_id, components) = match &object_cell.borrow().value {
+            Value::Moreta { id, components } => (*id, components.clone()),
+            _ => {
+                return Err(Error::coded(
+                    "E0507",
+                    span,
+                    "base-mode call requires a module-mode object",
+                ))
+            }
+        };
+        self.self_cells.push(object_cell.clone());
+        self.self_modes.push(id);
+        self.locals.push(Scope::default());
+        self.call_bases.push(self.locals.len() - 1);
+        self.depth += 1;
+        {
+            let scope = self.locals.last_mut().expect("base method scope");
+            for component in &self.modes.get_moreta(id).components {
+                if let crate::modes::MoretaComponent::Var { name, ty, .. } = component {
+                    let value = components
+                        .iter()
+                        .find(|(component, _)| component == name)
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or_else(|| default_value(&self.modes, *ty));
+                    scope
+                        .vars
+                        .insert(name.clone(), Rc::new(RefCell::new(Var::new(*ty, value))));
+                }
+            }
+        }
+        let outcome = self.call_proc_inner(proc_def, args, span);
+        self.depth -= 1;
+        self.call_bases.pop();
+        let updated = if outcome.is_ok() {
+            let mut updated = components;
+            let scope = self.locals.last().expect("base method scope");
+            for (name, value) in &mut updated {
+                if let Some(cell) = scope.vars.get(name) {
+                    *value = cell.borrow().value.clone();
+                }
+            }
+            Some(Value::Moreta {
+                id: object_id,
+                components: updated,
+            })
+        } else {
+            None
+        };
+        self.locals.pop();
+        self.self_cells.pop();
+        self.self_modes.pop();
+        if let Some(updated) = updated {
+            if let Value::Moreta { components, .. } = &updated {
+                if let Some(scope_index) = self.call_bases.last().copied() {
+                    let scope = &mut self.locals[scope_index];
+                    for (name, value) in components {
+                        if let Some(cell) = scope.vars.get(name) {
+                            cell.borrow_mut().value = value.clone();
+                        }
+                    }
+                }
+            }
+            object_cell.borrow_mut().value = updated;
+        }
+        let (result, updates) = outcome?;
+        for (target, value) in updates {
+            self.assign_target(&target, value, span)?;
+        }
+        Ok(result)
+    }
+
+    fn commit_method_object_state(&mut self) {
+        let Some(cell) = self.self_cells.last().cloned() else {
+            return;
+        };
+        let Some(scope_index) = self.call_bases.last().copied() else {
+            return;
+        };
+        let (object_id, mut components) = match &cell.borrow().value {
+            Value::Moreta { id, components } => (*id, components.clone()),
+            _ => return,
+        };
+        let scope = &self.locals[scope_index];
+        for (name, value) in &mut components {
+            if let Some(local) = scope.vars.get(name) {
+                *value = local.borrow().value.clone();
+            }
+        }
+        cell.borrow_mut().value = Value::Moreta {
+            id: object_id,
+            components,
+        };
+    }
+
+    fn release_locks_for_delay(&mut self) -> (Vec<usize>, Vec<usize>) {
+        let region_context = self
+            .self_modes
+            .iter()
+            .any(|id| self.modes.get_moreta(*id).kind == crate::ast::MoretaKind::Region);
+        if !region_context {
+            return (Vec::new(), Vec::new());
+        }
+        self.commit_method_object_state();
+        let objects: Vec<usize> = self.object_depths.keys().copied().collect();
+        for object in &objects {
+            while self.object_depths.contains_key(object) {
+                self.release_object(*object);
+            }
+        }
+        let regions: Vec<usize> = self.region_depths.keys().copied().collect();
+        for region in &regions {
+            while self.region_depths.contains_key(region) {
+                self.release_region(*region);
+            }
+        }
+        (objects, regions)
+    }
+
+    fn reacquire_locks_for_delay(
+        &mut self,
+        objects: &[usize],
+        regions: &[usize],
+    ) -> Result<(), Error> {
+        for region in regions {
+            self.acquire_region(*region)?;
+        }
+        for object in objects {
+            self.acquire_object(*object)?;
+        }
+        if let Some(cell) = self.self_cells.last().cloned() {
+            if let Value::Moreta { components, .. } = &cell.borrow().value {
+                if let Some(scope_index) = self.call_bases.last().copied() {
+                    let scope = &mut self.locals[scope_index];
+                    for (name, value) in components {
+                        if let Some(local) = scope.vars.get(name) {
+                            local.borrow_mut().value = value.clone();
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn call_method(
         &mut self,
         object_name: &str,
@@ -5240,7 +5519,10 @@ impl<'a> Interpreter<'a> {
         })?;
         let mode_kind = self.modes.get_moreta(id).kind;
         let region_object = mode_kind == crate::ast::MoretaKind::Region;
-        let object_key = Rc::as_ptr(&object_cell) as usize;
+        let object_key = match &object_cell.borrow().value {
+            Value::Moreta { id, .. } => *id,
+            _ => Rc::as_ptr(&object_cell) as usize,
+        };
         if mode_kind == crate::ast::MoretaKind::Task && dispatch_task {
             if self.scheduler.borrow().task_stopped.contains(&object_key) {
                 return Err(Error::exception(
@@ -5286,15 +5568,15 @@ impl<'a> Interpreter<'a> {
         }
         let prepared = (|| {
             let object = self.read_var(object_name, span)?;
-            let Value::Moreta(components) = object else {
+            let Value::Moreta { id, components } = object else {
                 return Err(Error::coded("E0507", span, "expected a module-mode object"));
             };
             let proc_def = self.proc_defs.get(&proc_span).copied().ok_or_else(|| {
                 Error::coded("E0500", proc_span, "internal: missing method definition")
             })?;
-            Ok((components, proc_def))
+            Ok((id, components, proc_def))
         })();
-        let (components, proc_def) = match prepared {
+        let (object_id, components, proc_def) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 if region_object {
@@ -5340,7 +5622,10 @@ impl<'a> Interpreter<'a> {
                     *value = cell.borrow().value.clone();
                 }
             }
-            Some(Value::Moreta(updated))
+            Some(Value::Moreta {
+                id: object_id,
+                components: updated,
+            })
         } else {
             None
         };
@@ -5667,6 +5952,7 @@ impl<'a> Interpreter<'a> {
                 let (right, _) = self.expect_int(right, span)?;
                 let kind = match result_type {
                     Some(Type::Int(kind)) => Some(kind),
+                    Some(Type::Range { .. }) => Some(crate::types::IntKind::Long),
                     Some(Type::IntLiteral) | None => None,
                     Some(other) => {
                         return Err(Error::coded(
@@ -5868,6 +6154,20 @@ impl<'a> Interpreter<'a> {
                 let (value, _) = self.expect_int(value, span)?;
                 self.make_int(value, Some(kind), span)
             }
+            Type::Range { low, high } => {
+                let (value, _) = self.expect_int(value, span)?;
+                if !(low..=high).contains(&value) {
+                    return Err(Error::coded(
+                        "E0502",
+                        span,
+                        format!("RANGEFAIL: `{value}` does not fit RANGE({low}:{high})"),
+                    ));
+                }
+                Ok(Value::Int {
+                    value,
+                    kind: Some(crate::types::IntKind::Long),
+                })
+            }
             Type::Bool => match value {
                 Value::Bool(value) => Ok(Value::Bool(value)),
                 _ => Err(Error::coded("E0507", span, "expected a BOOL value")),
@@ -6047,7 +6347,7 @@ impl<'a> Interpreter<'a> {
                 _ => Err(Error::coded("E0507", span, "expected a structure value")),
             },
             Type::Moreta(_) => match value {
-                Value::Moreta(_) => Ok(value),
+                Value::Moreta { .. } => Ok(value),
                 _ => Err(Error::coded("E0507", span, "expected a module mode value")),
             },
             Type::Set(_) => match value {
@@ -6112,6 +6412,11 @@ impl<'a> Interpreter<'a> {
     }
 
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
+        if let Some(id) = self.self_modes.last().copied() {
+            if let Some(ty) = self.modes.moreta_mode_inherited(id, &mode.name) {
+                return Ok(ty);
+            }
+        }
         if mode.name == "BUFFER" {
             let element = mode.buffer_element.as_deref().ok_or_else(|| {
                 Error::coded("E0400", mode.span, "BUFFER requires an element mode")
@@ -6160,6 +6465,7 @@ impl<'a> Interpreter<'a> {
                     string_length: None,
                     varying: false,
                     access: false,
+                    range: None,
                     access_wide: false,
                     powerset: false,
                     reference: false,
@@ -6206,6 +6512,7 @@ impl<'a> Interpreter<'a> {
                 string_length: mode.string_length,
                 varying: mode.varying,
                 access: mode.access,
+                range: None,
                 access_wide: mode.access_wide,
                 powerset: mode.powerset,
                 reference: mode.element_reference,
@@ -6328,7 +6635,10 @@ impl<'a> Interpreter<'a> {
             values.push((name, value));
         }
         let _ = span;
-        Ok(Value::Moreta(values))
+        Ok(Value::Moreta {
+            id: next_object_id(),
+            components: values,
+        })
     }
 
     fn apply_object_value_to_scope(
@@ -6337,7 +6647,10 @@ impl<'a> Interpreter<'a> {
         value: Value,
         span: Span,
     ) -> Result<(), Error> {
-        let Value::Moreta(values) = value else {
+        let Value::Moreta {
+            components: values, ..
+        } = value
+        else {
             return Err(Error::coded("E0500", span, "expected a module-mode object"));
         };
         let names: Vec<String> = self
@@ -6416,14 +6729,28 @@ impl<'a> Interpreter<'a> {
             values.push((name, value));
         }
         let _ = span;
-        Ok(Value::Moreta(values))
+        let object_id = self
+            .self_cells
+            .last()
+            .and_then(|cell| match &cell.borrow().value {
+                Value::Moreta { id, .. } => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(next_object_id);
+        Ok(Value::Moreta {
+            id: object_id,
+            components: values,
+        })
     }
 
     fn refresh_self_locals(&mut self, id: types::MoretaId, span: Span) -> Result<(), Error> {
         let Some(cell) = self.self_cells.last().cloned() else {
             return Ok(());
         };
-        let Value::Moreta(values) = cell.borrow().value.clone() else {
+        let Value::Moreta {
+            components: values, ..
+        } = cell.borrow().value.clone()
+        else {
             return Ok(());
         };
         let names: Vec<String> = self
@@ -6453,26 +6780,37 @@ impl<'a> Interpreter<'a> {
     }
 
     fn intern_ref(&mut self, cell: VarCell, allocated: bool) -> usize {
-        if let Some(index) = self.refs.iter().position(|slot| {
+        let existing = self.refs.borrow().iter().position(|slot| {
             slot.as_ref().is_some_and(
                 |slot| matches!(slot, RefSlot::Cell(existing) if Rc::ptr_eq(existing, &cell)),
             )
-        }) {
+        });
+        if let Some(index) = existing {
             if allocated {
-                self.ref_allocated[index] = true;
+                if let Some(flag) = self.ref_allocated.borrow_mut().get_mut(index) {
+                    *flag = true;
+                }
             }
             return index;
         }
-        let index = self.refs.len();
-        self.refs.push(Some(RefSlot::Cell(cell)));
-        self.ref_allocated.push(allocated);
+        let index = {
+            let mut refs = self.refs.borrow_mut();
+            let index = refs.len();
+            refs.push(Some(RefSlot::Cell(cell)));
+            index
+        };
+        self.ref_allocated.borrow_mut().push(allocated);
         index
     }
 
     fn intern_slot(&mut self, slot: RefSlot) -> usize {
-        let index = self.refs.len();
-        self.refs.push(Some(slot));
-        self.ref_allocated.push(false);
+        let index = {
+            let mut refs = self.refs.borrow_mut();
+            let index = refs.len();
+            refs.push(Some(slot));
+            index
+        };
+        self.ref_allocated.borrow_mut().push(false);
         index
     }
 
@@ -6552,11 +6890,15 @@ impl<'a> Interpreter<'a> {
 
     fn eval_reference(&mut self, reference: &ir::Node, span: Span) -> Result<RefSlot, Error> {
         match self.eval_ir(reference)? {
-            Value::Ref(Some(handle)) => {
-                self.refs.get(handle).and_then(Clone::clone).ok_or_else(|| {
+            Value::Ref(Some(handle)) => self
+                .refs
+                .borrow()
+                .get(handle)
+                .cloned()
+                .flatten()
+                .ok_or_else(|| {
                     Error::exception("EMPTY", span, "EMPTY: reference lifetime has ended")
-                })
-            }
+                }),
             Value::Ref(None) => Err(Error::exception("EMPTY", span, "EMPTY: NULL reference")),
             _ => Err(Error::coded("E0507", span, "expected a reference value")),
         }
@@ -6802,10 +7144,34 @@ impl<'a> Interpreter<'a> {
         if self.modes.get_moreta(id).kind != crate::ast::MoretaKind::Task {
             return None;
         }
-        Some(Rc::as_ptr(&cell) as usize)
+        let value = cell.borrow().value.clone();
+        match &value {
+            Value::Moreta { id, .. } => Some(*id),
+            _ => Some(Rc::as_ptr(&cell) as usize),
+        }
     }
 
     fn event_location(&self, name: &str, span: Span) -> Result<(usize, Option<usize>), Error> {
+        if let Some(id) = self.self_modes.last().copied() {
+            if let Some(ty @ Type::Event { length }) = self.modes.moreta_var_inherited(id, name) {
+                let object_id = self
+                    .self_cells
+                    .last()
+                    .map(|cell| match &cell.borrow().value {
+                        Value::Moreta { id, .. } => *id,
+                        _ => Rc::as_ptr(cell) as usize,
+                    })
+                    .unwrap_or_default();
+                let key = (object_id, name.to_owned());
+                let cell = self
+                    .event_cells
+                    .borrow_mut()
+                    .entry(key)
+                    .or_insert_with(|| Rc::new(RefCell::new(Var::new(ty, Value::Undefined))))
+                    .clone();
+                return Ok((Rc::as_ptr(&cell) as usize, length));
+            }
+        }
         let cell = self
             .find_var_cell(name)
             .ok_or_else(|| Error::coded("E0505", span, format!("unknown event `{name}`")))?;
@@ -6922,6 +7288,7 @@ impl<'a> Interpreter<'a> {
                 name,
                 source,
                 result,
+                ..
             } => {
                 let value = self.read_var(name, span)?;
                 extract_multidim_slice(value, *source, *result, span)
@@ -7078,6 +7445,7 @@ impl<'a> Interpreter<'a> {
                 name,
                 source,
                 result,
+                ..
             } => {
                 let value = self.convert(value, Type::MultiArray(*result), span)?;
                 let cell = self.find_var_cell(name).ok_or_else(|| {
@@ -7280,8 +7648,9 @@ impl<'a> Interpreter<'a> {
             nested_scopes: self.nested_scopes.clone(),
             exprs: self.exprs.clone(),
             bodies: self.bodies.clone(),
-            refs: Vec::new(),
-            ref_allocated: Vec::new(),
+            refs: Rc::clone(&self.refs),
+            ref_allocated: Rc::clone(&self.ref_allocated),
+            event_cells: Rc::clone(&self.event_cells),
             self_cells: Vec::new(),
             self_modes: Vec::new(),
         }
@@ -7309,7 +7678,10 @@ impl<'a> Interpreter<'a> {
     }
 
     fn start_task_worker(&mut self, cell: VarCell, span: Span) -> Result<(), Error> {
-        let object_key = Rc::as_ptr(&cell) as usize;
+        let object_key = match &cell.borrow().value {
+            Value::Moreta { id, .. } => *id,
+            _ => Rc::as_ptr(&cell) as usize,
+        };
         {
             let scheduler = self.scheduler.borrow();
             if scheduler.task_workers.contains(&object_key) {
@@ -7608,6 +7980,11 @@ fn collect_proc_defs(program: &Program) -> HashMap<Span, &ProcDef> {
     for module in &program.modules {
         collect_module_procs(module, &mut map);
     }
+    for mode_def in &program.mode_declarations {
+        if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body {
+            collect_declaration_procs(declarations, &mut map);
+        }
+    }
     map
 }
 
@@ -7697,6 +8074,7 @@ fn declare_into_scope<'a>(
 ) -> Result<(), Error> {
     for declaration in declarations {
         match declaration {
+            Declaration::Synonym(_) => {}
             Declaration::Var(vars) => {
                 for var in vars {
                     let ty = resolve_mode_with(&var.mode, mode_names)?;
@@ -8040,7 +8418,8 @@ fn assign_array_slice(
 
 fn read_field(value: Value, field: &str, span: Span) -> Result<Value, Error> {
     let fields = match value {
-        Value::Struct(fields) | Value::Moreta(fields) => fields,
+        Value::Struct(fields) => fields,
+        Value::Moreta { components, .. } => components,
         _ => {
             return Err(Error::coded(
                 "E0507",
@@ -8081,7 +8460,8 @@ fn assign_path(
     span: Span,
 ) -> Result<(), Error> {
     let fields = match value {
-        Value::Struct(fields) | Value::Moreta(fields) => fields,
+        Value::Struct(fields) => fields,
+        Value::Moreta { components, .. } => components,
         _ => {
             return Err(Error::coded(
                 "E0507",
@@ -8667,6 +9047,12 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i128 {
     (era * 146_097 + day_of_era - 719_468) as i128
 }
 
+static NEXT_OBJECT_ID: AtomicUsize = AtomicUsize::new(1);
+
+fn next_object_id() -> usize {
+    NEXT_OBJECT_ID.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
 fn default_value(modes: &crate::modes::ModeTable, ty: Type) -> Value {
     match ty {
         Type::Struct(id) => Value::Struct(
@@ -8677,8 +9063,9 @@ fn default_value(modes: &crate::modes::ModeTable, ty: Type) -> Value {
                 .map(|field| (field.name.clone(), default_value(modes, field.ty)))
                 .collect(),
         ),
-        Type::Moreta(id) => Value::Moreta(
-            modes
+        Type::Moreta(id) => Value::Moreta {
+            id: next_object_id(),
+            components: modes
                 .get_moreta(id)
                 .components
                 .iter()
@@ -8690,7 +9077,7 @@ fn default_value(modes: &crate::modes::ModeTable, ty: Type) -> Value {
                     | crate::modes::MoretaComponent::Mode { .. } => None,
                 })
                 .collect(),
-        ),
+        },
         Type::Array(array) => {
             let element = array.element.ty();
             let value = if matches!(element, Type::Struct(_) | Type::Moreta(_)) {
