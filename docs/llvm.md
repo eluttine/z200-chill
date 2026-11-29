@@ -119,6 +119,8 @@ so `-O0` is the safe preview default.
   - `THIS`/`INSTANCE` process values,
   - `REGION` module and object mutual exclusion,
   - `TASK` object method calls as async, lock-serialized processes,
+  - nested `START` from process bodies,
+  - deadlock reporting when blocked processes remain at shutdown,
   - event lengths, priorities, and multi-event waits,
   - module-body pumping at `START`,
   - process-local exception handlers and cleanup,

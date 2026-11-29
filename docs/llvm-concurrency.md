@@ -4,7 +4,8 @@ Status: **phases 1-3 implemented**. The runtime scheduler, process stacks,
 `PROCESS`/`START`/`STOP`, events, `DELAY`, `CONTINUE`, `DELAY CASE`, timers,
 signals, buffers, targeted sends, `THIS`/`INSTANCE`, `RECEIVE CASE SET`, region
 mutual exclusion, and task-object calls work. `examples/pipeline` runs under
-`--llvm`. Nested `START` reentrancy and persistent worker processes remain. This note defines the runtime and codegen
+`--llvm`. Nested `START` works because process bodies do not pump
+synchronously; a persistent task worker and full termination semantics remain. This note defines the runtime and codegen
 model needed to close that gap.
 
 The interpreter is the semantic reference. The C backend intentionally stays
@@ -263,8 +264,8 @@ beyond the interpreter subset stay deferred.
   stack and a private `Z200_TIMEOUT` exception for timeout handlers.
 - Main-process `DELAY`/`DELAY CASE` blocking. **Implemented**; deadlock
   reporting remains generic.
-- Starting a process from inside another process is not scheduler-reentrant
-  yet; phase 1a pumps only from the main process.
+- Starting a process from inside another process is supported: `START` only
+  enqueues, and the scheduler is pumped from the main process/blocking points.
 
 Target fixtures: `processes`, `events`, `timers`, `delay_case`,
 `main_process_delay`, `main_process_interleaving`, `absolute_cycle`.

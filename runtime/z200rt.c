@@ -285,6 +285,8 @@ struct ZEventWaiter {
 
 static ucontext_t z_scheduler_context;
 static ZProcess *z_current_process = NULL;
+static int z_blocked_processes = 0;
+static int z_blocked_receivers = 0;
 static ZProcess *z_ready_head = NULL;
 static ZProcess *z_ready_tail = NULL;
 
@@ -587,7 +589,9 @@ static void z_wait_process(void) {
     process->cleanups = z_cleanups;
     process->deadline_depth = z_deadline_depth;
     memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
+    z_blocked_processes++;
     swapcontext(&process->context, &z_scheduler_context);
+    z_blocked_processes--;
     z_handlers = process->handlers;
     z_cleanups = process->cleanups;
     z_deadline_depth = process->deadline_depth;
@@ -789,9 +793,11 @@ int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max
             }
         }
     } else {
+        z_blocked_receivers++;
         while (!group.done) {
             z_wait_process();
         }
+        z_blocked_receivers--;
     }
     for (int64_t index = 0; index < count; index++) {
         z_signal_remove_waiter(signals[index], &group);
@@ -1046,9 +1052,11 @@ int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *va
             }
         }
     } else {
+        z_blocked_receivers++;
         while (!group.done) {
             z_wait_process();
         }
+        z_blocked_receivers--;
     }
     for (int64_t index = 0; index < count; index++) {
         if (entries[index].kind == 0) {
@@ -1327,6 +1335,9 @@ void z_runtime_shutdown(void) {
         return;
     }
     z_drain_ready();
+    if (z_blocked_receivers > 0) {
+        z_fail("DEADLOCK", "deadlock: no process can continue");
+    }
     z_ready_head = NULL;
     z_ready_tail = NULL;
     z_main_handlers = NULL;
