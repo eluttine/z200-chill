@@ -80,7 +80,7 @@ procedures, and local declaration structure.
 
 - sets and powersets
 - arrays of references and untyped `PTR` field selection
-- text locations and formatting
+- text locations and formatting (design: [llvm-text.md](llvm-text.md))
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices
 - modules beyond simple global/procedure symbol separation
