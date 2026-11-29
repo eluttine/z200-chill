@@ -285,8 +285,12 @@ int z_slice_equal_powersets(
 );
 void z_association_assign(ZAssociation *target, ZAssociation value);
 void z_association_drop(ZAssociation *value);
+void z_association_assign_slot(ZAssociation *target, const ZAssociation *value);
+void z_association_drop_slot(void *value);
 void z_access_assign(ZAccess *target, ZAccess value);
 void z_access_drop(ZAccess *value);
+void z_access_assign_slot(ZAccess *target, const ZAccess *value);
+void z_access_drop_slot(void *value);
 void z_associate(ZAssociation *association, const char *path);
 void z_create_association(ZAssociation *association);
 void z_delete_association(ZAssociation *association);

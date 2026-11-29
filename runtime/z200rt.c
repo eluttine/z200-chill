@@ -568,6 +568,14 @@ void z_association_assign(ZAssociation *target, ZAssociation value) {
     target->indexable = value.indexable;
 }
 
+void z_association_assign_slot(ZAssociation *target, const ZAssociation *value) {
+    z_association_assign(target, *value);
+}
+
+void z_association_drop_slot(void *value) {
+    z_association_drop((ZAssociation *)value);
+}
+
 void z_association_drop(ZAssociation *value) {
     z_string_drop(value->path);
     value->path = NULL;
@@ -584,6 +592,14 @@ void z_access_assign(ZAccess *target, ZAccess value) {
     target->position = value.position;
     target->out_of_file = value.out_of_file;
     target->association = value.association;
+}
+
+void z_access_assign_slot(ZAccess *target, const ZAccess *value) {
+    z_access_assign(target, *value);
+}
+
+void z_access_drop_slot(void *value) {
+    z_access_drop((ZAccess *)value);
 }
 
 void z_access_drop(ZAccess *value) {

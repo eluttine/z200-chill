@@ -27,6 +27,8 @@ Branch: `0.3-dev`
   silently wrapping narrow arithmetic.
 - LLVM `BUFFER` declarations compile as opaque storage; operations remain
   unsupported. This lets `corrected/chill-lsp/ewsd_types.ch` compile and run.
+- LLVM now supports `ASSOCIATION`/`ACCESS`, text associations, sequential and
+  indexed record I/O, and text access/record sub-locations.
 - LLVM now resolves `SEIZE`d modes and lowers labelled array tuples and array
   literals in expression/comparison positions.
 - LLVM `SEIZE`d module variables and procedures now resolve to their defining

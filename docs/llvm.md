@@ -99,6 +99,16 @@ backend.
   - `POWERSET` parameters and results,
   - arrays of powersets, including whole-array copy, element assignment,
     equality, and per-element cleanup,
+- associations and access modes:
+  - `ASSOCIATION` and `ACCESS [(index)] mode` declarations, assignment, cleanup,
+    and parameters,
+  - `ASSOCIATE`/`DISSOCIATE`, `CREATE`/`DELETE`, `ISASSOCIATED`,
+  - `EXISTING`/`READABLE`/`WRITEABLE`/`INDEXABLE`/`SEQUENCIBLE`/`VARIABLE`,
+  - `CONNECT`/`DISCONNECT` for text and access locations, with usage/where/index,
+  - `GETUSAGE`, `OUTOFFILE`, `GETASSOCIATION`,
+  - `READRECORD`/`WRITERECORD` for sequential and indexed access,
+  - text sub-locations `GETTEXTACCESS`/`SETTEXTACCESS` and
+    `GETTEXTRECORD`/`SETTEXTRECORD`,
 - exceptions and handlers:
   - `CAUSE` and handled actions (`BEGIN … END ON (...) … END;`),
   - module-level and procedure-level handlers,
@@ -117,7 +127,7 @@ procedures, and local declaration structure.
 
 - sets beyond scalar set values
 - arrays of references and untyped `PTR` field selection
-- text associations and wide text (design: [llvm-text.md](llvm-text.md))
+- wide text (narrow text associations are supported)
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices
 - moreta/module objects, dynamic module dispatch, and cross-package grants beyond

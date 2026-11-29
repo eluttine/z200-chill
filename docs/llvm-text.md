@@ -133,6 +133,9 @@ handler-state approach and survives runtime layout changes.
 4. Indexed text modes. **Implemented** for explicit-index transfers.
    **Editing and io-control codes are also implemented** for both read and
    write.
+5. Associations. **Implemented** for narrow text: `CONNECT`/`DISCONNECT`,
+   `GETUSAGE`, `OUTOFFILE`, `GETTEXTACCESS`/`SETTEXTACCESS`, and
+   `GETTEXTRECORD`/`SETTEXTRECORD`.
 5. Associations and wide text, if still in scope.
 
 ## Tests

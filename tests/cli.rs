@@ -4940,6 +4940,117 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_associations() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-associations");
+    let package = "llvmassoc";
+    let records = dir.join("records.txt");
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        format!(
+            r#"
+M: MODULE
+  DCL assoc ASSOCIATION;
+  DCL file ACCESS (0:3) CHARS;
+  DCL line CHARS;
+  DCL t TEXT(20);
+  DCL aref REF ASSOCIATION;
+
+  ASSERT NOT ISASSOCIATED(assoc);
+  ASSOCIATE(assoc, "{}");
+  ASSERT ISASSOCIATED(assoc);
+  ASSERT NOT EXISTING(assoc);
+  CREATE(assoc);
+  ASSERT EXISTING(assoc);
+  ASSERT READABLE(assoc);
+  ASSERT WRITEABLE(assoc);
+  ASSERT NOT INDEXABLE(assoc);
+  ASSERT SEQUENCIBLE(assoc);
+  ASSERT NOT VARIABLE(assoc);
+
+  CONNECT(file, assoc);
+  ASSERT GETUSAGE(file) = READWRITE;
+  WRITERECORD(file, "zero");
+  WRITERECORD(file, "one");
+  DISCONNECT(file);
+
+  CONNECT(file, assoc, READONLY, FIRST);
+  READRECORD(file, line);
+  ASSERT line = "zero";
+  READRECORD(file, 3, line);
+  ASSERT OUTOFFILE(file);
+  DISCONNECT(file);
+
+  CONNECT(file, assoc, READWRITE, FIRST, 1);
+  aref := GETASSOCIATION(file);
+  ASSERT aref /= NULL;
+  READRECORD(file, line);
+  ASSERT line = "one";
+  DISCONNECT(file);
+
+  CONNECT(t, assoc, WRITEONLY);
+  ASSERT GETUSAGE(t) = WRITEONLY;
+  WRITETEXT(t, "hello");
+  DISCONNECT(t);
+
+  CONNECT(t, assoc, READONLY, FIRST);
+  READTEXT(t, "hello");
+  ASSERT t = "hello";
+  DISCONNECT(t);
+
+  DELETE(assoc);
+  ASSERT NOT EXISTING(assoc);
+  DISSOCIATE(assoc);
+  ASSERT NOT ISASSOCIATED(assoc);
+
+  WRITELINE("llvm associations ok");
+END M;
+"#,
+            records.display()
+        ),
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm associations ok\n"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

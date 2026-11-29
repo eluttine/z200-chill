@@ -58,6 +58,12 @@ enum LlvmType {
     },
     PowerSet,
     Buffer,
+    Association,
+    Access {
+        indexed: bool,
+        low: i128,
+        high: i128,
+    },
 }
 
 impl ArrayElement {
@@ -89,6 +95,8 @@ impl LlvmType {
             Self::Text { .. } => "%ZText".to_owned(),
             Self::PowerSet => "%ZPowerSet".to_owned(),
             Self::Buffer => "i64".to_owned(),
+            Self::Association => "%ZAssociation".to_owned(),
+            Self::Access { .. } => "%ZAccess".to_owned(),
         }
     }
 
@@ -197,6 +205,7 @@ pub fn generate(
     out.push_str("%ZAccess = type { ptr, i32, i32, i32, i64, i32, ptr }\n");
     out.push_str("%ZText = type { ptr, ptr, i64, i64, %ZAccess, ptr }\n");
     out.push_str("%ZPowerSet = type { ptr, i64 }\n");
+    out.push_str("%ZAssociation = type { ptr, i32, i32, i32 }\n");
     out.push_str("%ZPSRange = type { i64, i64 }\n\n");
     out.push_str("declare i32 @puts(ptr)\n");
     out.push_str("declare i32 @printf(ptr, ...)\n");
@@ -224,6 +233,33 @@ pub fn generate(
     out.push_str("declare ptr @z_check_ref(ptr)\n");
     out.push_str("declare i64 @z_check_range(i64, i64, i64)\n");
     out.push_str("declare i64 @z_check_int(i64, i64, i64)\n");
+    out.push_str("declare void @z_associate(ptr, ptr)\n");
+    out.push_str("declare void @z_dissociate(ptr)\n");
+    out.push_str("declare void @z_create_association(ptr)\n");
+    out.push_str("declare void @z_delete_association(ptr)\n");
+    out.push_str("declare i32 @z_association_is_associated(ptr)\n");
+    out.push_str("declare i32 @z_association_attribute(ptr, i32)\n");
+    out.push_str("declare ptr @z_get_association(ptr)\n");
+    out.push_str("declare i64 @z_access_usage(ptr)\n");
+    out.push_str("declare i32 @z_access_out_of_file(ptr)\n");
+    out.push_str("declare void @z_connect_access(ptr, ptr, i32, i32, i32, i32, i64, i64, i64)\n");
+    out.push_str("declare void @z_disconnect_access(ptr)\n");
+    out.push_str("declare ptr @z_read_record(ptr, i32, i64, i64, i64)\n");
+    out.push_str("declare void @z_write_record(ptr, i32, i64, ptr, i64, i64)\n");
+    out.push_str("declare void @z_connect_text(ptr, ptr, i32, i32, i32, i32, i64, i64, i64)\n");
+    out.push_str("declare void @z_disconnect_text(ptr)\n");
+    out.push_str("declare i64 @z_text_usage(ptr)\n");
+    out.push_str("declare i32 @z_text_out_of_file(ptr)\n");
+    out.push_str("declare ptr @z_text_get_access(ptr)\n");
+    out.push_str("declare void @z_text_set_access(ptr, ptr)\n");
+    out.push_str("declare ptr @z_text_get_record(ptr)\n");
+    out.push_str("declare void @z_text_set_record(ptr, ptr)\n");
+    out.push_str("declare void @z_association_assign_slot(ptr, ptr)\n");
+    out.push_str("declare void @z_association_drop(ptr)\n");
+    out.push_str("declare void @z_association_drop_slot(ptr)\n");
+    out.push_str("declare void @z_access_assign_slot(ptr, ptr)\n");
+    out.push_str("declare void @z_access_drop(ptr)\n");
+    out.push_str("declare void @z_access_drop_slot(ptr)\n");
     out.push_str("declare %ZPowerSet @z_ps_literal(i64, ptr)\n");
     out.push_str("declare void @z_ps_assign_slot(ptr, ptr)\n");
     out.push_str("declare void @z_ps_drop(ptr)\n");
@@ -487,6 +523,16 @@ pub fn generate(
                     ));
                 } else if matches!(global.ty, LlvmType::PowerSet) {
                     out.push_str(&format!("  call void @z_ps_drop(ptr {})\n", global.symbol));
+                } else if global.ty == LlvmType::Association {
+                    out.push_str(&format!(
+                        "  call void @z_association_drop(ptr {})\n",
+                        global.symbol
+                    ));
+                } else if matches!(global.ty, LlvmType::Access { .. }) {
+                    out.push_str(&format!(
+                        "  call void @z_access_drop(ptr {})\n",
+                        global.symbol
+                    ));
                 } else if let Some((ArrayElement::PowerSet, len)) = global.ty.array_parts() {
                     for position in 0..len {
                         let slot = format!("%drop_ps_{}_{}_{}", index, ident(&var.name), position);
@@ -779,7 +825,11 @@ fn emit_struct_types(out: &mut String, modes: &ModeTable, ids: &[ModeId]) -> Res
 
 fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, String> {
     match ty {
-        LlvmType::Ptr | LlvmType::Text { .. } | LlvmType::PowerSet => Ok(true),
+        LlvmType::Ptr
+        | LlvmType::Text { .. }
+        | LlvmType::PowerSet
+        | LlvmType::Association
+        | LlvmType::Access { .. } => Ok(true),
         LlvmType::Struct(id) => {
             for field in &modes.get(id).fields {
                 let field_ty = llvm_type(&field.ty, modes)?;
@@ -973,6 +1023,12 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         }
         Type::PowerSet(_) => Ok(LlvmType::PowerSet),
         Type::Buffer { .. } => Ok(LlvmType::Buffer),
+        Type::Association => Ok(LlvmType::Association),
+        Type::Access(access) => Ok(LlvmType::Access {
+            indexed: access.indexed,
+            low: access.index.map(|index| index.low).unwrap_or(0),
+            high: access.index.map(|index| index.high).unwrap_or(0),
+        }),
         Type::Ref(_) | Type::Ptr => Ok(LlvmType::Ref),
         Type::Null => Ok(LlvmType::Ref),
         Type::Range { low, high } => Ok(LlvmType::Range {
@@ -1100,6 +1156,14 @@ impl<'a> Generator<'a> {
                     let value = self.expr(&expr)?;
                     let symbol = global.symbol.clone();
                     self.ps_assign(&symbol, &value)?;
+                } else if global.ty == LlvmType::Association {
+                    let value = self.expr(&expr)?;
+                    let symbol = global.symbol.clone();
+                    self.assoc_assign(&symbol, &value)?;
+                } else if matches!(global.ty, LlvmType::Access { .. }) {
+                    let value = self.expr(&expr)?;
+                    let symbol = global.symbol.clone();
+                    self.access_assign(&symbol, &value)?;
                 } else if self.type_owns(global.ty)? {
                     let symbol = global.symbol.clone();
                     self.store_owned_value(&symbol, global.ty, &expr)?;
@@ -1313,6 +1377,16 @@ impl<'a> Generator<'a> {
                         "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
                         symbol
                     ));
+                } else if matches!(ty, LlvmType::Association) {
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z_association_drop_slot, ptr {})",
+                        symbol
+                    ));
+                } else if matches!(ty, LlvmType::Access { .. }) {
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z_access_drop_slot, ptr {})",
+                        symbol
+                    ));
                 } else if let LlvmType::Struct(id) = ty {
                     if self.type_owns(ty)? {
                         self.inst(&format!(
@@ -1356,6 +1430,12 @@ impl<'a> Generator<'a> {
                     } else if matches!(ty, LlvmType::PowerSet) {
                         let value = self.expr(&expr)?;
                         self.ps_assign(&symbol, &value)?;
+                    } else if ty == LlvmType::Association {
+                        let value = self.expr(&expr)?;
+                        self.assoc_assign(&symbol, &value)?;
+                    } else if matches!(ty, LlvmType::Access { .. }) {
+                        let value = self.expr(&expr)?;
+                        self.access_assign(&symbol, &value)?;
                     } else {
                         let value = self.expr(&expr)?;
                         let value = self.convert(value, ty)?;
@@ -1822,6 +1902,12 @@ impl<'a> Generator<'a> {
                 } else if matches!(expected, LlvmType::PowerSet) {
                     let value = self.expr(value)?;
                     self.ps_assign(&pointer, &value)?;
+                } else if expected == LlvmType::Association {
+                    let value = self.expr(value)?;
+                    self.assoc_assign(&pointer, &value)?;
+                } else if matches!(expected, LlvmType::Access { .. }) {
+                    let value = self.expr(value)?;
+                    self.access_assign(&pointer, &value)?;
                 } else if expected == LlvmType::Ptr || self.type_owns(expected)? {
                     self.store_owned_value(&pointer, expected, value)?;
                 } else {
@@ -1910,6 +1996,28 @@ impl<'a> Generator<'a> {
                     }
                     let value = self.expr(value)?;
                     self.ps_assign(&local.symbol, &value)?;
+                    return Ok(());
+                }
+                if local.ty == LlvmType::Association {
+                    if *op != crate::ast::AssignOp::Assign {
+                        return Err(
+                            "llvm backend: compound association assignment is not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    let value = self.expr(value)?;
+                    self.assoc_assign(&local.symbol, &value)?;
+                    return Ok(());
+                }
+                if matches!(local.ty, LlvmType::Access { .. }) {
+                    if *op != crate::ast::AssignOp::Assign {
+                        return Err(
+                            "llvm backend: compound access assignment is not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    let value = self.expr(value)?;
+                    self.access_assign(&local.symbol, &value)?;
                     return Ok(());
                 }
                 if let LlvmType::Struct(_) = local.ty {
@@ -3936,7 +4044,13 @@ impl<'a> Generator<'a> {
                 if field_ty != expected {
                     return Err("llvm backend: field type mismatch".to_owned());
                 }
-                if matches!(field_ty, LlvmType::Text { .. } | LlvmType::PowerSet) {
+                if matches!(
+                    field_ty,
+                    LlvmType::Text { .. }
+                        | LlvmType::PowerSet
+                        | LlvmType::Association
+                        | LlvmType::Access { .. }
+                ) {
                     return Ok(Value {
                         repr: pointer,
                         ty: field_ty,
@@ -4176,6 +4290,283 @@ impl<'a> Generator<'a> {
                     repr: slot,
                     ty: LlvmType::PowerSet,
                 })
+            }
+            ir::Expr::Association {
+                op,
+                first,
+                first_ref,
+                second,
+                index,
+                usage,
+                where_expr,
+                value,
+                ..
+            } => {
+                use crate::builtins::AssociationOp;
+                let (target, target_ty) = self.association_target(first, first_ref)?;
+                let wants_text = matches!(target_ty, LlvmType::Text { .. });
+                let (low, high, indexed) = match target_ty {
+                    LlvmType::Access { low, high, indexed } => (low, high, indexed),
+                    LlvmType::Text {
+                        low, high, indexed, ..
+                    } => (low, high, indexed),
+                    _ => (0, 0, false),
+                };
+                let index_value = if let Some(index) = index {
+                    let value = self.expr(index)?;
+                    self.convert(value, LlvmType::I64)?.repr
+                } else {
+                    "0".to_owned()
+                };
+                let has_index = if index.is_some() { 1 } else { 0 };
+                match op {
+                    AssociationOp::Associate => {
+                        let path = value
+                            .as_ref()
+                            .ok_or_else(|| "llvm backend: ASSOCIATE requires a path".to_owned())?;
+                        let path = self.expr(path)?;
+                        self.inst(&format!(
+                            "call void @z_associate(ptr {}, ptr {})",
+                            target, path.repr
+                        ));
+                    }
+                    AssociationOp::Dissociate => {
+                        self.inst(&format!("call void @z_dissociate(ptr {})", target));
+                    }
+                    AssociationOp::Create => {
+                        self.inst(&format!("call void @z_create_association(ptr {})", target));
+                    }
+                    AssociationOp::Delete => {
+                        self.inst(&format!("call void @z_delete_association(ptr {})", target));
+                    }
+                    AssociationOp::IsAssociated => {
+                        let result = self.temp("assoc_associated");
+                        self.inst(&format!(
+                            "{} = call i32 @z_association_is_associated(ptr {})",
+                            result, target
+                        ));
+                        let value = self.temp("assoc_bool");
+                        self.inst(&format!("{} = icmp ne i32 {}, 0", value, result));
+                        return Ok(Value {
+                            repr: value,
+                            ty: LlvmType::I1,
+                        });
+                    }
+                    AssociationOp::Existing
+                    | AssociationOp::Readable
+                    | AssociationOp::Writeable
+                    | AssociationOp::Indexable
+                    | AssociationOp::Sequencible
+                    | AssociationOp::Variable => {
+                        let attribute = match op {
+                            AssociationOp::Existing => 0,
+                            AssociationOp::Readable => 1,
+                            AssociationOp::Writeable => 2,
+                            AssociationOp::Indexable => 3,
+                            AssociationOp::Sequencible => 4,
+                            AssociationOp::Variable => 5,
+                            _ => unreachable!(),
+                        };
+                        let result = self.temp("assoc_attribute");
+                        self.inst(&format!(
+                            "{} = call i32 @z_association_attribute(ptr {}, i32 {})",
+                            result, target, attribute
+                        ));
+                        let value = self.temp("assoc_bool");
+                        self.inst(&format!("{} = icmp ne i32 {}, 0", value, result));
+                        return Ok(Value {
+                            repr: value,
+                            ty: LlvmType::I1,
+                        });
+                    }
+                    AssociationOp::GetAssociation => {
+                        let result = self.temp("assoc_ref");
+                        self.inst(&format!(
+                            "{} = call ptr @z_get_association(ptr {})",
+                            result, target
+                        ));
+                        return Ok(Value {
+                            repr: result,
+                            ty: LlvmType::Ref,
+                        });
+                    }
+                    AssociationOp::GetUsage => {
+                        let result = self.temp("access_usage");
+                        let function = if wants_text {
+                            "z_text_usage"
+                        } else {
+                            "z_access_usage"
+                        };
+                        self.inst(&format!(
+                            "{} = call i64 @{}(ptr {})",
+                            result, function, target
+                        ));
+                        return Ok(Value {
+                            repr: result,
+                            ty: LlvmType::I64,
+                        });
+                    }
+                    AssociationOp::OutOfFile => {
+                        let result = self.temp("access_out_of_file");
+                        let function = if wants_text {
+                            "z_text_out_of_file"
+                        } else {
+                            "z_access_out_of_file"
+                        };
+                        self.inst(&format!(
+                            "{} = call i32 @{}(ptr {})",
+                            result, function, target
+                        ));
+                        let value = self.temp("access_bool");
+                        self.inst(&format!("{} = icmp ne i32 {}, 0", value, result));
+                        return Ok(Value {
+                            repr: value,
+                            ty: LlvmType::I1,
+                        });
+                    }
+                    AssociationOp::Connect => {
+                        let association = second.as_ref().ok_or_else(|| {
+                            "llvm backend: CONNECT requires an association".to_owned()
+                        })?;
+                        let association = self.location(association)?;
+                        let usage = match usage {
+                            Some(usage) => {
+                                let value = self.expr(usage)?;
+                                self.convert(value, LlvmType::I64)?.repr
+                            }
+                            None => "2".to_owned(),
+                        };
+                        let where_value = match where_expr {
+                            Some(where_expr) => {
+                                let value = self.expr(where_expr)?;
+                                self.convert(value, LlvmType::I64)?.repr
+                            }
+                            None => "0".to_owned(),
+                        };
+                        let function = if wants_text {
+                            "z_connect_text"
+                        } else {
+                            "z_connect_access"
+                        };
+                        self.inst(&format!(
+                            "call void @{}(ptr {}, ptr {}, i32 {}, i32 {}, i32 {}, i32 {}, i64 {}, i64 {}, i64 {})",
+                            function,
+                            target,
+                            association.symbol,
+                            usage,
+                            where_value,
+                            if indexed { 1 } else { 0 },
+                            has_index,
+                            index_value,
+                            low,
+                            high
+                        ));
+                    }
+                    AssociationOp::Disconnect => {
+                        let function = if wants_text {
+                            "z_disconnect_text"
+                        } else {
+                            "z_disconnect_access"
+                        };
+                        self.inst(&format!("call void @{}(ptr {})", function, target));
+                    }
+                    AssociationOp::ReadRecord => {
+                        let result = self.temp("record");
+                        self.inst(&format!(
+                            "{} = call ptr @z_read_record(ptr {}, i32 {}, i64 {}, i64 {}, i64 {})",
+                            result, target, has_index, index_value, low, high
+                        ));
+                        if let Some(destination) = second {
+                            let destination = self.location(destination)?;
+                            self.string_assign(&destination.symbol, &result);
+                        }
+                    }
+                    AssociationOp::WriteRecord => {
+                        let record = value.as_ref().ok_or_else(|| {
+                            "llvm backend: WRITERECORD requires a record".to_owned()
+                        })?;
+                        let record = self.expr(record)?;
+                        self.inst(&format!(
+                            "call void @z_write_record(ptr {}, i32 {}, i64 {}, ptr {}, i64 {}, i64 {})",
+                            target, has_index, index_value, record.repr, low, high
+                        ));
+                    }
+                    AssociationOp::Modify => {}
+                }
+                Ok(Value {
+                    repr: "0".to_owned(),
+                    ty: LlvmType::I64,
+                })
+            }
+            ir::Expr::TextSub {
+                op,
+                target,
+                source,
+                source_ref,
+                ..
+            } => {
+                use crate::builtins::TextSubOp;
+                let location = self.location(target)?;
+                let LlvmType::Text { .. } = location.ty else {
+                    return Err(
+                        "llvm backend: text sub-location requires a TEXT location".to_owned()
+                    );
+                };
+                let source_pointer = |this: &mut Self| -> Result<String, String> {
+                    if let Some(source) = source_ref {
+                        return Ok(this.expr(source)?.repr);
+                    }
+                    let name = source.as_ref().ok_or_else(|| {
+                        "llvm backend: text sub-location source is missing".to_owned()
+                    })?;
+                    Ok(this.location(name)?.symbol)
+                };
+                match op {
+                    TextSubOp::GetAccess => {
+                        let result = self.temp("text_access");
+                        self.inst(&format!(
+                            "{} = call ptr @z_text_get_access(ptr {})",
+                            result, location.symbol
+                        ));
+                        Ok(Value {
+                            repr: result,
+                            ty: LlvmType::Ref,
+                        })
+                    }
+                    TextSubOp::SetAccess => {
+                        let source = source_pointer(self)?;
+                        self.inst(&format!(
+                            "call void @z_text_set_access(ptr {}, ptr {})",
+                            location.symbol, source
+                        ));
+                        Ok(Value {
+                            repr: "0".to_owned(),
+                            ty: LlvmType::I64,
+                        })
+                    }
+                    TextSubOp::GetRecord => {
+                        let result = self.temp("text_record");
+                        self.inst(&format!(
+                            "{} = call ptr @z_text_get_record(ptr {})",
+                            result, location.symbol
+                        ));
+                        Ok(Value {
+                            repr: result,
+                            ty: LlvmType::Ref,
+                        })
+                    }
+                    TextSubOp::SetRecord => {
+                        let source = source_pointer(self)?;
+                        self.inst(&format!(
+                            "call void @z_text_set_record(ptr {}, ptr {})",
+                            location.symbol, source
+                        ));
+                        Ok(Value {
+                            repr: "0".to_owned(),
+                            ty: LlvmType::I64,
+                        })
+                    }
+                }
             }
             ir::Expr::TextIo {
                 kind,
@@ -5328,6 +5719,12 @@ impl<'a> Generator<'a> {
                                     .to_owned(),
                             )
                         }
+                        LlvmType::Association | LlvmType::Access { .. } => {
+                            return Err(
+                                "llvm backend: associations cannot be written with WRITE/WRITELINE"
+                                    .to_owned(),
+                            )
+                        }
                         LlvmType::Text { .. } => {
                             let view = self.temp("text_view");
                             self.inst(&format!(
@@ -5568,7 +5965,11 @@ impl<'a> Generator<'a> {
 
     fn type_owns(&self, ty: LlvmType) -> Result<bool, String> {
         match ty {
-            LlvmType::Ptr | LlvmType::Text { .. } | LlvmType::PowerSet => Ok(true),
+            LlvmType::Ptr
+            | LlvmType::Text { .. }
+            | LlvmType::PowerSet
+            | LlvmType::Association
+            | LlvmType::Access { .. } => Ok(true),
             LlvmType::Struct(id) => {
                 for field in &self.modes.get(id).fields {
                     let field_ty = llvm_type(&field.ty, self.modes)?;
@@ -6012,6 +6413,70 @@ impl<'a> Generator<'a> {
         Ok(value)
     }
 
+    fn ref_target_type(ty: &Type) -> Option<LlvmType> {
+        use crate::types::RefTarget;
+        match ty {
+            Type::Ref(RefTarget::Text {
+                length,
+                wide: false,
+            }) => Some(LlvmType::Text {
+                length: *length,
+                indexed: false,
+                low: 0,
+                high: 0,
+            }),
+            Type::Ref(RefTarget::Access(access)) => Some(LlvmType::Access {
+                indexed: access.indexed,
+                low: access.index.map(|index| index.low).unwrap_or(0),
+                high: access.index.map(|index| index.high).unwrap_or(0),
+            }),
+            Type::Ref(RefTarget::Association) => Some(LlvmType::Association),
+            _ => None,
+        }
+    }
+
+    fn association_target(
+        &mut self,
+        first: &str,
+        first_ref: &Option<Node>,
+    ) -> Result<(String, LlvmType), String> {
+        if let Some(base) = first_ref {
+            let value = self.expr(base)?;
+            let ty = base
+                .ty()
+                .as_ref()
+                .and_then(Self::ref_target_type)
+                .ok_or_else(|| {
+                    "llvm backend: unsupported association reference target".to_owned()
+                })?;
+            return Ok((value.repr, ty));
+        }
+        let location = self.location(first)?;
+        Ok((location.symbol, location.ty))
+    }
+
+    fn assoc_assign(&mut self, target: &str, value: &Value) -> Result<(), String> {
+        if value.ty != LlvmType::Association {
+            return Err("llvm backend: association assignment mode mismatch".to_owned());
+        }
+        self.inst(&format!(
+            "call void @z_association_assign_slot(ptr {}, ptr {})",
+            target, value.repr
+        ));
+        Ok(())
+    }
+
+    fn access_assign(&mut self, target: &str, value: &Value) -> Result<(), String> {
+        if !matches!(value.ty, LlvmType::Access { .. }) {
+            return Err("llvm backend: access assignment mode mismatch".to_owned());
+        }
+        self.inst(&format!(
+            "call void @z_access_assign_slot(ptr {}, ptr {})",
+            target, value.repr
+        ));
+        Ok(())
+    }
+
     fn ps_assign(&mut self, target: &str, value: &Value) -> Result<(), String> {
         if value.ty != LlvmType::PowerSet {
             return Err(format!(
@@ -6132,9 +6597,11 @@ fn zero(ty: LlvmType) -> String {
         LlvmType::Ref => "null".to_owned(),
         LlvmType::Range { .. } => "0".to_owned(),
         LlvmType::Slice(_) => "zeroinitializer".to_owned(),
-        LlvmType::Struct(_) | LlvmType::Text { .. } | LlvmType::PowerSet => {
-            "zeroinitializer".to_owned()
-        }
+        LlvmType::Struct(_)
+        | LlvmType::Text { .. }
+        | LlvmType::PowerSet
+        | LlvmType::Association
+        | LlvmType::Access { .. } => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
         LlvmType::Buffer => "0".to_owned(),
     }
