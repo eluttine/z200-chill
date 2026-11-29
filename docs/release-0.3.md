@@ -20,8 +20,9 @@ Branch: `0.3-dev`
    `DELAY`/`CONTINUE`/`DELAY CASE`, `AFTER`/`AT`/`CYCLE` timers, and
    signals/receives, buffers, targeted sends, instances, region mutual
    exclusion, task-object calls, nested `START`, and deadlock reporting) is
-   implemented; deterministic virtual time, persistent task workers, and full
-   termination semantics remain future work.
+   implemented, including deterministic virtual time and process-loop yielding
+   with bounded step limits. Persistent task workers and full termination
+   semantics remain future work.
    The external finite region examples compile and run. See
    [llvm-concurrency.md](llvm-concurrency.md).
 6. Performance and debug metadata after the feature surface stabilizes.

@@ -287,6 +287,9 @@ static ucontext_t z_scheduler_context;
 static ZProcess *z_current_process = NULL;
 static int z_blocked_processes = 0;
 static int z_blocked_receivers = 0;
+static int64_t z_max_process_steps = 0;
+static int64_t z_process_steps = 0;
+static int z_step_limit_reached = 0;
 static ZProcess *z_ready_head = NULL;
 static ZProcess *z_ready_tail = NULL;
 
@@ -1174,6 +1177,16 @@ void z_runtime_init(void) {
     z_runtime_initialized = 1;
     z_virtual_time = getenv("Z200C_VIRTUAL_TIME") != NULL;
     z_virtual_now_ms = z_real_now_ms();
+    z_max_process_steps = 0;
+    z_process_steps = 0;
+    z_step_limit_reached = 0;
+    const char *step_limit = getenv("Z200C_MAX_PROCESS_STEPS");
+    if (step_limit != NULL) {
+        long parsed = strtol(step_limit, NULL, 10);
+        if (parsed > 0) {
+            z_max_process_steps = parsed;
+        }
+    }
     z_main_handlers = z_handlers;
     z_main_cleanups = z_cleanups;
     z_main_deadline_depth = z_deadline_depth;
@@ -1259,6 +1272,10 @@ static void z_drain_ready(void) {
     ZProcess *process;
     for (;;) {
         int64_t next_deadline;
+        if (z_max_process_steps > 0 && z_process_steps >= z_max_process_steps) {
+            z_step_limit_reached = 1;
+            break;
+        }
         if (z_ready_head == NULL) {
             if (z_timer_next(&next_deadline)) {
                 z_advance_timers();
@@ -1280,6 +1297,7 @@ static void z_drain_ready(void) {
         process->cleanups = z_cleanups;
         process->deadline_depth = z_deadline_depth;
         memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
+        z_process_steps++;
         z_current_process = NULL;
         z_handlers = z_main_handlers;
         z_cleanups = z_main_cleanups;
@@ -1310,6 +1328,10 @@ void z_runtime_pump_one(void) {
     if (!z_runtime_initialized) {
         return;
     }
+    if (z_max_process_steps > 0 && z_process_steps >= z_max_process_steps) {
+        z_step_limit_reached = 1;
+        return;
+    }
     ZProcess *process = z_ready_pop();
     if (process == NULL) {
         if (z_timer_next(&(int64_t){0})) {
@@ -1327,6 +1349,7 @@ void z_runtime_pump_one(void) {
     process->cleanups = z_cleanups;
     process->deadline_depth = z_deadline_depth;
     memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
+    z_process_steps++;
     z_current_process = NULL;
     z_handlers = z_main_handlers;
     z_cleanups = z_main_cleanups;
@@ -1350,7 +1373,7 @@ void z_runtime_shutdown(void) {
         return;
     }
     z_drain_ready();
-    if (z_blocked_receivers > 0) {
+    if (z_blocked_receivers > 0 && !z_step_limit_reached) {
         z_fail("DEADLOCK", "deadlock: no process can continue");
     }
     z_ready_head = NULL;

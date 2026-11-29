@@ -123,6 +123,8 @@ optimized builds are fast again.
   - nested `START` from process bodies,
   - deadlock reporting when blocked processes remain at shutdown,
   - deterministic virtual time for timer tests (`Z200C_VIRTUAL_TIME=1`),
+  - cooperative yields at process statement/loop boundaries and bounded runs via
+    `Z200C_MAX_PROCESS_STEPS`,
   - event lengths, priorities, and multi-event waits,
   - module-body pumping at `START`,
   - process-local exception handlers and cleanup,

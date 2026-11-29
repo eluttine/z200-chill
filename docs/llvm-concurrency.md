@@ -118,8 +118,9 @@ scheduler state directly.
 - When no process is ready:
   - advance to the next deadline if one exists,
   - otherwise report deadlock if blocked waiters remain.
-- Optional `Z200C_MAX_PROCESS_STEPS` for bounded infinite programs, matching the
-  interpreter.
+- `Z200C_MAX_PROCESS_STEPS` for bounded infinite programs, matching the
+  interpreter. **Implemented**: process bodies yield between statements and loop
+  iterations.
 - Optional virtual-time mode for deterministic timer tests:
   `Z200C_VIRTUAL_TIME=1` advances to the next deadline without sleeping.
 

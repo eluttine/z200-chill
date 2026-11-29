@@ -5459,6 +5459,7 @@ entry = "src/main.ch"
 M: MODULE
   DCL counter INT INIT := 0;
   DCL marker INT INIT := 0;
+  SIGNAL worker_done, marker_done;
 
   Worker: PROCESS (n INT);
     DCL i INT;
@@ -5466,11 +5467,13 @@ M: MODULE
       counter := counter + 1;
     OD;
     ASSERT counter = n;
+    SEND worker_done;
   END Worker;
 
   Marker: PROCESS ();
     marker := 7;
     ASSERT marker = 7;
+    SEND marker_done;
   END Marker;
 
   Stopper: PROCESS ();
@@ -5481,6 +5484,12 @@ M: MODULE
   START Worker(3);
   START Marker();
   START Stopper();
+  RECEIVE CASE
+    (worker_done):
+  ESAC;
+  RECEIVE CASE
+    (marker_done):
+  ESAC;
   ASSERT counter = 3;
   ASSERT marker = 7;
 
@@ -6307,6 +6316,65 @@ END M;
     assert!(
         started.elapsed() < std::time::Duration::from_secs(5),
         "virtual time should not wait for the real timer"
+    );
+}
+
+#[test]
+fn llvm_process_step_limit_bounds_infinite_programs() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-step-limit");
+    let package = "llvmsteplimit";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL ticks INT := 0;
+  Ticker: PROCESS ();
+    DO FOR EVER;
+      ticks := ticks + 1;
+    OD;
+  END Ticker;
+  START Ticker();
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let started = std::time::Instant::now();
+    let run = std::process::Command::new(binary)
+        .env("Z200C_MAX_PROCESS_STEPS", "200")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "step-limited run should terminate promptly"
     );
 }
 

@@ -282,6 +282,7 @@ pub fn generate(
     out.push_str("declare void @z_runtime_shutdown()\n");
     out.push_str("declare ptr @z_process_start(ptr, ptr, i64)\n");
     out.push_str("declare void @z_process_stop()\n");
+    out.push_str("declare void @z_process_yield()\n");
     out.push_str("declare void @z_event_init(ptr, i64)\n");
     out.push_str("declare void @z_event_wait(ptr, i64)\n");
     out.push_str("declare void @z_event_continue(ptr)\n");
@@ -3300,9 +3301,15 @@ impl<'a> Generator<'a> {
     }
 
     fn stmts(&mut self, stmts: &[Stmt]) -> Result<(), String> {
+        let mut first = true;
         for stmt in stmts {
             if self.terminated {
                 break;
+            }
+            if first {
+                first = false;
+            } else if self.in_process {
+                self.inst("call void @z_process_yield()");
             }
             let mark = self.cleanup_mark();
             self.stmt(stmt)?;
@@ -6065,6 +6072,9 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&inner);
+                if self.in_process {
+                    self.inst("call void @z_process_yield()");
+                }
                 self.scopes.push(HashMap::new());
                 self.stmts(body)?;
                 self.scopes.pop();
@@ -6078,6 +6088,9 @@ impl<'a> Generator<'a> {
                 let inner = self.new_label("loop_body");
                 self.br(&inner);
                 self.start_block(&inner);
+                if self.in_process {
+                    self.inst("call void @z_process_yield()");
+                }
                 self.scopes.push(HashMap::new());
                 self.stmts(body)?;
                 self.scopes.pop();
@@ -6124,6 +6137,9 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&inner);
+                if self.in_process {
+                    self.inst("call void @z_process_yield()");
+                }
                 let previous = self.scopes.last_mut().expect("scope").insert(
                     counter.clone(),
                     Local {
