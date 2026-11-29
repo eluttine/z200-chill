@@ -1026,6 +1026,7 @@ impl<'a> Generator<'a> {
                 module.span.start
             )
         })?;
+        self.register_imported_globals();
         self.prepare_handlers(module.span, body.as_slice())?;
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
@@ -1152,6 +1153,7 @@ impl<'a> Generator<'a> {
                 proc_def.name
             )
         })?;
+        self.register_imported_globals();
         self.prepare_handlers(proc_def.span, body.as_slice())?;
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
@@ -1349,6 +1351,36 @@ impl<'a> Generator<'a> {
     /// Reserve one handler-state slot per handled action in this function. The
     /// allocas go in the entry block so a handled action inside a loop reuses its
     /// slot instead of growing the stack.
+    fn register_imported_globals(&mut self) {
+        let imports = self
+            .check
+            .imports
+            .iter()
+            .filter(|((module, _), _)| *module == self.module)
+            .map(|((_, name), symbol)| (name.clone(), symbol.clone()))
+            .collect::<Vec<_>>();
+        for (name, symbol) in imports {
+            let ImportedKind::Var(ty) = symbol.kind else {
+                continue;
+            };
+            let Some(global) = self.globals.get(&(symbol.module, symbol.name)) else {
+                let _ = name;
+                continue;
+            };
+            match *ty {
+                Type::Int(kind) => {
+                    self.int_kinds.insert(global.symbol.clone(), kind);
+                }
+                Type::Range { low, high } => {
+                    let low = i64::try_from(low).unwrap_or(i64::MIN);
+                    let high = i64::try_from(high).unwrap_or(i64::MAX);
+                    self.range_bounds.insert(global.symbol.clone(), (low, high));
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn prepare_handlers(
         &mut self,
         function_span: crate::lexer::Span,
@@ -2487,6 +2519,19 @@ impl<'a> Generator<'a> {
         }
     }
 
+    fn imported_global(&self, name: &str) -> Option<Local> {
+        let import = self.check.imports.get(&(self.module, name.to_owned()))?;
+        if !matches!(import.kind, ImportedKind::Var(_)) {
+            return None;
+        }
+        self.globals
+            .get(&(import.module, import.name.clone()))
+            .map(|global| Local {
+                symbol: global.symbol.clone(),
+                ty: global.ty,
+            })
+    }
+
     fn location(&self, name: &str) -> Result<Local, String> {
         self.find_local(name)
             .or_else(|| {
@@ -2497,6 +2542,7 @@ impl<'a> Generator<'a> {
                         ty: global.ty,
                     })
             })
+            .or_else(|| self.imported_global(name))
             .ok_or_else(|| format!("llvm backend: unknown location `{name}`"))
     }
 
@@ -5301,6 +5347,7 @@ impl<'a> Generator<'a> {
                         ty: global.ty,
                     })
             })
+            .or_else(|| self.imported_global(name))
             .ok_or_else(|| format!("llvm backend: unknown assignment target `{name}`"))
     }
 

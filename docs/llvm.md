@@ -84,6 +84,10 @@ backend.
   - `=`/`/=` between text locations, and between text and `CHARS`,
   - character ordering/equality comparisons,
   - see [llvm-text.md](llvm-text.md) for the remaining text work
+- module linking for statically compiled packages:
+  - module-level globals and procedures brought in through `SEIZE`,
+  - multi-file `[build] sources`,
+  - package-directory dependency linking,
 - powersets:
   - `POWERSET` locals, globals, and structure fields with cleanup,
   - literals including ranges (`[1, 3:5]`, `['A':'C', 'x']`, `[]`),
@@ -113,7 +117,8 @@ procedures, and local declaration structure.
 - text associations and wide text (design: [llvm-text.md](llvm-text.md))
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices
-- modules beyond simple global/procedure symbol separation
+- moreta/module objects, dynamic module dispatch, and cross-package grants beyond
+  linked `SEIZE` variables and procedures
 - moreta, generics, processes, signals, timing, and concurrency
 
 Unsupported constructs return a diagnostic containing the backend name and the

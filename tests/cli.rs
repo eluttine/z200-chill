@@ -4613,6 +4613,77 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_seized_variables() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-seize");
+    let package = "llvmseize";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+sources = ["src/library.ch"]
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/library.ch"),
+        r#"
+Library: MODULE
+  GRANT value;
+  DCL value INT INIT := 41;
+END Library;
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+Main: MODULE
+  SEIZE value;
+  ASSERT value = 41;
+  value := value + 5;
+  ASSERT value = 46;
+  WRITELINE("llvm seized variables ok");
+END Main;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm seized variables ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
