@@ -226,7 +226,39 @@ pub fn generate(
             }
         }
     }
-    let module_modes = module_modes_owned.as_slice();
+    for (index, struct_mode) in modes.modes.iter().enumerate() {
+        let leaf = struct_mode
+            .name
+            .rsplit('!')
+            .next()
+            .unwrap_or(&struct_mode.name);
+        for map in module_modes_owned.iter_mut() {
+            map.entry(leaf.to_owned())
+                .or_insert(Type::Struct(ModeId(index)));
+            map.entry(struct_mode.name.clone())
+                .or_insert(Type::Struct(ModeId(index)));
+        }
+    }
+    for (index, set_mode) in modes.sets.iter().enumerate() {
+        let leaf = set_mode.name.rsplit('!').next().unwrap_or(&set_mode.name);
+        for map in module_modes_owned.iter_mut() {
+            map.entry(leaf.to_owned())
+                .or_insert(Type::Set(crate::types::SetId(index)));
+            map.entry(set_mode.name.clone())
+                .or_insert(Type::Set(crate::types::SetId(index)));
+        }
+    }
+    for moreta in &modes.moretas {
+        for component in &moreta.components {
+            if let crate::modes::MoretaComponent::Mode { name, ty, .. } = component {
+                let leaf = name.rsplit('!').next().unwrap_or(name);
+                for map in module_modes_owned.iter_mut() {
+                    map.entry(leaf.to_owned()).or_insert(*ty);
+                    map.entry(name.clone()).or_insert(*ty);
+                }
+            }
+        }
+    }
     let lowered = ir::lower(program, check)
         .map_err(|error| format!("llvm backend: lowering failed: {}", error.message))?;
     let mut out = String::new();
@@ -388,6 +420,27 @@ pub fn generate(
         .filter(|(_, module)| !module.kind.is_spec())
         .collect::<Vec<_>>();
 
+    let mut ast_mode_defs = Vec::new();
+    for mode_def in &program.mode_declarations {
+        ast_mode_defs.push(mode_def);
+        if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body {
+            collect_mode_defs_ast(declarations, &mut ast_mode_defs);
+        }
+    }
+    for (_, module) in &modules {
+        collect_mode_defs_ast(&module.declarations, &mut ast_mode_defs);
+    }
+    for mode_def in ast_mode_defs {
+        if let Some(ty) = check.types.get(&mode_def.span).copied() {
+            for map in module_modes_owned.iter_mut() {
+                map.entry(mode_def.name.clone()).or_insert(ty);
+                let leaf = mode_def.name.rsplit('!').next().unwrap_or(&mode_def.name);
+                map.entry(leaf.to_owned()).or_insert(ty);
+            }
+        }
+    }
+
+    let module_modes = module_modes_owned.as_slice();
     let mut signals = HashMap::new();
     let mut signal_types = HashMap::new();
     let mut buffers = HashMap::new();
@@ -440,7 +493,12 @@ pub fn generate(
             .params
             .iter()
             .map(|param| {
-                resolve_mode(&param.mode, module_modes, *module)
+                check
+                    .types
+                    .get(&param.span)
+                    .copied()
+                    .map(Ok)
+                    .unwrap_or_else(|| resolve_mode(&param.mode, module_modes, *module))
                     .and_then(|ty| llvm_type(&ty, modes))
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -459,7 +517,13 @@ pub fn generate(
             match declaration {
                 Declaration::Var(vars) => {
                     for var in vars {
-                        let ty = llvm_type(&resolve_mode(&var.mode, module_modes, *index)?, modes)?;
+                        let resolved = check
+                            .types
+                            .get(&var.span)
+                            .copied()
+                            .map(Ok)
+                            .unwrap_or_else(|| resolve_mode(&var.mode, module_modes, *index))?;
+                        let ty = llvm_type(&resolved, modes)?;
                         globals.insert(
                             (*index, var.name.clone()),
                             Global {
@@ -472,7 +536,7 @@ pub fn generate(
                 Declaration::Proc(proc_def) => {
                     procs.insert(
                         (*index, proc_def.name.clone()),
-                        proc_signature(*index, proc_def, modes, module_modes)?,
+                        proc_signature(*index, proc_def, modes, module_modes, Some(check))?,
                     );
                 }
                 _ => {}
@@ -561,16 +625,34 @@ pub fn generate(
             continue;
         }
         for component in &moreta.components {
-            let crate::modes::MoretaComponent::Proc { name, span, .. } = component else {
+            let crate::modes::MoretaComponent::Proc {
+                name,
+                span,
+                signature,
+                ..
+            } = component
+            else {
                 continue;
             };
             moreta_methods.insert(*span, format!("@moreta_{}_{}", index, ident(name)));
-            if let Some(proc_def) = moreta_proc_defs.get(span) {
-                moreta_sigs.insert(
-                    *span,
-                    proc_signature(moreta.module, proc_def, modes, module_modes)?,
-                );
-            }
+            let params = signature
+                .params
+                .iter()
+                .map(|ty| llvm_type(ty, modes))
+                .collect::<Result<Vec<_>, _>>()?;
+            let result = signature
+                .result
+                .as_ref()
+                .map(|ty| llvm_type(ty, modes))
+                .transpose()?;
+            moreta_sigs.insert(
+                *span,
+                ProcSig {
+                    symbol: format!("@moreta_{}_{}", index, ident(name)),
+                    params,
+                    result,
+                },
+            );
         }
     }
 
@@ -1357,6 +1439,20 @@ fn moreta_init_expr(
     None
 }
 
+fn collect_mode_defs_ast<'a>(
+    declarations: &'a [Declaration],
+    out: &mut Vec<&'a crate::ast::ModeDefinition>,
+) {
+    for declaration in declarations {
+        if let Declaration::Mode(mode_def) = declaration {
+            out.push(mode_def);
+            if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body {
+                collect_mode_defs_ast(declarations, out);
+            }
+        }
+    }
+}
+
 fn collect_process_defs(
     declarations: &[Declaration],
     module: usize,
@@ -1682,18 +1778,46 @@ fn proc_signature(
     proc_def: &ProcDef,
     modes: &ModeTable,
     module_modes: &[HashMap<String, Type>],
+    check: Option<&CheckResult>,
 ) -> Result<ProcSig, String> {
     let mut params = Vec::new();
     for param in &proc_def.params {
-        params.push(llvm_type(
-            &resolve_mode(&param.mode, module_modes, module)?,
-            modes,
-        )?);
+        let ty = if let Some(ty) = check.and_then(|check| {
+            check
+                .types
+                .get(&param.span)
+                .or_else(|| check.types.get(&param.mode.span))
+                .copied()
+        }) {
+            ty
+        } else if let Ok(ty) = resolve_mode(&param.mode, module_modes, module) {
+            ty
+        } else if let Some(ty) = nested_mode_type(modes, &param.mode.name) {
+            ty
+        } else {
+            return Err(format!(
+                "llvm backend: unsupported mode `{}`",
+                param.mode.name
+            ));
+        };
+        params.push(llvm_type(&ty, modes)?);
     }
     let result = proc_def
         .result
         .as_ref()
-        .map(|mode| resolve_mode(mode, module_modes, module).and_then(|ty| llvm_type(&ty, modes)))
+        .map(|mode| {
+            let ty = if let Some(ty) = check.and_then(|check| check.types.get(&mode.span).copied())
+            {
+                ty
+            } else if let Ok(ty) = resolve_mode(mode, module_modes, module) {
+                ty
+            } else if let Some(ty) = nested_mode_type(modes, &mode.name) {
+                ty
+            } else {
+                return Err(format!("llvm backend: unsupported mode `{}`", mode.name));
+            };
+            llvm_type(&ty, modes)
+        })
         .transpose()?;
     Ok(ProcSig {
         symbol: proc_name(module, &proc_def.name),
@@ -1702,14 +1826,46 @@ fn proc_signature(
     })
 }
 
+fn nested_mode_type(modes: &ModeTable, name: &str) -> Option<Type> {
+    let leaf = name.rsplit('!').next().unwrap_or(name);
+    for moreta in &modes.moretas {
+        for component in &moreta.components {
+            if let crate::modes::MoretaComponent::Mode {
+                name: component_name,
+                ty,
+                ..
+            } = component
+            {
+                let component_leaf = component_name.rsplit('!').next().unwrap_or(component_name);
+                if component_name == name || component_leaf == leaf {
+                    return Some(*ty);
+                }
+            }
+        }
+    }
+    for (index, mode) in modes.modes.iter().enumerate() {
+        let mode_leaf = mode.name.rsplit('!').next().unwrap_or(&mode.name);
+        if mode.name == name || mode_leaf == leaf {
+            return Some(Type::Struct(ModeId(index)));
+        }
+    }
+    for (index, mode) in modes.sets.iter().enumerate() {
+        let mode_leaf = mode.name.rsplit('!').next().unwrap_or(&mode.name);
+        if mode.name == name || mode_leaf == leaf {
+            return Some(Type::Set(crate::types::SetId(index)));
+        }
+    }
+    None
+}
+
 fn resolve_mode(
     mode: &ModeRef,
     module_modes: &[HashMap<String, Type>],
     module: usize,
 ) -> Result<Type, String> {
     let names = module_modes.get(module).cloned().unwrap_or_default();
-    crate::types::resolve_mode_ref(mode, &names)
-        .ok_or_else(|| format!("llvm backend: unsupported mode `{}`", mode.name))
+    let resolved = crate::types::resolve_mode_ref(mode, &names);
+    resolved.ok_or_else(|| format!("llvm backend: unsupported mode `{}`", mode.name))
 }
 
 fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
@@ -1834,7 +1990,13 @@ impl<'a> Generator<'a> {
                 continue;
             };
             for var in vars {
-                let resolved = resolve_mode(&var.mode, self.module_modes, self.module)?;
+                let resolved = self
+                    .check
+                    .types
+                    .get(&var.span)
+                    .copied()
+                    .map(Ok)
+                    .unwrap_or_else(|| resolve_mode(&var.mode, self.module_modes, self.module))?;
                 if let Type::Int(kind) = resolved {
                     if let Some(global) = self.globals.get(&(self.module, var.name.clone())) {
                         self.int_kinds.insert(global.symbol.clone(), kind);
@@ -1848,7 +2010,15 @@ impl<'a> Generator<'a> {
             };
             for var in vars {
                 if let Some(global) = self.globals.get(&(self.module, var.name.clone())) {
-                    let resolved = resolve_mode(&var.mode, self.module_modes, self.module)?;
+                    let resolved = self
+                        .check
+                        .types
+                        .get(&var.span)
+                        .copied()
+                        .map(Ok)
+                        .unwrap_or_else(|| {
+                            resolve_mode(&var.mode, self.module_modes, self.module)
+                        })?;
                     if let Type::Event { length } = resolved {
                         let length = length.map(|value| value as i64).unwrap_or(0);
                         let symbol = global.symbol.clone();
@@ -2033,9 +2203,14 @@ impl<'a> Generator<'a> {
         self.return_label = self.new_label("ret");
         self.result_kind = match &proc_def.result {
             Some(mode) => {
-                let ty = resolve_mode(mode, self.module_modes, self.module)?;
+                let ty = self
+                    .check
+                    .types
+                    .get(&mode.span)
+                    .copied()
+                    .or_else(|| resolve_mode(mode, self.module_modes, self.module).ok());
                 match ty {
-                    Type::Int(kind) => Some(kind),
+                    Some(Type::Int(kind)) => Some(kind),
                     _ => None,
                 }
             }
@@ -2094,7 +2269,21 @@ impl<'a> Generator<'a> {
                 || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?)
             {
                 let symbol = format!("%arg_{}", ident(&param.name));
-                let param_type = resolve_mode(&param.mode, self.module_modes, self.module)?;
+                let param_type = if let Some(ty) = self
+                    .check
+                    .types
+                    .get(&param.span)
+                    .or_else(|| self.check.types.get(&param.mode.span))
+                    .copied()
+                {
+                    ty
+                } else if let Ok(ty) = resolve_mode(&param.mode, self.module_modes, self.module) {
+                    ty
+                } else if let Some(ty) = nested_mode_type(self.modes, &param.mode.name) {
+                    ty
+                } else {
+                    Type::IntLiteral
+                };
                 match param_type {
                     Type::Int(kind) => {
                         self.int_kinds.insert(symbol.clone(), kind);
@@ -2123,7 +2312,18 @@ impl<'a> Generator<'a> {
                     repr: format!("%arg_{}", ident(&param.name)),
                     ty: *ty,
                 };
-                let param_type = resolve_mode(&param.mode, self.module_modes, self.module)?;
+                let param_type =
+                    self.check
+                        .types
+                        .get(&param.span)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            resolve_mode(&param.mode, self.module_modes, self.module)
+                                .unwrap_or_else(|_| {
+                                    nested_mode_type(self.modes, &param.mode.name)
+                                        .unwrap_or(Type::IntLiteral)
+                                })
+                        });
                 value = self.check_int_type(&param_type, value)?;
                 self.inst(&format!(
                     "store {} {}, ptr {}",
@@ -2390,7 +2590,18 @@ impl<'a> Generator<'a> {
                 || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?)
             {
                 let symbol = format!("%arg_{}", ident(&param.name));
-                let param_type = resolve_mode(&param.mode, self.module_modes, self.module)?;
+                let param_type =
+                    self.check
+                        .types
+                        .get(&param.span)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            resolve_mode(&param.mode, self.module_modes, self.module)
+                                .unwrap_or_else(|_| {
+                                    nested_mode_type(self.modes, &param.mode.name)
+                                        .unwrap_or(Type::IntLiteral)
+                                })
+                        });
                 match param_type {
                     Type::Int(kind) => {
                         self.int_kinds.insert(symbol.clone(), kind);
@@ -2419,7 +2630,18 @@ impl<'a> Generator<'a> {
                     repr: format!("%arg_{}", ident(&param.name)),
                     ty: *ty,
                 };
-                let param_type = resolve_mode(&param.mode, self.module_modes, self.module)?;
+                let param_type =
+                    self.check
+                        .types
+                        .get(&param.span)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            resolve_mode(&param.mode, self.module_modes, self.module)
+                                .unwrap_or_else(|_| {
+                                    nested_mode_type(self.modes, &param.mode.name)
+                                        .unwrap_or(Type::IntLiteral)
+                                })
+                        });
                 value = self.check_int_type(&param_type, value)?;
                 self.inst(&format!(
                     "store {} {}, ptr {}",
@@ -2710,7 +2932,13 @@ impl<'a> Generator<'a> {
                 continue;
             };
             for var in vars {
-                let resolved = resolve_mode(&var.mode, self.module_modes, self.module)?;
+                let resolved = self
+                    .check
+                    .types
+                    .get(&var.span)
+                    .copied()
+                    .map(Ok)
+                    .unwrap_or_else(|| resolve_mode(&var.mode, self.module_modes, self.module))?;
                 let ty = llvm_type(&resolved, self.modes)?;
                 let symbol = self.temp(&format!("{}_addr", ident(&var.name)));
                 if let Type::Int(kind) = resolved {
