@@ -5357,6 +5357,106 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_heap_references() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-references");
+    let package = "llvmrefs";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE Cell = STRUCT(value INT, next REF Cell);
+
+  DCL p REF Cell;
+  DCL q REF Cell;
+  DCL n INT INIT := 5;
+  DCL r REF INT;
+  DCL ptr PTR;
+  DCL raw ROW CHARS(5);
+  DCL stack_ref REF INT;
+
+  r := ->n;
+  ASSERT r-> = 5;
+  r-> := 7;
+  ASSERT n = 7;
+
+  p := ALLOCATE(Cell);
+  p->.value := 1;
+  p->.next := NULL;
+  ASSERT p->.next = NULL;
+
+  q := ALLOCATE(Cell);
+  q->.value := 2;
+  q->.next := NULL;
+  p->.next := q;
+  ASSERT p->.next = q;
+  ASSERT p->.next->.value = 2;
+
+  ASSERT p /= NULL;
+  ASSERT NULL = NULL;
+  ptr := p;
+  ASSERT ptr->Cell.value = 1;
+  TERMINATE(ptr);
+
+  raw := ALLOCATE(CHARS(5), "hello");
+  ASSERT raw-> = "hello";
+  raw-> := "world";
+  ASSERT raw-> = "world";
+  TERMINATE(raw);
+
+  stack_ref := GETSTACK(INT, 3);
+  ASSERT stack_ref-> = 3;
+  TERMINATE(stack_ref);
+
+  WRITELINE("llvm heap references ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_RC_STATS", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("llvm heap references ok"), "{stdout}");
+    assert!(stdout.contains("live-payloads: 0"), "{stdout}");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

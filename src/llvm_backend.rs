@@ -1356,7 +1356,7 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
             low: access.index.map(|index| index.low).unwrap_or(0),
             high: access.index.map(|index| index.high).unwrap_or(0),
         }),
-        Type::Ref(_) | Type::Ptr => Ok(LlvmType::Ref),
+        Type::Ref(_) | Type::Row(_) | Type::Ptr => Ok(LlvmType::Ref),
         Type::Null => Ok(LlvmType::Ref),
         Type::Range { low, high } => Ok(LlvmType::Range {
             low: *low,
@@ -5450,36 +5450,81 @@ impl<'a> Generator<'a> {
                 constructor_args,
                 ..
             } => {
-                let Type::Moreta(id) = mode else {
-                    return Err(
-                        "llvm backend: ALLOCATE is only supported for module modes yet".to_owned(),
-                    );
-                };
-                if value.is_some() {
-                    return Err(
-                        "llvm backend: ALLOCATE with an initial value is not supported yet"
-                            .to_owned(),
-                    );
+                if let Type::Moreta(id) = mode {
+                    let size_ptr = self.temp("object_size_ptr");
+                    self.inst(&format!(
+                        "{} = getelementptr [1 x %moreta.{}], ptr null, i64 1",
+                        size_ptr, id.0
+                    ));
+                    let size = self.temp("object_size");
+                    self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
+                    let object = self.temp("object");
+                    self.inst(&format!(
+                        "{} = call ptr @calloc(i64 1, i64 {})",
+                        object, size
+                    ));
+                    self.initialize_moreta(&object, *id)?;
+                    if let Some(args) = constructor_args {
+                        if !args.is_empty() {
+                            self.call_moreta_constructor_ir(&object, *id, args)?;
+                        }
+                    }
+                    self.check_moreta_invariants(&object, *id)?;
+                    return Ok(Value {
+                        repr: object,
+                        ty: LlvmType::Ref,
+                    });
                 }
-                let size_ptr = self.temp("object_size_ptr");
+                let target = llvm_type(mode, self.modes)?;
+                let size_ptr = self.temp("alloc_size_ptr");
                 self.inst(&format!(
-                    "{} = getelementptr [1 x %moreta.{}], ptr null, i64 1",
-                    size_ptr, id.0
+                    "{} = getelementptr [1 x {}], ptr null, i64 1",
+                    size_ptr,
+                    target.text()
                 ));
-                let size = self.temp("object_size");
+                let size = self.temp("alloc_size");
                 self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
-                let object = self.temp("object");
+                let object = self.temp("allocated");
                 self.inst(&format!(
                     "{} = call ptr @calloc(i64 1, i64 {})",
                     object, size
                 ));
-                self.initialize_moreta(&object, *id)?;
-                if let Some(args) = constructor_args {
-                    if !args.is_empty() {
-                        self.call_moreta_constructor_ir(&object, *id, args)?;
+                if let Some(value) = value {
+                    match target {
+                        LlvmType::Ptr => {
+                            let value = self.expr(value)?;
+                            self.string_assign(&object, &value.repr);
+                        }
+                        LlvmType::Text { length, .. } => {
+                            let value = self.expr(value)?;
+                            self.text_assign(&object, length, &value)?;
+                        }
+                        LlvmType::PowerSet => {
+                            let value = self.expr(value)?;
+                            self.ps_assign(&object, &value)?;
+                        }
+                        LlvmType::Struct(_) if self.type_owns(target)? => {
+                            self.store_owned_value(&object, target, value)?;
+                        }
+                        _ => {
+                            let value = self.expr(value)?;
+                            let value = self.convert(value, target)?;
+                            let value = self.check_int_kind(
+                                value,
+                                match mode {
+                                    Type::Int(kind) => *kind,
+                                    _ => crate::types::IntKind::Long,
+                                },
+                            )?;
+                            self.inst(&format!(
+                                "store {} {}, ptr {}",
+                                target.text(),
+                                value.repr,
+                                object
+                            ));
+                        }
                     }
                 }
-                self.check_moreta_invariants(&object, *id)?;
                 Ok(Value {
                     repr: object,
                     ty: LlvmType::Ref,
@@ -7037,12 +7082,21 @@ impl<'a> Generator<'a> {
                     Some(LlvmType::Moreta(id)) => {
                         let name = format!("@z200_dest_moreta_{}", id.0);
                         self.inst(&format!("call void {}(ptr {})", name, pointer.repr));
-                        self.inst(&format!("call void @free(ptr {})", pointer.repr));
                     }
-                    _ => {
-                        self.inst(&format!("call void @free(ptr {})", pointer.repr));
+                    Some(LlvmType::Ptr) => {
+                        let value = self.temp("terminate_string");
+                        self.inst(&format!("{} = load ptr, ptr {}", value, pointer.repr));
+                        self.inst(&format!("call void @z_string_drop(ptr {})", value));
                     }
+                    Some(LlvmType::Struct(id)) if self.type_owns(LlvmType::Struct(id))? => {
+                        self.inst(&format!(
+                            "call void @z200_drop_struct_{}(ptr {})",
+                            id.0, pointer.repr
+                        ));
+                    }
+                    _ => {}
                 }
+                self.inst(&format!("call void @free(ptr {})", pointer.repr));
                 Ok(Value {
                     repr: "0".to_owned(),
                     ty: LlvmType::I64,

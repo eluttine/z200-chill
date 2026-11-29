@@ -50,6 +50,10 @@ backend.
   - runtime null-dereference checks,
   - `REF` parameters and results,
   - `REF` fields inside structures,
+  - `ROW M` and untyped `PTR` locations, including `ptr->Mode.field`,
+  - heap `ALLOCATE` / `GETSTACK` for module modes, structures, integers,
+    strings, text, and powersets, with `TERMINATE` cleanup,
+  - `GETSTACK` currently aliases `ALLOCATE`, matching the interpreter,
 - one- and multidimensional arrays:
   - array literals and initializers,
   - indexed reads and writes,
@@ -141,7 +145,7 @@ procedures, and local declaration structure.
 ## Explicitly unsupported for now
 
 - sets beyond scalar set values
-- arrays of references and untyped `PTR` field selection
+- arrays of references
 - wide text (narrow text associations are supported)
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices

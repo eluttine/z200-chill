@@ -39,8 +39,8 @@ inheritance, constructors, destructors, invariants, `SELF`, and base calls.
 - `ASSIGNABLE` whole-object assignment.
 - Nested mode components (`Mode!Component`) and `IMPLEMENTS` checks beyond what
   normalization already enforces. **Implemented**.
-- `ALLOCATE` / `GETSTACK` / `TERMINATE` object lifetime. **Implemented** for
-  `ALLOCATE` and `TERMINATE`; `GETSTACK` remains.
+- `ALLOCATE` / `GETSTACK` / `TERMINATE` object lifetime. **Implemented**;
+  `GETSTACK` aliases `ALLOCATE`, matching the interpreter.
 - `Base!Method(...)` calls. **Implemented**, including refreshing the caller's
   component copy after the base call.
 
