@@ -4782,6 +4782,164 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_imported_modes() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-imported-modes");
+    let package = "llvmimportedmodes";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+sources = ["src/types.ch"]
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/types.ch"),
+        r#"
+Types: MODULE
+  NEWMODE Point = STRUCT (x INT, y INT);
+  NEWMODE Color = SET(red, green, blue);
+  GRANT Point, Color;
+END Types;
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+Use: MODULE
+  SEIZE Point, Color;
+  DCL p Point;
+  DCL c Color;
+  DCL grid ARRAY(1:2) Point;
+  NEWMODE Line = STRUCT (a Point, b Point);
+  DCL l Line;
+
+  p.x := 1;
+  p.y := 2;
+  c := green;
+  ASSERT c = green;
+  ASSERT c /= red;
+
+  grid(1).x := 3;
+  grid(2).y := 4;
+  l.a := p;
+  l.b := grid(1);
+  ASSERT l.a.x = 1;
+  ASSERT l.b.x = 3;
+  ASSERT grid(2).y = 4;
+
+  WRITELINE("llvm imported modes ok");
+END Use;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm imported modes ok
+"
+    );
+}
+
+#[test]
+fn llvm_compiles_labelled_array_literals() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-labelled-arrays");
+    let package = "llvmlabelled";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL a ARRAY (1:4) INT;
+  DCL b ARRAY (0:3) INT;
+  DCL c ARRAY (1:3) INT;
+
+  a := (: (1, 2): 5, (3): 7, (ELSE): 9 :);
+  ASSERT a = [5, 5, 7, 9];
+
+  b := [ (0:1): 10, (2:3): 20 ];
+  ASSERT b = [10, 10, 20, 20];
+
+  c := [ (*): 3 ];
+  ASSERT c = [3, 3, 3];
+
+  WRITELINE("llvm labelled arrays ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm labelled arrays ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

@@ -179,6 +179,15 @@ pub fn generate(
     if !program.mode_declarations.is_empty() {
         return Err("llvm backend: top-level mode execution is not supported yet".to_owned());
     }
+    let mut module_modes_owned = module_modes.to_vec();
+    for ((module, name), symbol) in &check.imports {
+        if let ImportedKind::Mode(ty) = &symbol.kind {
+            if let Some(modes) = module_modes_owned.get_mut(*module) {
+                modes.entry(name.clone()).or_insert(**ty);
+            }
+        }
+    }
+    let module_modes = module_modes_owned.as_slice();
     let lowered = ir::lower(program, check)
         .map_err(|error| format!("llvm backend: lowering failed: {}", error.message))?;
     let mut out = String::new();
@@ -2930,6 +2939,51 @@ impl<'a> Generator<'a> {
         let (element, len) = expected
             .array_parts()
             .ok_or_else(|| "llvm backend: expected an array value".to_owned())?;
+        if let ir::Expr::LabelledArrayLiteral { entries, array, .. } = value {
+            let temp = self.temp("array_value");
+            self.inst(&format!("{} = alloca {}", temp, expected.text()));
+            self.inst(&format!(
+                "store {} zeroinitializer, ptr {}",
+                expected.text(),
+                temp
+            ));
+            for (indices, item) in entries {
+                for index in indices {
+                    let position = index - array.low;
+                    if position < 0 || position >= len as i128 {
+                        return Err(
+                            "llvm backend: labelled array index is out of bounds".to_owned()
+                        );
+                    }
+                    let pointer = self.temp("array_value_ptr");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        pointer,
+                        len,
+                        element.text(),
+                        temp,
+                        position
+                    ));
+                    if element == ArrayElement::Ptr || self.array_element_owns(element)? {
+                        self.store_owned_value(&pointer, element.llvm_type(), item)?;
+                    } else {
+                        let value = self.expr(item)?;
+                        let value = self.convert(value, element.llvm_type())?;
+                        self.inst(&format!(
+                            "store {} {} , ptr {}",
+                            element.text(),
+                            value.repr,
+                            pointer
+                        ));
+                    }
+                }
+            }
+            self.register_array_cleanup(&temp, element, len)?;
+            return Ok(Value {
+                repr: temp,
+                ty: expected,
+            });
+        }
         if let ir::Expr::MultiArrayLiteral { values, .. } | ir::Expr::ArrayLiteral { values, .. } =
             value
         {
@@ -3376,6 +3430,39 @@ impl<'a> Generator<'a> {
             .array_parts()
             .ok_or_else(|| "llvm backend: expected an array target".to_owned())?;
         match value {
+            ir::Expr::LabelledArrayLiteral { entries, array, .. } => {
+                for (indices, value) in entries {
+                    for index in indices {
+                        let position = index - array.low;
+                        if position < 0 || position >= len as i128 {
+                            return Err(
+                                "llvm backend: labelled array index is out of bounds".to_owned()
+                            );
+                        }
+                        let pointer = self.temp("labelled_array_ptr");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                            pointer,
+                            len,
+                            element.text(),
+                            target,
+                            position
+                        ));
+                        if element == ArrayElement::Ptr || self.array_element_owns(element)? {
+                            self.store_owned_value(&pointer, element.llvm_type(), value)?;
+                        } else {
+                            let value = self.expr(value)?;
+                            let value = self.convert(value, element.llvm_type())?;
+                            self.inst(&format!(
+                                "store {} {}, ptr {}",
+                                element.text(),
+                                value.repr,
+                                pointer
+                            ));
+                        }
+                    }
+                }
+            }
             ir::Expr::ArrayLiteral { values, .. } => {
                 for (index, value) in values.iter().enumerate() {
                     let pointer = self.temp("array_init_ptr");
@@ -3720,7 +3807,11 @@ impl<'a> Generator<'a> {
                 }
             }
             ir::Expr::Binary {
-                op, left, right, ty, ..
+                op,
+                left,
+                right,
+                ty,
+                ..
             } => {
                 let left = self.expr(left)?;
                 let right = self.expr(right)?;
@@ -3875,13 +3966,15 @@ impl<'a> Generator<'a> {
             } => {
                 let pointer = self.array_index_pointer(name, indices, array)?;
                 let element_ty = match array {
-                    Type::Array(array) => llvm_array_element(array.element.ty(), self.modes)?.llvm_type(),
+                    Type::Array(array) => {
+                        llvm_array_element(array.element.ty(), self.modes)?.llvm_type()
+                    }
                     Type::MultiArray(array) => {
                         llvm_array_element(array.element.ty(), self.modes)?.llvm_type()
                     }
                     _ => {
                         return Err(
-                            "llvm backend: index expression requires an array mode".to_owned(),
+                            "llvm backend: index expression requires an array mode".to_owned()
                         )
                     }
                 };
@@ -3931,9 +4024,7 @@ impl<'a> Generator<'a> {
                 };
                 let fields = self.modes.get(id).fields.clone();
                 if values.len() != fields.len() {
-                    return Err(
-                        "llvm backend: structure literal field count mismatch".to_owned()
-                    );
+                    return Err("llvm backend: structure literal field count mismatch".to_owned());
                 }
                 let slot = self.temp("struct_literal");
                 self.inst(&format!("{} = alloca {}", slot, struct_ty.text()));
@@ -3965,10 +4056,18 @@ impl<'a> Generator<'a> {
                     ty: struct_ty,
                 })
             }
-            ir::Expr::ArrayLiteral { .. } => Err(
-                "llvm backend: array literals are only supported in array assignment/initialization yet"
-                    .to_owned(),
-            ),
+            ir::Expr::ArrayLiteral { array, .. } => {
+                let expected = llvm_type(&Type::Array(*array), self.modes)?;
+                self.materialize_array_value(expr, expected)
+            }
+            ir::Expr::MultiArrayLiteral { array, .. } => {
+                let expected = llvm_type(&Type::MultiArray(*array), self.modes)?;
+                self.materialize_array_value(expr, expected)
+            }
+            ir::Expr::LabelledArrayLiteral { array, .. } => {
+                let expected = llvm_type(&Type::Array(*array), self.modes)?;
+                self.materialize_array_value(expr, expected)
+            }
             ir::Expr::Call {
                 name,
                 args,
@@ -3981,9 +4080,7 @@ impl<'a> Generator<'a> {
             } => {
                 let location = self.location(target)?;
                 let LlvmType::Text { length, .. } = location.ty else {
-                    return Err(
-                        "llvm backend: text index requires a TEXT location".to_owned()
-                    );
+                    return Err("llvm backend: text index requires a TEXT location".to_owned());
                 };
                 if *get {
                     let index = self.temp("text_index");
@@ -3996,9 +4093,9 @@ impl<'a> Generator<'a> {
                         ty: LlvmType::I64,
                     })
                 } else {
-                    let value = value.as_ref().ok_or_else(|| {
-                        "llvm backend: SETTEXTINDEX requires an index".to_owned()
-                    })?;
+                    let value = value
+                        .as_ref()
+                        .ok_or_else(|| "llvm backend: SETTEXTINDEX requires an index".to_owned())?;
                     let value = self.expr(value)?;
                     let value = self.convert(value, LlvmType::I64)?;
                     self.inst(&format!(
@@ -4092,46 +4189,36 @@ impl<'a> Generator<'a> {
                     return self.text_io_read(target, index, ops, io);
                 }
                 let location = self.location(target)?;
-                let (text_ptr, length, low, high, string_target) = match location.ty {
-                    LlvmType::Text {
-                        length,
-                        low,
-                        high,
-                        ..
-                    } => (location.symbol.clone(), length, low, high, None),
-                    LlvmType::Ptr => {
-                        let text = self.temp("text_string");
-                        self.inst(&format!("{} = alloca %ZText", text));
-                        self.inst(&format!(
-                            "store %ZText zeroinitializer, ptr {}",
-                            text
-                        ));
-                        let current = self.temp("text_string_value");
-                        self.inst(&format!(
-                            "{} = load ptr, ptr {}",
-                            current, location.symbol
-                        ));
-                        let value = self.temp("text_string_init");
-                        self.inst(&format!(
-                            "{} = call %ZText @z_text_from_string(ptr {})",
-                            value, current
-                        ));
-                        self.inst(&format!("store %ZText {}, ptr {}", value, text));
-                        (
-                            text,
-                            9223372036854775807,
-                            0,
-                            0,
-                            Some(location.symbol.clone()),
-                        )
-                    }
-                    _ => {
-                        return Err(
+                let (text_ptr, length, low, high, string_target) =
+                    match location.ty {
+                        LlvmType::Text {
+                            length, low, high, ..
+                        } => (location.symbol.clone(), length, low, high, None),
+                        LlvmType::Ptr => {
+                            let text = self.temp("text_string");
+                            self.inst(&format!("{} = alloca %ZText", text));
+                            self.inst(&format!("store %ZText zeroinitializer, ptr {}", text));
+                            let current = self.temp("text_string_value");
+                            self.inst(&format!("{} = load ptr, ptr {}", current, location.symbol));
+                            let value = self.temp("text_string_init");
+                            self.inst(&format!(
+                                "{} = call %ZText @z_text_from_string(ptr {})",
+                                value, current
+                            ));
+                            self.inst(&format!("store %ZText {}, ptr {}", value, text));
+                            (
+                                text,
+                                9223372036854775807,
+                                0,
+                                0,
+                                Some(location.symbol.clone()),
+                            )
+                        }
+                        _ => return Err(
                             "llvm backend: text transfer target must be a TEXT or CHARS location"
                                 .to_owned(),
-                        )
-                    }
-                };
+                        ),
+                    };
                 let has_index = if index.is_some() { 1 } else { 0 };
                 let index_value = if let Some(index) = index {
                     let value = self.expr(index)?;
@@ -4330,10 +4417,7 @@ impl<'a> Generator<'a> {
                         }
                     }
                 }
-                self.inst(&format!(
-                    "call void @z_text_end_write(ptr {})",
-                    text_ptr
-                ));
+                self.inst(&format!("call void @z_text_end_write(ptr {})", text_ptr));
                 if let Some(slot) = string_target {
                     let view = self.temp("text_string_view");
                     self.inst(&format!(

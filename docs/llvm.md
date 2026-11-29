@@ -88,7 +88,7 @@ backend.
   declaration modules compile; `SEND`/`RECEIVE` and the concurrency model are
   still unsupported,
 - module linking for statically compiled packages:
-  - module-level globals and procedures brought in through `SEIZE`,
+  - module-level globals, procedures, and modes brought in through `SEIZE`,
   - multi-file `[build] sources`,
   - package-directory dependency linking,
 - powersets:
