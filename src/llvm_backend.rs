@@ -18,6 +18,7 @@ enum ArrayElement {
     Double,
     Ptr,
     Struct(ModeId),
+    PowerSet,
 }
 
 impl ArrayElement {
@@ -29,6 +30,7 @@ impl ArrayElement {
             Self::Double => "double".to_owned(),
             Self::Ptr => "ptr".to_owned(),
             Self::Struct(id) => format!("%struct.{}", id.0),
+            Self::PowerSet => "%ZPowerSet".to_owned(),
         }
     }
 }
@@ -66,6 +68,7 @@ impl ArrayElement {
             Self::Double => LlvmType::Double,
             Self::Ptr => LlvmType::Ptr,
             Self::Struct(id) => LlvmType::Struct(id),
+            Self::PowerSet => LlvmType::PowerSet,
         }
     }
 }
@@ -473,6 +476,15 @@ pub fn generate(
                     ));
                 } else if matches!(global.ty, LlvmType::PowerSet) {
                     out.push_str(&format!("  call void @z_ps_drop(ptr {})\n", global.symbol));
+                } else if let Some((ArrayElement::PowerSet, len)) = global.ty.array_parts() {
+                    for position in 0..len {
+                        let slot = format!("%drop_ps_{}_{}_{}", index, ident(&var.name), position);
+                        out.push_str(&format!(
+                            "  {} = getelementptr [{} x %ZPowerSet], ptr {}, i64 0, i64 {}\n",
+                            slot, len, global.symbol, position
+                        ));
+                        out.push_str(&format!("  call void @z_ps_drop_slot(ptr {})\n", slot));
+                    }
                 } else if let Some((ArrayElement::Ptr, len)) = global.ty.array_parts() {
                     for position in 0..len {
                         let slot = format!("%drop_ga_{}_{}_{}", index, ident(&var.name), position);
@@ -773,7 +785,7 @@ fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, String> {
 
 fn array_element_owns(element: ArrayElement, modes: &ModeTable) -> Result<bool, String> {
     match element {
-        ArrayElement::Ptr => Ok(true),
+        ArrayElement::Ptr | ArrayElement::PowerSet => Ok(true),
         ArrayElement::Struct(id) => llvm_type_owns(LlvmType::Struct(id), modes),
         _ => Ok(false),
     }
@@ -985,6 +997,7 @@ fn llvm_array_element(ty: Type, _modes: &ModeTable) -> Result<ArrayElement, Stri
             Ok(ArrayElement::Ptr)
         }
         Type::Struct(id) => Ok(ArrayElement::Struct(id)),
+        Type::PowerSet(_) => Ok(ArrayElement::PowerSet),
         other => Err(format!(
             "llvm backend: array element mode `{}` is not supported yet",
             other.describe()
@@ -1831,7 +1844,10 @@ impl<'a> Generator<'a> {
                 }
                 let pointer = self.array_index_pointer(name, indices, array)?;
                 let element_ty = llvm_type(ty, self.modes)?;
-                if element_ty == LlvmType::Ptr || self.type_owns(element_ty)? {
+                if element_ty == LlvmType::PowerSet {
+                    let value = self.expr(value)?;
+                    self.ps_assign(&pointer, &value)?;
+                } else if element_ty == LlvmType::Ptr || self.type_owns(element_ty)? {
                     self.store_owned_value(&pointer, element_ty, value)?;
                 } else {
                     let value = self.expr(value)?;
@@ -2798,6 +2814,19 @@ impl<'a> Generator<'a> {
                     self.inst(&format!(
                         "call void @z_cleanup_push(ptr @z200_drop_struct_{}, ptr {})",
                         id.0, slot
+                    ));
+                }
+            }
+            (ArrayElement::PowerSet, _) => {
+                for index in 0..len {
+                    let slot = self.temp("ps_slice_slot");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x %ZPowerSet], ptr {}, i64 0, i64 {}",
+                        slot, len, array, index
+                    ));
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                        slot
                     ));
                 }
             }
@@ -3853,6 +3882,12 @@ impl<'a> Generator<'a> {
                         )
                     }
                 };
+                if element_ty == LlvmType::PowerSet {
+                    return Ok(Value {
+                        repr: pointer,
+                        ty: element_ty,
+                    });
+                }
                 let tmp = self.temp("array_load");
                 self.inst(&format!(
                     "{} = load {}, ptr {}",
@@ -4513,6 +4548,14 @@ impl<'a> Generator<'a> {
             }
             ArrayElement::Struct(id) => {
                 return self.compare_struct_at(&left_pointer, &right_pointer, id);
+            }
+            ArrayElement::PowerSet => {
+                let comparison = self.temp("cmp_ps");
+                self.inst(&format!(
+                    "{} = call i32 @z_ps_equal_slot(ptr {}, ptr {})",
+                    comparison, left_pointer, right_pointer
+                ));
+                self.inst(&format!("{} = icmp ne i32 {}, 0", result, comparison));
             }
             _ => {
                 let ty = element.llvm_type();
@@ -5534,6 +5577,12 @@ impl<'a> Generator<'a> {
                 self.string_assign(target, &value);
             }
             ArrayElement::Struct(id) => self.copy_struct(target, source, LlvmType::Struct(id))?,
+            ArrayElement::PowerSet => {
+                self.inst(&format!(
+                    "call void @z_ps_assign_slot(ptr {}, ptr {})",
+                    target, source
+                ));
+            }
             _ => {
                 let ty = element.llvm_type();
                 let value = self.temp("copy_scalar");
@@ -5558,6 +5607,7 @@ impl<'a> Generator<'a> {
                 let source = self.struct_value_pointer(value, ty)?;
                 self.copy_struct(target, &source, ty)?;
             }
+            LlvmType::PowerSet => self.ps_assign(target, &value)?,
             _ => {
                 self.inst(&format!(
                     "store {} {}, ptr {}",

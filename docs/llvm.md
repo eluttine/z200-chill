@@ -94,7 +94,8 @@ backend.
   - `IN`, equality, subset/superset comparisons,
   - `+` (union), `*` (intersection), `-` (difference),
   - `POWERSET` parameters and results,
-  - arrays of powersets are not supported yet,
+  - arrays of powersets, including whole-array copy, element assignment,
+    equality, and per-element cleanup,
 - exceptions and handlers:
   - `CAUSE` and handled actions (`BEGIN … END ON (...) … END;`),
   - module-level and procedure-level handlers,
@@ -112,7 +113,6 @@ procedures, and local declaration structure.
 ## Explicitly unsupported for now
 
 - sets beyond scalar set values
-- arrays of powersets
 - arrays of references and untyped `PTR` field selection
 - text associations and wide text (design: [llvm-text.md](llvm-text.md))
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,

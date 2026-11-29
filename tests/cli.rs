@@ -4527,6 +4527,8 @@ M: MODULE
   DCL rec Rec;
   DCL extra POWERSET CHAR;
   DCL first POWERSET CHAR;
+  DCL sets ARRAY(1:2) POWERSET CHAR;
+  DCL copy_sets ARRAY(1:2) POWERSET CHAR;
 
   Identity: PROC(x POWERSET CHAR) RETURNS(POWERSET CHAR) EXCEPTIONS(ASSERTFAIL);
     RETURN x;
@@ -4579,6 +4581,18 @@ M: MODULE
   extra := ['z'];
   first := ['A'];
   ASSERT (a + extra) - first = ['B':'C', 'z'];
+
+  sets(1) := ['A':'B'];
+  sets(2) := ['B'];
+  ASSERT sets(1) = ['A':'B'];
+  ASSERT 'A' IN sets(1);
+  ASSERT sets(1) + sets(2) = ['A':'B'];
+  copy_sets := sets;
+  ASSERT copy_sets(1) = sets(1);
+  ASSERT 'B' IN copy_sets(2);
+  sets(1) := ['C'];
+  ASSERT 'C' IN sets(1);
+  ASSERT NOT ('C' IN copy_sets(1));
 
   WRITELINE("llvm powersets ok");
 END M;

@@ -29,7 +29,7 @@ Branch: `0.3-dev`
   module's globals, so multi-file and dependency-linked packages compile and run.
 - LLVM powersets are implemented: literals/ranges, assignment, `IN`, equality,
   subset comparisons, union/intersection/difference, globals, structure fields,
-  parameters, results, and cleanup.
+  parameters, results, arrays, and cleanup.
 
 ## Resolved issue
 
