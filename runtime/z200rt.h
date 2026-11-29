@@ -490,6 +490,13 @@ typedef struct ZBuffer {
     ZBufferWaiter *senders;
 } ZBuffer;
 
+typedef struct ZLock {
+    ZProcess *owner;
+    int64_t depth;
+    struct ZLockWaiter *head;
+    struct ZLockWaiter *tail;
+} ZLock;
+
 typedef struct ZReceiveEntry {
     int32_t kind;
     void *location;
@@ -527,6 +534,9 @@ void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_
 int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *values, int64_t max_values, int32_t block);
 ZProcess *z_last_sender(void);
 ZProcess *z_process_current(void);
+ZLock *z_region_lock(void *object);
+void z_lock_enter(ZLock *lock);
+void z_lock_leave(ZLock *lock);
 
 const char *z_exception_current(void);
 ZHandler *z_handler_current(void);

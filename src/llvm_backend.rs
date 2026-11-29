@@ -250,6 +250,9 @@ pub fn generate(
     out.push_str("declare i32 @z_receive_mixed(ptr, i64, ptr, i64, i32)\n");
     out.push_str("declare ptr @z_last_sender()\n");
     out.push_str("declare ptr @z_process_current()\n");
+    out.push_str("declare ptr @z_region_lock(ptr)\n");
+    out.push_str("declare void @z_lock_enter(ptr)\n");
+    out.push_str("declare void @z_lock_leave(ptr)\n");
     out.push_str("declare void @z_deadline_push(i64)\n");
     out.push_str("declare void @z_deadline_pop()\n");
     out.push_str("declare void @z_sleep_ms(i64)\n");
@@ -538,7 +541,10 @@ pub fn generate(
     let mut moreta_methods = HashMap::new();
     let mut moreta_sigs = HashMap::new();
     for (index, moreta) in modes.moretas.iter().enumerate() {
-        if moreta.kind != crate::ast::MoretaKind::Module {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+        ) {
             continue;
         }
         for component in &moreta.components {
@@ -561,7 +567,10 @@ pub fn generate(
     }
     let mut moreta_inits = HashMap::new();
     for (index, moreta) in modes.moretas.iter().enumerate() {
-        if moreta.kind != crate::ast::MoretaKind::Module {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+        ) {
             continue;
         }
         let id = crate::types::MoretaId(index);
@@ -577,7 +586,10 @@ pub fn generate(
 
     let mut moreta_invariants = HashMap::new();
     for (index, moreta) in modes.moretas.iter().enumerate() {
-        if moreta.kind != crate::ast::MoretaKind::Module {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+        ) {
             continue;
         }
         if let Some(def) = moreta_defs.get(&(moreta.module, moreta.name.clone())) {
@@ -675,7 +687,10 @@ pub fn generate(
     }
 
     for (index, moreta) in modes.moretas.iter().enumerate() {
-        if moreta.kind != crate::ast::MoretaKind::Module {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+        ) {
             continue;
         }
         let id = crate::types::MoretaId(index);
@@ -1370,7 +1385,10 @@ fn moreta_var_components(id: crate::types::MoretaId, modes: &ModeTable) -> Vec<(
 
 fn emit_moreta_types(out: &mut String, modes: &ModeTable) -> Result<(), String> {
     for (index, moreta) in modes.moretas.iter().enumerate() {
-        if moreta.kind != crate::ast::MoretaKind::Module {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+        ) {
             continue;
         }
         let fields = moreta_var_components(crate::types::MoretaId(index), modes)
@@ -1389,7 +1407,10 @@ fn emit_moreta_types(out: &mut String, modes: &ModeTable) -> Result<(), String> 
 
 fn emit_moreta_drop_functions(out: &mut String, modes: &ModeTable) -> Result<(), String> {
     for (index, moreta) in modes.moretas.iter().enumerate() {
-        if moreta.kind != crate::ast::MoretaKind::Module {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+        ) {
             continue;
         }
         let components = moreta_var_components(crate::types::MoretaId(index), modes);
@@ -6301,6 +6322,21 @@ impl<'a> Generator<'a> {
                 if let LlvmType::Moreta(mode) = object_ty {
                     self.check_moreta_invariants(&object_pointer, mode)?;
                 }
+                let region_lock = if let LlvmType::Moreta(mode) = object_ty {
+                    if self.modes.get_moreta(mode).kind == crate::ast::MoretaKind::Region {
+                        let lock = self.temp("region_lock");
+                        self.inst(&format!(
+                            "{} = call ptr @z_region_lock(ptr {})",
+                            lock, object_pointer
+                        ));
+                        self.inst(&format!("call void @z_lock_enter(ptr {})", lock));
+                        Some(lock)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let mut lowered = Vec::new();
                 lowered.push(format!("ptr {}", object_pointer));
                 if let Some((slot, _)) = &result_slot {
@@ -6362,6 +6398,9 @@ impl<'a> Generator<'a> {
                         if object == "<self>" {
                             self.refresh_self_components()?;
                         }
+                        if let Some(lock) = &region_lock {
+                            self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
+                        }
                         let (slot, _) = result_slot.clone().expect("result slot");
                         if result.is_array() || result == LlvmType::PowerSet {
                             Ok(Value {
@@ -6392,6 +6431,9 @@ impl<'a> Generator<'a> {
                         if object == "<self>" {
                             self.refresh_self_components()?;
                         }
+                        if let Some(lock) = &region_lock {
+                            self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
+                        }
                         if result == LlvmType::Ptr {
                             Ok(self.own_string(tmp))
                         } else {
@@ -6412,6 +6454,9 @@ impl<'a> Generator<'a> {
                         }
                         if object == "<self>" {
                             self.refresh_self_components()?;
+                        }
+                        if let Some(lock) = &region_lock {
+                            self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
                         }
                         Ok(Value {
                             repr: "0".to_owned(),

@@ -221,6 +221,7 @@ typedef struct ZWaitGroup {
     int64_t *values;
     int64_t max_values;
     int64_t value_count;
+    ZProcess *sender;
 } ZWaitGroup;
 
 typedef struct ZSignalWaiter {
@@ -239,6 +240,19 @@ struct ZBufferMessage {
     ZProcess *sender;
     struct ZBufferMessage *next;
 };
+
+typedef struct ZLockWaiter {
+    ZProcess *process;
+    struct ZLockWaiter *next;
+} ZLockWaiter;
+
+typedef struct ZLockEntry {
+    void *object;
+    ZLock lock;
+    struct ZLockEntry *next;
+} ZLockEntry;
+
+static ZLockEntry *z_lock_entries = NULL;
 
 struct ZBufferWaiter {
     ZWaitGroup *group;
@@ -273,7 +287,7 @@ static ucontext_t z_scheduler_context;
 static ZProcess *z_current_process = NULL;
 static ZProcess *z_ready_head = NULL;
 static ZProcess *z_ready_tail = NULL;
-static ZProcess *z_spawning_process = NULL;
+
 static ZHandler *z_main_handlers = NULL;
 static ZCleanup *z_main_cleanups = NULL;
 static int z_runtime_initialized = 0;
@@ -313,8 +327,9 @@ static ZProcess *z_ready_pop(void) {
     return process;
 }
 
-static void z_process_trampoline(void) {
-    ZProcess *process = z_spawning_process;
+static void z_process_trampoline(unsigned int low, unsigned int high) {
+    uintptr_t address = ((uintptr_t)high << 32) | (uintptr_t)low;
+    ZProcess *process = (ZProcess *)address;
     process->cleanup_base = z_cleanups;
     process->entry(process->env);
     process->done = 1;
@@ -667,6 +682,7 @@ void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProce
     if (best != NULL) {
         best->group->done = 1;
         best->group->index = best->index;
+        best->group->sender = z_current_process;
         z_last_sender_process = z_current_process;
         z_signal_copy_values(best->group, values, count);
         if (best->group->process != NULL) {
@@ -875,6 +891,7 @@ void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_
         buffer->receivers = receiver->next;
         receiver->group->done = 1;
         receiver->group->index = receiver->index;
+        receiver->group->sender = z_current_process;
         z_last_sender_process = z_current_process;
         z_signal_copy_values(receiver->group, values, count);
         if (receiver->group->process != NULL) {
@@ -997,6 +1014,7 @@ int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *va
     group.values = values;
     group.max_values = max_values;
     group.value_count = 0;
+    group.sender = NULL;
     z_timer_register(&group, group.deadline);
     for (int64_t index = 0; index < count; index++) {
         if (entries[index].kind == 0) {
@@ -1040,6 +1058,9 @@ int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *va
         }
     }
     z_timer_cancel(&group);
+    if (group.sender != NULL) {
+        z_last_sender_process = group.sender;
+    }
     return group.timed_out ? -1 : group.index;
 }
 
@@ -1049,6 +1070,80 @@ ZProcess *z_last_sender(void) {
 
 ZProcess *z_process_current(void) {
     return z_current_process;
+}
+
+ZLock *z_region_lock(void *object) {
+    ZLockEntry *entry = z_lock_entries;
+    while (entry != NULL) {
+        if (entry->object == object) {
+            return &entry->lock;
+        }
+        entry = entry->next;
+    }
+    entry = (ZLockEntry *)calloc(1, sizeof(ZLockEntry));
+    if (entry == NULL) {
+        z_fail("STORAGE", "out of memory creating a region lock");
+    }
+    entry->object = object;
+    entry->next = z_lock_entries;
+    z_lock_entries = entry;
+    return &entry->lock;
+}
+
+void z_lock_enter(ZLock *lock) {
+    ZProcess *process = z_current_process;
+    if (process == NULL) {
+        return;
+    }
+    if (lock->owner == process) {
+        lock->depth++;
+        return;
+    }
+    if (lock->owner == NULL) {
+        lock->owner = process;
+        lock->depth = 1;
+        return;
+    }
+    ZLockWaiter *waiter = (ZLockWaiter *)calloc(1, sizeof(ZLockWaiter));
+    if (waiter == NULL) {
+        z_fail("STORAGE", "out of memory waiting for a region lock");
+    }
+    waiter->process = process;
+    if (lock->tail == NULL) {
+        lock->head = waiter;
+        lock->tail = waiter;
+    } else {
+        lock->tail->next = waiter;
+        lock->tail = waiter;
+    }
+    while (lock->owner != process) {
+        z_wait_process();
+    }
+    lock->depth = 1;
+}
+
+void z_lock_leave(ZLock *lock) {
+    ZProcess *process = z_current_process;
+    if (lock->owner != process) {
+        return;
+    }
+    if (lock->depth > 1) {
+        lock->depth--;
+        return;
+    }
+    lock->depth = 0;
+    ZLockWaiter *waiter = lock->head;
+    if (waiter == NULL) {
+        lock->owner = NULL;
+        return;
+    }
+    lock->head = waiter->next;
+    if (lock->head == NULL) {
+        lock->tail = NULL;
+    }
+    lock->owner = waiter->process;
+    z_ready_push(waiter->process);
+    free(waiter);
 }
 
 void z_runtime_init(void) {
@@ -1087,8 +1182,14 @@ ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_si
     process->context.uc_stack.ss_sp = process->stack;
     process->context.uc_stack.ss_size = z_process_stack_size();
     process->context.uc_link = &z_scheduler_context;
-    z_spawning_process = process;
-    makecontext(&process->context, z_process_trampoline, 0);
+    uintptr_t address = (uintptr_t)process;
+    makecontext(
+        &process->context,
+        (void (*)(void))z_process_trampoline,
+        2,
+        (unsigned int)(address & 0xffffffffu),
+        (unsigned int)((address >> 32) & 0xffffffffu)
+    );
     z_ready_push(process);
     if (!z_runtime_initialized) {
         z_runtime_init();

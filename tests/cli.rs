@@ -5541,7 +5541,7 @@ entry = "src/main.ch"
         r#"
 M: MODULE
   DCL ready EVENT;
-  DCL one_slot EVENT(1);
+  DCL one_slot EVENT(2);
   DCL first INT INIT := 0;
   DCL second INT INIT := 0;
 
@@ -5923,6 +5923,98 @@ stderr: {}",
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         "llvm buffers and instances ok
+"
+    );
+}
+
+#[test]
+fn llvm_compiles_regions() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-regions");
+    let package = "llvmregions";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE Counter = REGION BODY
+    DCL x INT INIT := 0;
+
+    Inc: PROC ();
+      DCL tmp INT;
+      tmp := x;
+      tmp := tmp + 1;
+      x := tmp;
+    END Inc;
+
+    Get: PROC () RETURNS (INT);
+      RESULT x;
+    END Get;
+  END Counter;
+
+  DCL c Counter;
+  DCL done EVENT;
+
+  Worker: PROCESS ();
+    DCL i INT;
+    DO FOR i := 1 TO 5;
+      c.Inc();
+    OD;
+    CONTINUE done;
+  END Worker;
+
+  Checker: PROCESS ();
+    DELAY done;
+    DELAY done;
+    ASSERT c.Get() = 10;
+  END Checker;
+
+  START Worker();
+  START Worker();
+  START Checker();
+
+  WRITELINE("llvm regions ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm regions ok
 "
     );
 }

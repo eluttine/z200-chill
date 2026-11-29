@@ -1,9 +1,10 @@
 # LLVM backend: concurrency and region/task design
 
-Status: **phases 1-2 implemented**. The runtime scheduler, process stacks,
-`PROCESS`/`START`/`STOP`, events, `DELAY`, `CONTINUE`, `DELAY CASE`, timers,
-signals, buffers, targeted sends, `THIS`/`INSTANCE`, and `RECEIVE CASE SET`
-work. Region/task objects and nested `START` reentrancy remain. This note defines the runtime and codegen
+Status: **phases 1-3 implemented except task objects**. The runtime scheduler,
+process stacks, `PROCESS`/`START`/`STOP`, events, `DELAY`, `CONTINUE`,
+`DELAY CASE`, timers, signals, buffers, targeted sends, `THIS`/`INSTANCE`,
+`RECEIVE CASE SET`, and region mutual exclusion work. `examples/pipeline` runs
+under `--llvm`. Task workers and nested `START` reentrancy remain. This note defines the runtime and codegen
 model needed to close that gap.
 
 The interpreter is the semantic reference. The C backend intentionally stays
@@ -280,8 +281,9 @@ Target fixtures: `signals`, `send_to`, `send_priorities`, `receive_set`,
 
 ### Phase 3: regions and task objects
 
-- region module/object locks,
-- task workers and direct-access serialization.
+- region module/object locks. **Implemented** with cooperative per-object locks
+  and reentrant acquisition.
+- task workers and direct-access serialization. **Remaining**.
 
 Target fixtures: `region_mutual_exclusion`, `region_object_modes`,
 `region_repeated_calls`, task fixtures, `examples/pipeline`, and the external
