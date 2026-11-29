@@ -179,6 +179,55 @@ fn pipeline_is_stable_under_yield_variations() {
 }
 
 #[test]
+fn process_step_limit_bounds_infinite_process_programs() {
+    let dir = TempDir::new("z200c-step-limit");
+    std::fs::write(
+        dir.join("Chill.toml"),
+        r#"
+[package]
+name = "step-limit"
+
+[build]
+entry = "src/main.ch"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL ticks INT := 0;
+
+  Ticker: PROCESS();
+    DO FOR EVER;
+      ticks := ticks + 1;
+    OD;
+  END Ticker;
+
+  START Ticker();
+END M;
+"#,
+    )
+    .unwrap();
+
+    let output = z200c()
+        .env("Z200C_MAX_PROCESS_STEPS", "64")
+        .arg("run")
+        .arg(&dir)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
 fn run_modules_example_succeeds() {
     let output = z200c().arg("run").arg(example("modules")).output().unwrap();
 
