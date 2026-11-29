@@ -4245,6 +4245,85 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_text_locations() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-text");
+    let package = "llvmtext";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE Rec = STRUCT(label TEXT(8), count INT);
+
+  DCL greeting TEXT(20) INIT := "hello";
+  DCL copy TEXT(20);
+  DCL rec Rec;
+
+  local_text: PROC() EXCEPTIONS(ASSERTFAIL);
+    DCL local TEXT(12) INIT := "local text";
+    WRITELINE(local);
+    local := "changed";
+    WRITELINE(local);
+  END local_text;
+
+  copy := greeting;
+  WRITELINE(copy);
+
+  greeting := "within twenty chars";
+  WRITELINE(greeting);
+
+  rec.label := "struct";
+  rec.count := 3;
+  WRITELINE(rec.label);
+  ASSERT rec.count = 3;
+
+  local_text();
+  WRITELINE("llvm text ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello\nwithin twenty chars\nstruct\nlocal text\nchanged\nllvm text ok\n"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

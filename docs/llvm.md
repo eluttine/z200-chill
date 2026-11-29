@@ -61,7 +61,15 @@ backend.
 - `DO WHILE`, `DO FOR`, `DO FOR EVER`
 - unlabelled and labelled `EXIT`
 - `BEGIN` blocks and local declarations
-- `WRITE` / `WRITELINE` for string, integer, boolean, character, and float values
+- `WRITE` / `WRITELINE` for string, integer, boolean, character, float, and
+  text-location values
+- narrow `TEXT(n)` locations:
+  - module and local storage, initialization, and cleanup,
+  - assignment from `CHARS`/`CHARS(n) VARYING` values,
+  - text-to-text copy assignment,
+  - `%ZText` fields in structures,
+  - conversion to `CHARS` for `WRITE`/`WRITELINE`,
+  - see [llvm-text.md](llvm-text.md) for the remaining text work
 - exceptions and handlers:
   - `CAUSE` and handled actions (`BEGIN … END ON (...) … END;`),
   - module-level and procedure-level handlers,
@@ -80,7 +88,8 @@ procedures, and local declaration structure.
 
 - sets and powersets
 - arrays of references and untyped `PTR` field selection
-- text locations and formatting (design: [llvm-text.md](llvm-text.md))
+- text formatting (`WRITETEXT`/`READTEXT`), indexed text, associations, and wide
+  text (design: [llvm-text.md](llvm-text.md))
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices
 - modules beyond simple global/procedure symbol separation

@@ -1077,6 +1077,10 @@ void z_text_assign(ZText *text, const char *value, size_t limit) {
     text->len = len;
 }
 
+void z_text_assign_slot(ZText *target, const ZText *value) {
+    z_text_assign_value(target, *value);
+}
+
 void z_text_assign_value(ZText *target, ZText value) {
     z_string_assign((const char **)&target->record, z_text_view(&value));
     target->record_alias = NULL;
@@ -1102,6 +1106,10 @@ void z_text_drop(ZText *value) {
     value->len = 0;
     value->index = 0;
     value->access = NULL;
+}
+
+void z_text_drop_slot(void *value) {
+    z_text_drop((ZText *)value);
 }
 
 void z_text_write(ZText *text, const char *value, size_t limit) {

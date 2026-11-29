@@ -351,7 +351,9 @@ void z_text_begin_write(
 void z_text_end_write(ZText *text);
 void z_text_assign(ZText *text, const char *value, size_t limit);
 void z_text_assign_value(ZText *target, ZText value);
+void z_text_assign_slot(ZText *target, const ZText *value);
 void z_text_drop(ZText *value);
+void z_text_drop_slot(void *value);
 void z_text_write(ZText *text, const char *value, size_t limit);
 void z_text_write_int_format(
     ZText *text,
