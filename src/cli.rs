@@ -116,11 +116,16 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
             .source_map
             .format_diagnostic(error.code, error.span, &error.message)
     })?;
-    let module_modes: Vec<_> = info
+    let mut module_modes: Vec<_> = info
         .interfaces
         .iter()
         .map(|interface| interface.modes.clone())
         .collect();
+    for modes in &mut module_modes {
+        for (name, ty) in &info.program_modes {
+            modes.entry(name.clone()).or_insert(*ty);
+        }
+    }
     let out_dir = package.package_dir.join("target").join("z200c");
     let runtime_lib = prepare_native_runtime(&out_dir)?;
 
@@ -144,8 +149,9 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
         let compiler = std::env::var("Z200C_LLVM_CC")
             .or_else(|_| std::env::var("CLANG"))
             .unwrap_or_else(|_| "clang".to_owned());
+        let optimization = std::env::var("Z200C_LLVM_OPT").unwrap_or_else(|_| "-O0".to_owned());
         let output = std::process::Command::new(&compiler)
-            .arg("-O2")
+            .arg(optimization)
             .arg("-o")
             .arg(&binary)
             .arg(&llvm_path)

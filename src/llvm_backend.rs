@@ -1863,7 +1863,11 @@ fn resolve_mode(
     module_modes: &[HashMap<String, Type>],
     module: usize,
 ) -> Result<Type, String> {
-    let names = module_modes.get(module).cloned().unwrap_or_default();
+    let names = module_modes
+        .get(module)
+        .cloned()
+        .or_else(|| module_modes.first().cloned())
+        .unwrap_or_default();
     let resolved = crate::types::resolve_mode_ref(mode, &names);
     resolved.ok_or_else(|| format!("llvm backend: unsupported mode `{}`", mode.name))
 }

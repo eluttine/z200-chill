@@ -4,6 +4,10 @@
 `target/z200c/<package>-llvm`. The default `z200c compile [path]` still uses the C
 backend.
 
+LLVM compilation defaults to `-O0`; set `Z200C_LLVM_OPT` to override it. Large
+handler-heavy programs currently trigger a clang optimization hang at `-O1`/`-O2`,
+so `-O0` is the safe preview default.
+
 ## Current scope
 
 - scalar integer modes (`SHORT_INT`, `INT`, `LONG_INT`) represented as `i64`,
@@ -132,6 +136,8 @@ backend.
     field cleanup,
   - base-mode calls (`Base!Method(...)`),
   - top-level `SYNMODE`/`NEWMODE` module-mode definitions,
+  - nested modes inside top-level modes, including `Mode!Component` references
+    and nested struct fields,
   - invariants raising `INVFAIL`,
   - see [llvm-moreta.md](llvm-moreta.md),
 - associations and access modes:

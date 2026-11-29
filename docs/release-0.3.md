@@ -36,6 +36,10 @@ Branch: `0.3-dev`
   silently wrapping narrow arithmetic.
 - LLVM `BUFFER` declarations compile as opaque storage; operations remain
   unsupported. This lets `corrected/chill-lsp/ewsd_types.ch` compile and run.
+- LLVM codegen resolves program-level nested modes, and LLVM builds default to
+  `-O0` (`Z200C_LLVM_OPT` overrides) to avoid a clang `-O1`/`-O2` hang on large
+  handler-heavy IR. The external finite region examples now compile under
+  `--llvm`.
 - LLVM module-mode objects now work for the static subset: flattened inheritance,
   component initializers, constructors, destructors, methods with
   copy-in/copy-out, `SELF`, invariants, nested mode components, and heap

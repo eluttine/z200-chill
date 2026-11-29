@@ -60,10 +60,11 @@ pub(super) fn build_modes(program: &Program) -> Result<ModeBuildResult, Error> {
         if let Type::Moreta(id) = ty {
             for component in &table.moretas[id.0].components {
                 if let crate::modes::MoretaComponent::Mode { name, ty, .. } = component {
-                    if name.contains('!') {
-                        global.insert(name.clone(), *ty);
-                        global_resolution.insert(name.clone(), *ty);
-                    }
+                    global.insert(name.clone(), *ty);
+                    global_resolution.insert(name.clone(), *ty);
+                    let leaf = name.rsplit('!').next().unwrap_or(name);
+                    global.entry(leaf.to_owned()).or_insert(*ty);
+                    global_resolution.entry(leaf.to_owned()).or_insert(*ty);
                 }
             }
         }
