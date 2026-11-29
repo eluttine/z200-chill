@@ -200,6 +200,18 @@ pub fn generate(
     out.push_str("declare i64 @z_rc_live_count()\n");
     out.push_str("declare ptr @z_check_ref(ptr)\n");
     out.push_str("declare i64 @z_check_range(i64, i64, i64)\n");
+    out.push_str("declare i32 @z_text_equal_text(ptr, ptr)\n");
+    out.push_str("declare i32 @z_text_equal_string(ptr, ptr)\n");
+    out.push_str("declare i64 @z_text_index_slot(ptr)\n");
+    out.push_str("declare void @z_text_set_index(ptr, i64, i64)\n");
+    out.push_str("declare i32 @z_text_begin_read(ptr, i32, i64, i64, i64, i64)\n");
+    out.push_str("declare void @z_text_reset_index(ptr)\n");
+    out.push_str("declare void @z_text_read_literal(ptr, ptr, i64)\n");
+    out.push_str("declare i64 @z_text_read_int_format(ptr, i64, i32, i64, i32, i32)\n");
+    out.push_str("declare i32 @z_text_read_bool_format(ptr, i64, i64, i32, i32)\n");
+    out.push_str("declare i64 @z_text_read_char_format(ptr, i64, i64, i32, i32)\n");
+    out.push_str("declare ptr @z_text_read_string_format(ptr, i64, i64)\n");
+    out.push_str("declare double @z_text_read_float_format(ptr, i64, i64, i32, i32)\n");
     out.push_str("declare %ZText @z_text_from_string(ptr)\n");
     out.push_str("declare void @z_text_begin_write(ptr, i32, i64, i64, i64, i64)\n");
     out.push_str("declare void @z_text_end_write(ptr)\n");
@@ -3735,6 +3747,41 @@ impl<'a> Generator<'a> {
                 ..
             } => self.call(name, args, passing),
             ir::Expr::Builtin { builtin, args, .. } => self.builtin(*builtin, args),
+            ir::Expr::TextIndex {
+                get, target, value, ..
+            } => {
+                let location = self.location(target)?;
+                let LlvmType::Text { length, .. } = location.ty else {
+                    return Err(
+                        "llvm backend: text index requires a TEXT location".to_owned()
+                    );
+                };
+                if *get {
+                    let index = self.temp("text_index");
+                    self.inst(&format!(
+                        "{} = call i64 @z_text_index_slot(ptr {})",
+                        index, location.symbol
+                    ));
+                    Ok(Value {
+                        repr: index,
+                        ty: LlvmType::I64,
+                    })
+                } else {
+                    let value = value.as_ref().ok_or_else(|| {
+                        "llvm backend: SETTEXTINDEX requires an index".to_owned()
+                    })?;
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, LlvmType::I64)?;
+                    self.inst(&format!(
+                        "call void @z_text_set_index(ptr {}, i64 {}, i64 {})",
+                        location.symbol, value.repr, length
+                    ));
+                    Ok(Value {
+                        repr: "0".to_owned(),
+                        ty: LlvmType::I64,
+                    })
+                }
+            }
             ir::Expr::TextIo {
                 kind,
                 target,
@@ -3744,7 +3791,7 @@ impl<'a> Generator<'a> {
                 ..
             } => {
                 if *kind == crate::builtins::TextIo::Read {
-                    return Err("llvm backend: READTEXT is not supported yet".to_owned());
+                    return self.text_io_read(target, index, ops, io);
                 }
                 let location = self.location(target)?;
                 let (text_ptr, length, low, high, string_target) = match location.ty {
@@ -4296,6 +4343,56 @@ impl<'a> Generator<'a> {
         })
     }
 
+    fn text_equality(&mut self, op: BinaryOp, left: Value, right: Value) -> Result<Value, String> {
+        if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            return Err(
+                "llvm backend: only equality comparison is supported for text locations".to_owned(),
+            );
+        }
+        let compared = self.temp("text_cmp");
+        match (left.ty, right.ty) {
+            (LlvmType::Text { .. }, LlvmType::Text { .. }) => {
+                self.inst(&format!(
+                    "{} = call i32 @z_text_equal_text(ptr {}, ptr {})",
+                    compared, left.repr, right.repr
+                ));
+            }
+            (LlvmType::Text { .. }, LlvmType::Ptr) => {
+                self.inst(&format!(
+                    "{} = call i32 @z_text_equal_string(ptr {}, ptr {})",
+                    compared, left.repr, right.repr
+                ));
+            }
+            (LlvmType::Ptr, LlvmType::Text { .. }) => {
+                self.inst(&format!(
+                    "{} = call i32 @z_text_equal_string(ptr {}, ptr {})",
+                    compared, right.repr, left.repr
+                ));
+            }
+            (left, right) => {
+                return Err(format!(
+                    "llvm backend: cannot compare {} with {}",
+                    left.text(),
+                    right.text()
+                ))
+            }
+        }
+        let equal = self.temp("text_equal");
+        self.inst(&format!("{} = icmp ne i32 {}, 0", equal, compared));
+        if op == BinaryOp::Ne {
+            let inverted = self.temp("text_not_equal");
+            self.inst(&format!("{} = xor i1 {}, true", inverted, equal));
+            return Ok(Value {
+                repr: inverted,
+                ty: LlvmType::I1,
+            });
+        }
+        Ok(Value {
+            repr: equal,
+            ty: LlvmType::I1,
+        })
+    }
+
     fn binary_values(&mut self, op: BinaryOp, left: Value, right: Value) -> Result<Value, String> {
         if let LlvmType::Struct(id) = left.ty {
             if left.ty != right.ty {
@@ -4324,6 +4421,9 @@ impl<'a> Generator<'a> {
         }
         if left.ty.array_element().is_some() || right.ty.array_element().is_some() {
             return self.array_equality(op, left, right);
+        }
+        if matches!(left.ty, LlvmType::Text { .. }) || matches!(right.ty, LlvmType::Text { .. }) {
+            return self.text_equality(op, left, right);
         }
         let ty = left.ty;
         if ty != right.ty {
@@ -4452,12 +4552,12 @@ impl<'a> Generator<'a> {
             | BinaryOp::Gt
             | BinaryOp::Ge => {
                 let predicate = match (ty, op) {
-                    (LlvmType::I64, BinaryOp::Eq) | (LlvmType::I1, BinaryOp::Eq) => "eq",
-                    (LlvmType::I64, BinaryOp::Ne) | (LlvmType::I1, BinaryOp::Ne) => "ne",
-                    (LlvmType::I64, BinaryOp::Lt) => "slt",
-                    (LlvmType::I64, BinaryOp::Le) => "sle",
-                    (LlvmType::I64, BinaryOp::Gt) => "sgt",
-                    (LlvmType::I64, BinaryOp::Ge) => "sge",
+                    (LlvmType::I64 | LlvmType::I32 | LlvmType::I1, BinaryOp::Eq) => "eq",
+                    (LlvmType::I64 | LlvmType::I32 | LlvmType::I1, BinaryOp::Ne) => "ne",
+                    (LlvmType::I64 | LlvmType::I32, BinaryOp::Lt) => "slt",
+                    (LlvmType::I64 | LlvmType::I32, BinaryOp::Le) => "sle",
+                    (LlvmType::I64 | LlvmType::I32, BinaryOp::Gt) => "sgt",
+                    (LlvmType::I64 | LlvmType::I32, BinaryOp::Ge) => "sge",
                     (LlvmType::Double, BinaryOp::Eq) => "oeq",
                     (LlvmType::Double, BinaryOp::Ne) => "une",
                     (LlvmType::Double, BinaryOp::Lt) => "olt",
@@ -5043,6 +5143,192 @@ impl<'a> Generator<'a> {
         self.inst(&format!(
             "call void @z_cleanup_push(ptr @z_string_drop_slot, ptr {slot})"
         ));
+    }
+
+    fn text_io_read(
+        &mut self,
+        target: &str,
+        index: &Option<Node>,
+        ops: &[crate::builtins::FormatOp],
+        io: &[ir::TextIoArg],
+    ) -> Result<Value, String> {
+        let location = self.location(target)?;
+        let (text_ptr, length, low, high, string_target) = match location.ty {
+            LlvmType::Text {
+                length, low, high, ..
+            } => (location.symbol.clone(), length, low, high, None),
+            LlvmType::Ptr => {
+                let text = self.temp("text_string");
+                self.inst(&format!("{} = alloca %ZText", text));
+                self.inst(&format!("store %ZText zeroinitializer, ptr {}", text));
+                let current = self.temp("text_string_value");
+                self.inst(&format!("{} = load ptr, ptr {}", current, location.symbol));
+                let value = self.temp("text_string_init");
+                self.inst(&format!(
+                    "{} = call %ZText @z_text_from_string(ptr {})",
+                    value, current
+                ));
+                self.inst(&format!("store %ZText {}, ptr {}", value, text));
+                (text, usize::MAX, 0, 0, Some(location.symbol.clone()))
+            }
+            _ => {
+                return Err(
+                    "llvm backend: text transfer target must be a TEXT or CHARS location"
+                        .to_owned(),
+                )
+            }
+        };
+        let has_index = if index.is_some() { 1 } else { 0 };
+        let index_value = if let Some(index) = index {
+            let value = self.expr(index)?;
+            self.convert(value, LlvmType::I64)?.repr
+        } else {
+            "0".to_owned()
+        };
+        let guard = self.temp("text_read_guard");
+        self.inst(&format!(
+            "{} = call i32 @z_text_begin_read(ptr {}, i32 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+            guard, text_ptr, has_index, index_value, low, high, length
+        ));
+        let eof = self.temp("text_read_eof");
+        self.inst(&format!("{} = icmp eq i32 {}, 0", eof, guard));
+        let body = self.new_label("text_read_body");
+        let end = self.new_label("text_read_end");
+        self.inst(&format!("br i1 {}, label %{}, label %{}", eof, end, body));
+        self.terminated = true;
+        self.start_block(&body);
+
+        let mut io_index = 0usize;
+        for operation in ops {
+            use crate::builtins::{ClauseWidth, ConversionCode, FormatOp};
+            match operation {
+                FormatOp::Text(text) => {
+                    let text = self.string_constant(text);
+                    self.inst(&format!(
+                        "call void @z_text_read_literal(ptr {}, ptr {}, i64 {})",
+                        text_ptr, text, length
+                    ));
+                }
+                FormatOp::Convert(conversion) => {
+                    let width = match conversion.width {
+                        ClauseWidth::Fixed(width) => width.to_string(),
+                        ClauseWidth::Variable => {
+                            let node = match io.get(io_index) {
+                                Some(ir::TextIoArg::Value(node)) => node.clone(),
+                                _ => {
+                                    return Err(
+                                        "llvm backend: text transfer is missing a variable width argument"
+                                            .to_owned(),
+                                    )
+                                }
+                            };
+                            io_index += 1;
+                            let value = self.expr(&node)?;
+                            self.convert(value, LlvmType::I64)?.repr
+                        }
+                    };
+                    let name = match io.get(io_index) {
+                        Some(ir::TextIoArg::Location(name)) => name.clone(),
+                        _ => {
+                            return Err(
+                                "llvm backend: text transfer is missing an io location".to_owned()
+                            )
+                        }
+                    };
+                    io_index += 1;
+                    let local = self.location(&name)?;
+                    let left = if conversion.left { 1 } else { 0 };
+                    let pad = conversion.pad as u32;
+                    let base = match conversion.code {
+                        ConversionCode::Binary => 2,
+                        ConversionCode::Octal => 8,
+                        ConversionCode::Hex => 16,
+                        ConversionCode::Default | ConversionCode::Scientific => 10,
+                    };
+                    let read = self.temp("text_read");
+                    match local.ty {
+                        LlvmType::I64 | LlvmType::Range { .. } => {
+                            self.inst(&format!(
+                                "{} = call i64 @z_text_read_int_format(ptr {}, i64 {}, i32 {}, i64 {}, i32 {}, i32 {})",
+                                read, text_ptr, length, base, width, left, pad
+                            ));
+                            let value = self.convert(
+                                Value {
+                                    repr: read,
+                                    ty: LlvmType::I64,
+                                },
+                                local.ty,
+                            )?;
+                            self.inst(&format!(
+                                "store {} {}, ptr {}",
+                                local.ty.text(),
+                                value.repr,
+                                local.symbol
+                            ));
+                        }
+                        LlvmType::I1 => {
+                            let raw = self.temp("text_read_bool");
+                            self.inst(&format!(
+                                "{} = call i32 @z_text_read_bool_format(ptr {}, i64 {}, i64 {}, i32 {}, i32 {})",
+                                raw, text_ptr, length, width, left, pad
+                            ));
+                            self.inst(&format!("{} = trunc i32 {} to i1", read, raw));
+                            self.inst(&format!("store i1 {}, ptr {}", read, local.symbol));
+                        }
+                        LlvmType::I32 => {
+                            self.inst(&format!(
+                                "{} = call i64 @z_text_read_char_format(ptr {}, i64 {}, i64 {}, i32 {}, i32 {})",
+                                read, text_ptr, length, width, left, pad
+                            ));
+                            let value = self.convert(
+                                Value {
+                                    repr: read,
+                                    ty: LlvmType::I64,
+                                },
+                                LlvmType::I32,
+                            )?;
+                            self.inst(&format!("store i32 {}, ptr {}", value.repr, local.symbol));
+                        }
+                        LlvmType::Ptr => {
+                            self.inst(&format!(
+                                "{} = call ptr @z_text_read_string_format(ptr {}, i64 {}, i64 {})",
+                                read, text_ptr, length, width
+                            ));
+                            self.string_assign(&local.symbol, &read);
+                        }
+                        LlvmType::Double => {
+                            self.inst(&format!(
+                                "{} = call double @z_text_read_float_format(ptr {}, i64 {}, i64 {}, i32 {}, i32 {})",
+                                read, text_ptr, length, width, left, pad
+                            ));
+                            self.inst(&format!("store double {}, ptr {}", read, local.symbol));
+                        }
+                        other => {
+                            return Err(format!(
+                                "llvm backend: cannot read a text conversion into {}",
+                                other.text()
+                            ))
+                        }
+                    }
+                }
+                FormatOp::Edit(_) | FormatOp::Io(_) => {
+                    return Err(
+                        "llvm backend: text editing and io-control codes are not supported yet"
+                            .to_owned(),
+                    )
+                }
+            }
+        }
+        self.br(&end);
+        self.start_block(&end);
+        self.inst(&format!("call void @z_text_reset_index(ptr {})", text_ptr));
+        if string_target.is_some() {
+            self.inst(&format!("call void @z_text_drop(ptr {})", text_ptr));
+        }
+        Ok(Value {
+            repr: "0".to_owned(),
+            ty: LlvmType::I64,
+        })
     }
 
     fn text_assign(&mut self, target: &str, length: usize, value: &Value) -> Result<(), String> {

@@ -445,6 +445,7 @@ const char *z_text_read_string_format(
 );
 void z_text_reset_index(ZText *text);
 int64_t z_text_get_index(ZText text);
+int64_t z_text_index_slot(const ZText *text);
 void z_text_set_index(ZText *text, int64_t index, size_t limit);
 int z_text_equal_text(const ZText *left, const ZText *right);
 int z_text_equal_string(const ZText *left, const char *right);

@@ -1836,6 +1836,10 @@ void z_text_reset_index(ZText *text) {
     text->index = 0;
 }
 
+int64_t z_text_index_slot(const ZText *text) {
+    return z_text_get_index(*text);
+}
+
 int64_t z_text_get_index(ZText text) {
     return text.index;
 }

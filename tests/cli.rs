@@ -4275,6 +4275,7 @@ M: MODULE
   DCL rec Rec;
   DCL text TEXT(40);
   DCL chars CHARS;
+  DCL number INT;
 
   local_text: PROC() EXCEPTIONS(ASSERTFAIL);
     DCL local TEXT(12) INIT := "local text";
@@ -4301,6 +4302,16 @@ M: MODULE
   text := "";
   WRITETEXT(text, "n=%CV", 4, 7);
   WRITELINE(text);
+
+  chars := "xx12";
+  READTEXT(chars, 2, "%C", number);
+  ASSERT number = 12;
+
+  SETTEXTINDEX(text, 2);
+  ASSERT GETTEXTINDEX(text) = 2;
+  WRITETEXT(text, "a");
+  ASSERT GETTEXTINDEX(text) = 0;
+  ASSERT greeting = "within twenty chars";
 
   local_text();
   WRITELINE("llvm text ok");

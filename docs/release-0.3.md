@@ -6,10 +6,10 @@ Branch: `0.3-dev`
 
 1. LLVM exceptions and handlers. **Done** for the sequential subset; see
    [llvm-exceptions.md](llvm-exceptions.md).
-2. LLVM `TEXT` locations and formatting. Slices 1-2 (`TEXT(n)` storage, cleanup,
-   assignment, structure fields, output conversion, and `WRITETEXT`) are
-   implemented; `READTEXT`, editing codes, indexed text, and wide text remain.
-   See [llvm-text.md](llvm-text.md).
+2. LLVM `TEXT` locations and formatting. Slices 1-3 (`TEXT(n)` storage, cleanup,
+   assignment, structure fields, output conversion, `WRITETEXT`, `READTEXT`, and
+   text indexing) are implemented; editing codes, associations, and wide text
+   remain. See [llvm-text.md](llvm-text.md).
 3. LLVM module/package linking and `GRANT`/`SEIZE`.
 4. Native base-mode and moreta dispatch in LLVM.
 5. Finish the concurrent region workload semantics.
