@@ -479,6 +479,22 @@ typedef struct ZSignal {
     struct ZSignalWaiter *waiters;
 } ZSignal;
 
+typedef struct ZBufferMessage ZBufferMessage;
+typedef struct ZBufferWaiter ZBufferWaiter;
+typedef struct ZBuffer {
+    ZBufferMessage *head;
+    ZBufferMessage *tail;
+    int64_t capacity;
+    int64_t count;
+    ZBufferWaiter *receivers;
+    ZBufferWaiter *senders;
+} ZBuffer;
+
+typedef struct ZReceiveEntry {
+    int32_t kind;
+    void *location;
+} ZReceiveEntry;
+
 typedef struct ZEvent {
     ZEventWaiter *waiters;
     int64_t length;
@@ -506,6 +522,11 @@ int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority);
 int32_t z_event_timed_out(void);
 void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProcess *target, int64_t priority);
 int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max_values, int block);
+void z_buffer_init(ZBuffer *buffer, int64_t capacity);
+void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_t priority);
+int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *values, int64_t max_values, int32_t block);
+ZProcess *z_last_sender(void);
+ZProcess *z_process_current(void);
 
 const char *z_exception_current(void);
 ZHandler *z_handler_current(void);

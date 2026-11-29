@@ -96,7 +96,7 @@ impl LlvmType {
             Self::Slice(_) => "%slice".to_owned(),
             Self::Text { .. } => "%ZText".to_owned(),
             Self::PowerSet => "%ZPowerSet".to_owned(),
-            Self::Buffer => "i64".to_owned(),
+            Self::Buffer => "%ZBuffer".to_owned(),
             Self::Association => "%ZAssociation".to_owned(),
             Self::Access { .. } => "%ZAccess".to_owned(),
             Self::Moreta(id) => format!("%moreta.{}", id.0),
@@ -171,6 +171,8 @@ struct Generator<'a> {
     processes: &'a HashMap<(usize, String), ProcessSig>,
     signals: &'a HashMap<(usize, String), String>,
     signal_types: &'a HashMap<(usize, String), Vec<Type>>,
+    buffers: &'a HashMap<(usize, String), String>,
+    buffer_types: &'a HashMap<(usize, String), Vec<Type>>,
     in_process: bool,
     moreta_methods: &'a HashMap<crate::lexer::Span, String>,
     moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
@@ -226,6 +228,8 @@ pub fn generate(
     out.push_str("%ZAssociation = type { ptr, i32, i32, i32 }\n");
     out.push_str("%ZEvent = type { ptr, i64, i64 }\n");
     out.push_str("%ZSignal = type { ptr, ptr }\n");
+    out.push_str("%ZBuffer = type { ptr, ptr, i64, i64, ptr, ptr }\n");
+    out.push_str("%ZReceiveEntry = type { i32, ptr }\n");
     out.push_str("%ZPSRange = type { i64, i64 }\n\n");
     out.push_str("declare i32 @puts(ptr)\n");
     out.push_str("declare i32 @printf(ptr, ...)\n");
@@ -241,6 +245,11 @@ pub fn generate(
     out.push_str("declare i32 @z_delay_case(ptr, i64, i64)\n");
     out.push_str("declare void @z_signal_send(ptr, ptr, i64, ptr, i64)\n");
     out.push_str("declare i32 @z_receive(ptr, i64, ptr, i64, i32)\n");
+    out.push_str("declare void @z_buffer_init(ptr, i64)\n");
+    out.push_str("declare void @z_buffer_send(ptr, ptr, i64, i64)\n");
+    out.push_str("declare i32 @z_receive_mixed(ptr, i64, ptr, i64, i32)\n");
+    out.push_str("declare ptr @z_last_sender()\n");
+    out.push_str("declare ptr @z_process_current()\n");
     out.push_str("declare void @z_deadline_push(i64)\n");
     out.push_str("declare void @z_deadline_pop()\n");
     out.push_str("declare void @z_sleep_ms(i64)\n");
@@ -367,6 +376,23 @@ pub fn generate(
 
     let mut signals = HashMap::new();
     let mut signal_types = HashMap::new();
+    let mut buffers = HashMap::new();
+    let mut buffer_types = HashMap::new();
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            if let Declaration::Var(vars) = declaration {
+                for var in vars {
+                    if let Ok(Type::Buffer { element, .. }) =
+                        resolve_mode(&var.mode, module_modes, *index)
+                    {
+                        buffers.insert((*index, var.name.clone()), global_name(*index, &var.name));
+                        buffer_types.insert((*index, var.name.clone()), vec![element.ty()]);
+                    }
+                }
+            }
+        }
+    }
+
     for (index, module) in &modules {
         for declaration in &module.declarations {
             if let Declaration::Signal(definitions) = declaration {
@@ -614,6 +640,8 @@ pub fn generate(
                     processes: &processes,
                     signals: &signals,
                     signal_types: &signal_types,
+                    buffers: &buffers,
+                    buffer_types: &buffer_types,
                     in_process: false,
                     moreta_methods: &moreta_methods,
                     moreta_sigs: &moreta_sigs,
@@ -670,6 +698,8 @@ pub fn generate(
                 processes: &processes,
                 signals: &signals,
                 signal_types: &signal_types,
+                buffers: &buffers,
+                buffer_types: &buffer_types,
                 in_process: false,
                 moreta_methods: &moreta_methods,
                 moreta_sigs: &moreta_sigs,
@@ -718,6 +748,8 @@ pub fn generate(
             processes: &processes,
             signals: &signals,
             signal_types: &signal_types,
+            buffers: &buffers,
+            buffer_types: &buffer_types,
             in_process: false,
             moreta_methods: &moreta_methods,
             moreta_sigs: &moreta_sigs,
@@ -761,6 +793,8 @@ pub fn generate(
             processes: &processes,
             signals: &signals,
             signal_types: &signal_types,
+            buffers: &buffers,
+            buffer_types: &buffer_types,
             in_process: false,
             moreta_methods: &moreta_methods,
             moreta_sigs: &moreta_sigs,
@@ -1583,6 +1617,7 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         }
         Type::PowerSet(_) => Ok(LlvmType::PowerSet),
         Type::Buffer { .. } => Ok(LlvmType::Buffer),
+        Type::Instance => Ok(LlvmType::Ref),
         Type::Moreta(id) => Ok(LlvmType::Moreta(*id)),
         Type::Event { .. } => Ok(LlvmType::Event),
         Type::Association => Ok(LlvmType::Association),
@@ -1693,13 +1728,20 @@ impl<'a> Generator<'a> {
             };
             for var in vars {
                 if let Some(global) = self.globals.get(&(self.module, var.name.clone())) {
-                    if let Type::Event { length } =
-                        resolve_mode(&var.mode, self.module_modes, self.module)?
-                    {
+                    let resolved = resolve_mode(&var.mode, self.module_modes, self.module)?;
+                    if let Type::Event { length } = resolved {
                         let length = length.map(|value| value as i64).unwrap_or(0);
                         let symbol = global.symbol.clone();
                         self.inst(&format!(
                             "call void @z_event_init(ptr {}, i64 {})",
+                            symbol, length
+                        ));
+                    }
+                    if let Type::Buffer { length, .. } = resolved {
+                        let length = length.map(|value| value as i64).unwrap_or(1);
+                        let symbol = global.symbol.clone();
+                        self.inst(&format!(
+                            "call void @z_buffer_init(ptr {}, i64 {})",
                             symbol, length
                         ));
                     }
@@ -2521,6 +2563,13 @@ impl<'a> Generator<'a> {
                     let length = length.map(|value| value as i64).unwrap_or(0);
                     self.inst(&format!(
                         "call void @z_event_init(ptr {}, i64 {})",
+                        symbol, length
+                    ));
+                }
+                if let Type::Buffer { length, .. } = resolved {
+                    let length = length.map(|value| value as i64).unwrap_or(1);
+                    self.inst(&format!(
+                        "call void @z_buffer_init(ptr {}, i64 {})",
                         symbol, length
                     ));
                 }
@@ -3563,18 +3612,8 @@ impl<'a> Generator<'a> {
                 priority,
                 ..
             } => {
-                if target.is_some() {
-                    return Err("llvm backend: targeted SEND is not supported yet".to_owned());
-                }
-                let symbol = self
-                    .signals
-                    .get(&(self.module, signal.clone()))
-                    .cloned()
-                    .ok_or_else(|| {
-                        format!("llvm backend: signal/buffer send `{signal}` is not supported yet")
-                    })?;
                 let count = values.len();
-                let array = self.temp("signal_values");
+                let array = self.temp("send_values");
                 if count == 0 {
                     self.inst(&format!("{} = alloca i64", array));
                 } else {
@@ -3582,7 +3621,7 @@ impl<'a> Generator<'a> {
                     for (index, value) in values.iter().enumerate() {
                         let value = self.expr(value)?;
                         let value = self.convert(value, LlvmType::I64)?;
-                        let slot = self.temp("signal_value_slot");
+                        let slot = self.temp("send_value_slot");
                         self.inst(&format!(
                             "{} = getelementptr [{} x i64], ptr {}, i64 0, i64 {}",
                             slot, count, array, index
@@ -3590,7 +3629,7 @@ impl<'a> Generator<'a> {
                         self.inst(&format!("store i64 {}, ptr {}", value.repr, slot));
                     }
                 }
-                let data = self.temp("signal_values_data");
+                let data = self.temp("send_values_data");
                 self.inst(&format!(
                     "{} = getelementptr [{} x i64], ptr {}, i64 0, i64 0",
                     data,
@@ -3604,10 +3643,35 @@ impl<'a> Generator<'a> {
                     }
                     None => "0".to_owned(),
                 };
-                self.inst(&format!(
-                    "call void @z_signal_send(ptr {}, ptr {}, i64 {}, ptr null, i64 {})",
-                    symbol, data, count, priority
-                ));
+                if let Some(symbol) = self.signals.get(&(self.module, signal.clone())).cloned() {
+                    let target_pointer = match target {
+                        Some(target) => {
+                            let value = self.expr(target)?;
+                            if value.ty != LlvmType::Ref {
+                                return Err(
+                                    "llvm backend: SEND target must be an INSTANCE".to_owned()
+                                );
+                            }
+                            value.repr
+                        }
+                        None => "null".to_owned(),
+                    };
+                    self.inst(&format!(
+                        "call void @z_signal_send(ptr {}, ptr {}, i64 {}, ptr {}, i64 {})",
+                        symbol, data, count, target_pointer, priority
+                    ));
+                } else if let Some(symbol) =
+                    self.buffers.get(&(self.module, signal.clone())).cloned()
+                {
+                    self.inst(&format!(
+                        "call void @z_buffer_send(ptr {}, ptr {}, i64 {}, i64 {})",
+                        symbol, data, count, priority
+                    ));
+                } else {
+                    return Err(format!(
+                        "llvm backend: signal/buffer send `{signal}` is not supported yet"
+                    ));
+                }
             }
             Stmt::ReceiveCase {
                 set,
@@ -3615,37 +3679,59 @@ impl<'a> Generator<'a> {
                 else_actions,
                 ..
             } => {
-                if set.is_some() {
-                    return Err("llvm backend: RECEIVE CASE SET is not supported yet".to_owned());
-                }
                 let count = alternatives.len();
-                let signals = self.temp("receive_signals");
+                let entries = self.temp("receive_entries");
                 if count == 0 {
-                    self.inst(&format!("{} = alloca ptr", signals));
+                    self.inst(&format!("{} = alloca %ZReceiveEntry", entries));
                 } else {
-                    self.inst(&format!("{} = alloca [{} x ptr]", signals, count));
+                    self.inst(&format!(
+                        "{} = alloca [{} x %ZReceiveEntry]",
+                        entries, count
+                    ));
                     for (index, alternative) in alternatives.iter().enumerate() {
-                        let symbol = self
+                        let (kind, symbol) = if let Some(symbol) = self
                             .signals
                             .get(&(self.module, alternative.signal.clone()))
                             .cloned()
-                            .ok_or_else(|| {
-                                format!("llvm backend: unknown signal `{}`", alternative.signal)
-                            })?;
-                        let slot = self.temp("receive_signal_slot");
+                        {
+                            (0i32, symbol)
+                        } else if let Some(symbol) = self
+                            .buffers
+                            .get(&(self.module, alternative.signal.clone()))
+                            .cloned()
+                        {
+                            (1i32, symbol)
+                        } else {
+                            return Err(format!(
+                                "llvm backend: unknown signal or buffer `{}`",
+                                alternative.signal
+                            ));
+                        };
+                        let slot = self.temp("receive_entry");
                         self.inst(&format!(
-                            "{} = getelementptr [{} x ptr], ptr {}, i64 0, i64 {}",
-                            slot, count, signals, index
+                            "{} = getelementptr [{} x %ZReceiveEntry], ptr {}, i64 0, i64 {}",
+                            slot, count, entries, index
                         ));
-                        self.inst(&format!("store ptr {}, ptr {}", symbol, slot));
+                        let kind_slot = self.temp("receive_entry_kind");
+                        self.inst(&format!(
+                            "{} = getelementptr %ZReceiveEntry, ptr {}, i32 0, i32 0",
+                            kind_slot, slot
+                        ));
+                        self.inst(&format!("store i32 {}, ptr {}", kind, kind_slot));
+                        let location_slot = self.temp("receive_entry_location");
+                        self.inst(&format!(
+                            "{} = getelementptr %ZReceiveEntry, ptr {}, i32 0, i32 1",
+                            location_slot, slot
+                        ));
+                        self.inst(&format!("store ptr {}, ptr {}", symbol, location_slot));
                     }
                 }
-                let data = self.temp("receive_signals_data");
+                let data = self.temp("receive_entries_data");
                 self.inst(&format!(
-                    "{} = getelementptr [{} x ptr], ptr {}, i64 0, i64 0",
+                    "{} = getelementptr [{} x %ZReceiveEntry], ptr {}, i64 0, i64 0",
                     data,
                     count.max(1),
-                    signals
+                    entries
                 ));
                 let max_values = alternatives
                     .iter()
@@ -3661,9 +3747,15 @@ impl<'a> Generator<'a> {
                 let block = if else_actions.is_some() { 0 } else { 1 };
                 let selected = self.temp("receive_selected");
                 self.inst(&format!(
-                    "{} = call i32 @z_receive(ptr {}, i64 {}, ptr {}, i64 {}, i32 {})",
+                    "{} = call i32 @z_receive_mixed(ptr {}, i64 {}, ptr {}, i64 {}, i32 {})",
                     selected, data, count, values, max_values, block
                 ));
+                if let Some(set) = set {
+                    let location = self.target_pointer(set)?;
+                    let sender = self.temp("receive_sender");
+                    self.inst(&format!("{} = call ptr @z_last_sender()", sender));
+                    self.inst(&format!("store ptr {}, ptr {}", sender, location));
+                }
                 let end = self.new_label("receive_end");
                 if else_actions.is_none() {
                     let timeout = self.new_label("receive_timeout");
@@ -3716,13 +3808,22 @@ impl<'a> Generator<'a> {
                     ));
                     self.terminated = true;
                     self.start_block(&body);
-                    let binding_types = self
+                    let binding_types = if let Some(types) = self
                         .signal_types
                         .get(&(self.module, alternative.signal.clone()))
-                        .cloned()
-                        .ok_or_else(|| {
-                            format!("llvm backend: unknown signal `{}`", alternative.signal)
-                        })?;
+                    {
+                        types.clone()
+                    } else {
+                        self.buffer_types
+                            .get(&(self.module, alternative.signal.clone()))
+                            .cloned()
+                            .ok_or_else(|| {
+                                format!(
+                                    "llvm backend: unknown signal or buffer `{}`",
+                                    alternative.signal
+                                )
+                            })?
+                    };
                     self.scopes.push(HashMap::new());
                     for (position, binding) in alternative.bindings.iter().enumerate() {
                         let ty = binding_types
@@ -6319,6 +6420,14 @@ impl<'a> Generator<'a> {
                     }
                 }
             }
+            ir::Expr::This { .. } => {
+                let current = self.temp("this_process");
+                self.inst(&format!("{} = call ptr @z_process_current()", current));
+                Ok(Value {
+                    repr: current,
+                    ty: LlvmType::Ref,
+                })
+            }
             ir::Expr::Allocate {
                 mode,
                 value,
@@ -8845,7 +8954,7 @@ fn zero(ty: LlvmType) -> String {
         | LlvmType::Moreta(_)
         | LlvmType::Event => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
-        LlvmType::Buffer => "0".to_owned(),
+        LlvmType::Buffer => "zeroinitializer".to_owned(),
     }
 }
 

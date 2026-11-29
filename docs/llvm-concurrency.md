@@ -1,9 +1,9 @@
 # LLVM backend: concurrency and region/task design
 
-Status: **phase 1b complete; phase 2 started**. The runtime scheduler, process
-stacks, `PROCESS`/`START`/`STOP`, events, `DELAY`, `CONTINUE`, `DELAY CASE`,
-timers, and signals work. Buffers, targeted sends, `THIS`/`INSTANCE`, and
-region/task objects remain. This note defines the runtime and codegen
+Status: **phases 1-2 implemented**. The runtime scheduler, process stacks,
+`PROCESS`/`START`/`STOP`, events, `DELAY`, `CONTINUE`, `DELAY CASE`, timers,
+signals, buffers, targeted sends, `THIS`/`INSTANCE`, and `RECEIVE CASE SET`
+work. Region/task objects and nested `START` reentrancy remain. This note defines the runtime and codegen
 model needed to close that gap.
 
 The interpreter is the semantic reference. The C backend intentionally stays
@@ -273,7 +273,7 @@ Target fixtures: `processes`, `events`, `timers`, `delay_case`,
 - `SIGNAL`, non-targeted `SEND`, and `RECEIVE CASE`. **Implemented** for scalar
   payloads, pending queues, priorities stored, and `ELSE`.
 - Targeted sends, `RECEIVE CASE SET`, `THIS`/`INSTANCE`, and buffers.
-  **Remaining**.
+  **Implemented** with FIFO/priority ordering and capacity blocking.
 
 Target fixtures: `signals`, `send_to`, `send_priorities`, `receive_set`,
 `signal_to_process`, `fifo_order`, `buffers`, `main_process_receive`.

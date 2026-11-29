@@ -18,8 +18,8 @@ Branch: `0.3-dev`
 5. Finish the concurrent region workload semantics. Interpreter work is done;
    LLVM concurrency phase 1b (scheduler, processes, `START`/`STOP`, events,
    `DELAY`/`CONTINUE`/`DELAY CASE`, `AFTER`/`AT`/`CYCLE` timers, and
-   non-targeted signals/receives) is implemented; buffers, targeted sends,
-   instances, and regions remain. See
+   signals/receives, buffers, targeted sends, and instances) is implemented;
+   region/task objects and nested `START` remain. See
    [llvm-concurrency.md](llvm-concurrency.md).
 6. Performance and debug metadata after the feature surface stabilizes.
 

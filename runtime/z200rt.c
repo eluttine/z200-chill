@@ -231,11 +231,31 @@ typedef struct ZSignalWaiter {
     struct ZSignalWaiter *next;
 } ZSignalWaiter;
 
+struct ZBufferMessage {
+    int64_t *values;
+    int64_t count;
+    int64_t priority;
+    uint64_t sequence;
+    ZProcess *sender;
+    struct ZBufferMessage *next;
+};
+
+struct ZBufferWaiter {
+    ZWaitGroup *group;
+    int32_t index;
+    int32_t is_sender;
+    int64_t priority;
+    int64_t *values;
+    int64_t value_count;
+    struct ZBufferWaiter *next;
+};
+
 struct ZSignalMessage {
     int64_t *values;
     int64_t count;
     int64_t priority;
     uint64_t sequence;
+    ZProcess *sender;
     int32_t has_target;
     ZProcess *target;
     ZSignalMessage *next;
@@ -311,6 +331,7 @@ static int z_deadline_depth = 0;
 static int64_t z_main_deadlines[64];
 static int z_main_deadline_depth = 0;
 static int z_main_woken = 0;
+static ZProcess *z_last_sender_process = NULL;
 
 static int64_t z_now_ms(void) {
     struct timespec now;
@@ -630,10 +651,12 @@ static void z_signal_copy_values(ZWaitGroup *group, const int64_t *values, int64
 }
 
 void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProcess *target, int64_t priority) {
+    z_last_sender_process = z_current_process;
     ZSignalWaiter *best = NULL;
     ZSignalWaiter *cursor = signal->waiters;
     while (cursor != NULL) {
         if (!cursor->group->done
+            && (target == NULL || cursor->group->process == target)
             && (!cursor->has_target || cursor->target == target)) {
             if (best == NULL || cursor->index < best->index) {
                 best = cursor;
@@ -644,6 +667,7 @@ void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProce
     if (best != NULL) {
         best->group->done = 1;
         best->group->index = best->index;
+        z_last_sender_process = z_current_process;
         z_signal_copy_values(best->group, values, count);
         if (best->group->process != NULL) {
             z_ready_push(best->group->process);
@@ -666,13 +690,18 @@ void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProce
     message->count = count;
     message->priority = priority;
     message->sequence = z_waiter_sequence++;
+    message->sender = z_current_process;
     message->has_target = target != NULL;
     message->target = target;
-    ZSignalMessage **tail = &signal->pending;
-    while (*tail != NULL) {
-        tail = &(*tail)->next;
+    ZSignalMessage **insert = &signal->pending;
+    while (*insert != NULL
+        && ((*insert)->priority > message->priority
+            || ((*insert)->priority == message->priority
+                && (*insert)->sequence < message->sequence))) {
+        insert = &(*insert)->next;
     }
-    *tail = message;
+    message->next = *insert;
+    *insert = message;
 }
 
 static void z_signal_remove_waiter(ZSignal *signal, ZWaitGroup *group) {
@@ -753,6 +782,273 @@ int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max
     }
     z_timer_cancel(&group);
     return group.timed_out ? -1 : group.index;
+}
+
+static void z_buffer_enqueue(ZBuffer *buffer, int64_t *values, int64_t count, int64_t priority, ZProcess *sender) {
+    ZBufferMessage *message = (ZBufferMessage *)calloc(1, sizeof(ZBufferMessage));
+    if (message == NULL) {
+        z_fail("STORAGE", "out of memory buffering a message");
+    }
+    message->values = values;
+    message->count = count;
+    message->priority = priority;
+    message->sequence = z_waiter_sequence++;
+    message->sender = sender;
+    message->next = NULL;
+    ZBufferMessage **cursor = &buffer->head;
+    ZBufferMessage *previous = NULL;
+    while (*cursor != NULL
+        && ((*cursor)->priority > message->priority
+            || ((*cursor)->priority == message->priority
+                && (*cursor)->sequence < message->sequence))) {
+        previous = *cursor;
+        cursor = &(*cursor)->next;
+    }
+    message->next = *cursor;
+    *cursor = message;
+    if (*cursor == message && message->next == NULL) {
+        buffer->tail = message;
+    }
+    if (previous == NULL) {
+        buffer->head = message;
+    }
+    buffer->count++;
+}
+
+static void z_buffer_remove_receiver(ZBuffer *buffer, ZWaitGroup *group) {
+    ZBufferWaiter **cursor = &buffer->receivers;
+    while (*cursor != NULL) {
+        ZBufferWaiter *waiter = *cursor;
+        if (waiter->group == group) {
+            *cursor = waiter->next;
+            free(waiter);
+            return;
+        }
+        cursor = &waiter->next;
+    }
+}
+
+static void z_buffer_remove_sender(ZBuffer *buffer, ZWaitGroup *group) {
+    ZBufferWaiter **cursor = &buffer->senders;
+    while (*cursor != NULL) {
+        ZBufferWaiter *waiter = *cursor;
+        if (waiter->group == group) {
+            *cursor = waiter->next;
+            free(waiter);
+            return;
+        }
+        cursor = &waiter->next;
+    }
+}
+
+static void z_buffer_promote_sender(ZBuffer *buffer) {
+    ZBufferWaiter *sender = buffer->senders;
+    if (sender == NULL) {
+        return;
+    }
+    buffer->senders = sender->next;
+    z_buffer_enqueue(buffer, sender->values, sender->value_count, sender->priority, sender->group->process);
+    sender->values = NULL;
+    sender->group->done = 1;
+    sender->group->index = (int32_t)buffer->count;
+    if (sender->group->process != NULL) {
+        z_ready_push(sender->group->process);
+    } else {
+        z_main_woken = 1;
+    }
+    free(sender);
+}
+
+void z_buffer_init(ZBuffer *buffer, int64_t capacity) {
+    buffer->head = NULL;
+    buffer->tail = NULL;
+    buffer->capacity = capacity > 0 ? capacity : 1;
+    buffer->count = 0;
+    buffer->receivers = NULL;
+    buffer->senders = NULL;
+}
+
+void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_t priority) {
+    z_last_sender_process = z_current_process;
+    ZBufferWaiter *receiver = buffer->receivers;
+    if (receiver != NULL) {
+        buffer->receivers = receiver->next;
+        receiver->group->done = 1;
+        receiver->group->index = receiver->index;
+        z_last_sender_process = z_current_process;
+        z_signal_copy_values(receiver->group, values, count);
+        if (receiver->group->process != NULL) {
+            z_ready_push(receiver->group->process);
+        } else {
+            z_main_woken = 1;
+        }
+        free(receiver);
+        return;
+    }
+    int64_t *copy = NULL;
+    if (count > 0) {
+        copy = (int64_t *)malloc(sizeof(int64_t) * (size_t)count);
+        if (copy == NULL) {
+            z_fail("STORAGE", "out of memory copying buffer values");
+        }
+        memcpy(copy, values, sizeof(int64_t) * (size_t)count);
+    }
+    if (buffer->count < buffer->capacity) {
+        z_buffer_enqueue(buffer, copy, count, priority, z_current_process);
+        return;
+    }
+    ZWaitGroup group;
+    group.process = z_current_process;
+    group.index = -1;
+    group.done = 0;
+    group.timed_out = 0;
+    group.deadline = z_current_deadline();
+    group.timer = NULL;
+    group.values = NULL;
+    group.max_values = 0;
+    group.value_count = 0;
+    ZBufferWaiter *waiter = (ZBufferWaiter *)calloc(1, sizeof(ZBufferWaiter));
+    if (waiter == NULL) {
+        z_fail("STORAGE", "out of memory waiting to send");
+    }
+    waiter->group = &group;
+    waiter->index = 0;
+    waiter->is_sender = 1;
+    waiter->priority = priority;
+    waiter->values = copy;
+    waiter->value_count = count;
+    waiter->next = buffer->senders;
+    buffer->senders = waiter;
+    if (group.process == NULL) {
+        while (!group.done) {
+            z_runtime_pump();
+            if (!group.done) {
+                struct timespec sleep_for = {0, 1000000};
+                nanosleep(&sleep_for, NULL);
+            }
+        }
+    } else {
+        while (!group.done) {
+            z_wait_process();
+        }
+    }
+    z_buffer_remove_sender(buffer, &group);
+}
+
+static int32_t z_buffer_take(ZBuffer *buffer, int64_t *values, int64_t max_values) {
+    ZBufferMessage *message = buffer->head;
+    if (message == NULL) {
+        return 0;
+    }
+    buffer->head = message->next;
+    if (buffer->head == NULL) {
+        buffer->tail = NULL;
+    }
+    buffer->count--;
+    int64_t limit = message->count < max_values ? message->count : max_values;
+    for (int64_t index = 0; index < limit; index++) {
+        values[index] = message->values[index];
+    }
+    z_last_sender_process = message->sender;
+    free(message->values);
+    free(message);
+    z_buffer_promote_sender(buffer);
+    return 1;
+}
+
+int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *values, int64_t max_values, int32_t block) {
+    ZProcess *process = z_current_process;
+    for (int64_t index = 0; index < count; index++) {
+        if (entries[index].kind == 0) {
+            ZSignal *signal = (ZSignal *)entries[index].location;
+            ZSignalMessage **cursor = &signal->pending;
+            while (*cursor != NULL) {
+                ZSignalMessage *message = *cursor;
+                if (!message->has_target || message->target == process) {
+                    *cursor = message->next;
+                    z_last_sender_process = message->sender;
+                    int64_t limit = message->count < max_values ? message->count : max_values;
+                    for (int64_t value = 0; value < limit; value++) {
+                        values[value] = message->values[value];
+                    }
+                    free(message->values);
+                    free(message);
+                    return (int32_t)index;
+                }
+                cursor = &message->next;
+            }
+        } else {
+            ZBuffer *buffer = (ZBuffer *)entries[index].location;
+            if (z_buffer_take(buffer, values, max_values)) {
+                return (int32_t)index;
+            }
+        }
+    }
+    if (!block) {
+        return -1;
+    }
+    ZWaitGroup group;
+    group.process = process;
+    group.index = -1;
+    group.done = 0;
+    group.timed_out = 0;
+    group.deadline = z_current_deadline();
+    group.timer = NULL;
+    group.values = values;
+    group.max_values = max_values;
+    group.value_count = 0;
+    z_timer_register(&group, group.deadline);
+    for (int64_t index = 0; index < count; index++) {
+        if (entries[index].kind == 0) {
+            ZSignal *signal = (ZSignal *)entries[index].location;
+            ZSignalWaiter *waiter = (ZSignalWaiter *)calloc(1, sizeof(ZSignalWaiter));
+            waiter->group = &group;
+            waiter->index = (int32_t)index;
+            waiter->has_target = 0;
+            waiter->target = NULL;
+            waiter->next = signal->waiters;
+            signal->waiters = waiter;
+        } else {
+            ZBuffer *buffer = (ZBuffer *)entries[index].location;
+            ZBufferWaiter *waiter = (ZBufferWaiter *)calloc(1, sizeof(ZBufferWaiter));
+            waiter->group = &group;
+            waiter->index = (int32_t)index;
+            waiter->is_sender = 0;
+            waiter->next = buffer->receivers;
+            buffer->receivers = waiter;
+        }
+    }
+    if (process == NULL) {
+        while (!group.done) {
+            z_runtime_pump();
+            z_timer_expire(z_now_ms());
+            if (!group.done) {
+                struct timespec sleep_for = {0, 1000000};
+                nanosleep(&sleep_for, NULL);
+            }
+        }
+    } else {
+        while (!group.done) {
+            z_wait_process();
+        }
+    }
+    for (int64_t index = 0; index < count; index++) {
+        if (entries[index].kind == 0) {
+            z_signal_remove_waiter((ZSignal *)entries[index].location, &group);
+        } else {
+            z_buffer_remove_receiver((ZBuffer *)entries[index].location, &group);
+        }
+    }
+    z_timer_cancel(&group);
+    return group.timed_out ? -1 : group.index;
+}
+
+ZProcess *z_last_sender(void) {
+    return z_last_sender_process;
+}
+
+ZProcess *z_process_current(void) {
+    return z_current_process;
 }
 
 void z_runtime_init(void) {

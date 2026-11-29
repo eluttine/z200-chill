@@ -4756,29 +4756,6 @@ stderr: {}",
         "llvm buffers ok
 "
     );
-
-    std::fs::write(
-        dir.join("src/main.ch"),
-        r#"
-M: MODULE
-  DCL queue BUFFER(4) INT;
-  SEND queue(1);
-END M;
-"#,
-    )
-    .unwrap();
-    let output = z200c()
-        .arg("compile")
-        .arg("--llvm")
-        .arg(&dir)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("not supported"),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 #[test]
@@ -5849,6 +5826,103 @@ stderr: {}",
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         "llvm signals ok
+"
+    );
+}
+
+#[test]
+fn llvm_compiles_buffers_and_instances() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-buffers");
+    let package = "llvmbuffers2";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  SIGNAL go = (INT);
+  DCL gate EVENT;
+  DCL done EVENT;
+  DCL b BUFFER(2) INT;
+  DCL receiver INSTANCE;
+  DCL sender INSTANCE;
+  DCL got INT INIT := 0;
+  DCL got_buf INT INIT := 0;
+
+  Receiver: PROCESS ();
+    DCL s INSTANCE;
+    DCL bs INSTANCE;
+    receiver := THIS;
+    DELAY gate;
+    RECEIVE CASE SET s;
+      (go IN n):
+        ASSERT s = sender;
+        got := n;
+    ESAC;
+    RECEIVE CASE SET bs;
+      (b IN v):
+        ASSERT bs = sender;
+        got_buf := v;
+    ESAC;
+    CONTINUE done;
+  END Receiver;
+
+  Sender: PROCESS ();
+    sender := THIS;
+    SEND go(7) TO receiver;
+    SEND b(9);
+    CONTINUE gate;
+  END Sender;
+
+  START Receiver();
+  START Sender();
+  DELAY done;
+
+  ASSERT got = 7;
+  ASSERT got_buf = 9;
+
+  WRITELINE("llvm buffers and instances ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm buffers and instances ok
 "
     );
 }
