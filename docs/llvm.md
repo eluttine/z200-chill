@@ -84,6 +84,9 @@ backend.
   - `=`/`/=` between text locations, and between text and `CHARS`,
   - character ordering/equality comparisons,
   - see [llvm-text.md](llvm-text.md) for the remaining text work
+- `BUFFER[(length)] mode` declarations as opaque storage, so buffer-heavy
+  declaration modules compile; `SEND`/`RECEIVE` and the concurrency model are
+  still unsupported,
 - module linking for statically compiled packages:
   - module-level globals and procedures brought in through `SEIZE`,
   - multi-file `[build] sources`,
@@ -120,6 +123,7 @@ procedures, and local declaration structure.
 - moreta/module objects, dynamic module dispatch, and cross-package grants beyond
   linked `SEIZE` variables and procedures
 - moreta, generics, processes, signals, timing, and concurrency
+- `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)
 
 Unsupported constructs return a diagnostic containing the backend name and the
 unsupported construct.

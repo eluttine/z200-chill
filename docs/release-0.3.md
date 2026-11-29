@@ -25,6 +25,8 @@ Branch: `0.3-dev`
   infinite runs.
 - LLVM now enforces `SHORT_INT`/`INT`/`LONG_INT` widths at runtime instead of
   silently wrapping narrow arithmetic.
+- LLVM `BUFFER` declarations compile as opaque storage; operations remain
+  unsupported. This lets `corrected/chill-lsp/ewsd_types.ch` compile and run.
 - LLVM `SEIZE`d module variables and procedures now resolve to their defining
   module's globals, so multi-file and dependency-linked packages compile and run.
 - LLVM powersets are implemented: literals/ranges, assignment, `IN`, equality,

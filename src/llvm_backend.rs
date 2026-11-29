@@ -57,6 +57,7 @@ enum LlvmType {
         high: i128,
     },
     PowerSet,
+    Buffer,
 }
 
 impl ArrayElement {
@@ -87,6 +88,7 @@ impl LlvmType {
             Self::Slice(_) => "%slice".to_owned(),
             Self::Text { .. } => "%ZText".to_owned(),
             Self::PowerSet => "%ZPowerSet".to_owned(),
+            Self::Buffer => "i64".to_owned(),
         }
     }
 
@@ -961,6 +963,7 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
             Err("llvm backend: wide text modes are not supported yet".to_owned())
         }
         Type::PowerSet(_) => Ok(LlvmType::PowerSet),
+        Type::Buffer { .. } => Ok(LlvmType::Buffer),
         Type::Ref(_) | Type::Ptr => Ok(LlvmType::Ref),
         Type::Null => Ok(LlvmType::Ref),
         Type::Range { low, high } => Ok(LlvmType::Range {
@@ -5235,6 +5238,12 @@ impl<'a> Generator<'a> {
                                     .to_owned(),
                             )
                         }
+                        LlvmType::Buffer => {
+                            return Err(
+                                "llvm backend: buffers cannot be written with WRITE/WRITELINE"
+                                    .to_owned(),
+                            )
+                        }
                         LlvmType::Text { .. } => {
                             let view = self.temp("text_view");
                             self.inst(&format!(
@@ -6043,6 +6052,7 @@ fn zero(ty: LlvmType) -> String {
             "zeroinitializer".to_owned()
         }
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
+        LlvmType::Buffer => "0".to_owned(),
     }
 }
 
