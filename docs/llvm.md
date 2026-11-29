@@ -151,8 +151,9 @@ procedures, and local declaration structure.
   and slices
 - moreta/module objects, dynamic module dispatch, and cross-package grants beyond
   linked `SEIZE` variables and procedures
-- `REGION`/`TASK` objects, generics, processes, signals, timing, and
-  concurrency
+- `REGION`/`TASK` objects, processes, signals, timing, and concurrency
+  (design: [llvm-concurrency.md](llvm-concurrency.md))
+- generics
 - `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)
 
 Unsupported constructs return a diagnostic containing the backend name and the

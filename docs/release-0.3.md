@@ -10,11 +10,13 @@ Branch: `0.3-dev`
    cleanup, assignment, structure fields, `WRITETEXT`/`READTEXT`, indexing,
    editing, and io-control codes. Text associations and wide text remain. See
    [llvm-text.md](llvm-text.md).
-3. LLVM module/package linking and `GRANT`/`SEIZE`.
+3. LLVM module/package linking and `GRANT`/`SEIZE`. Static linking, seized
+   variables, procedures, and modes are implemented.
 4. Native base-mode and moreta dispatch in LLVM. Design drafted in
    [llvm-moreta.md](llvm-moreta.md); implementation starts with static
    module-body objects.
-5. Finish the concurrent region workload semantics.
+5. Finish the concurrent region workload semantics. Interpreter work is done;
+   LLVM concurrency is designed in [llvm-concurrency.md](llvm-concurrency.md).
 6. Performance and debug metadata after the feature surface stabilizes.
 
 ## Progress

@@ -1,5 +1,9 @@
 # Concurrency status
 
+The interpreter is the semantic reference and the only backend that currently
+executes these constructs. The LLVM concurrency plan is in
+[llvm-concurrency.md](llvm-concurrency.md).
+
 `z200c` implements a single-threaded cooperative concurrency runtime.
 
 ## Implemented
