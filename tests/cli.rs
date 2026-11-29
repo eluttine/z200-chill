@@ -5172,6 +5172,107 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_moreta_lifetimes() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-moreta-lifetime");
+    let package = "llvmmoretalife";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL destroyed INT := 0;
+
+  NEWMODE Holder = MODULE BODY
+    NEWMODE Point = STRUCT (x INT, y INT);
+    DCL p Point;
+
+    Init: PROC (a INT, b INT) CONSTR;
+      SELF.p.x := a;
+      SELF.p.y := b;
+    END Init;
+
+    Fin: PROC () DESTR;
+      destroyed := destroyed + 1;
+    END Fin;
+
+    Sum: PROC () RETURNS (INT);
+      RESULT SELF.p.x + SELF.p.y;
+    END Sum;
+
+    Bump: PROC ();
+      SELF.p.x := SELF.p.x + 1;
+      SELF.p.y := SELF.p.y + 1;
+    END Bump;
+  END Holder;
+
+  DCL h Holder (3, 4);
+  DCL other Holder!Point;
+  DCL p REF Holder;
+
+  ASSERT h.p.x = 3;
+  ASSERT h.Sum() = 7;
+  h.Bump();
+  ASSERT h.Sum() = 9;
+
+  other.x := 10;
+  other.y := 20;
+  ASSERT other.x + other.y = 30;
+
+  p := ALLOCATE(Holder, (5, 6));
+  ASSERT p->.Sum() = 11;
+  p->.Bump();
+  ASSERT p->.Sum() = 13;
+  TERMINATE(p);
+
+  ASSERT destroyed = 1;
+  WRITELINE("llvm moreta lifetimes ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm moreta lifetimes ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

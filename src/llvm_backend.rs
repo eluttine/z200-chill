@@ -218,6 +218,8 @@ pub fn generate(
     out.push_str("declare i32 @puts(ptr)\n");
     out.push_str("declare i32 @printf(ptr, ...)\n");
     out.push_str("declare void @abort()\n");
+    out.push_str("declare ptr @calloc(i64, i64)\n");
+    out.push_str("declare void @free(ptr)\n");
     out.push_str("declare i64 @z_add(i64, i64)\n");
     out.push_str("declare i64 @z_sub(i64, i64)\n");
     out.push_str("declare i64 @z_mul(i64, i64)\n");
@@ -1932,6 +1934,40 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
+    fn refresh_self_components(&mut self) -> Result<(), String> {
+        let (Some(_), Some(mode)) = (self.self_symbol.clone(), self.self_mode) else {
+            return Ok(());
+        };
+        let components = moreta_var_components(mode, self.modes);
+        for (index, (name, component_type)) in components.iter().enumerate() {
+            let Some(local) = self.find_local(name) else {
+                continue;
+            };
+            let ty = llvm_type(component_type, self.modes)?;
+            let field = self.temp("self_refresh_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
+                field, mode.0, index
+            ));
+            let loaded = self.temp("self_refresh");
+            self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
+            if ty == LlvmType::Ptr {
+                self.inst(&format!(
+                    "call void @z_string_assign(ptr {}, ptr {})",
+                    local.symbol, loaded
+                ));
+            } else {
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    ty.text(),
+                    loaded,
+                    local.symbol
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn check_moreta_invariants(
         &mut self,
         object: &str,
@@ -1995,6 +2031,31 @@ impl<'a> Generator<'a> {
         if pushed_scope {
             self.scopes.pop();
         }
+        Ok(())
+    }
+
+    fn call_moreta_constructor_ir(
+        &mut self,
+        object: &str,
+        id: crate::types::MoretaId,
+        args: &[Node],
+    ) -> Result<(), String> {
+        let Some((signature, span)) = self.modes.moreta_constructor(id) else {
+            return Err("llvm backend: module mode has no constructor".to_owned());
+        };
+        let symbol = self
+            .moreta_methods
+            .get(&span)
+            .cloned()
+            .ok_or_else(|| "llvm backend: missing constructor symbol".to_owned())?;
+        let mut lowered = vec![format!("ptr {}", object)];
+        for (arg, ty) in args.iter().zip(&signature.params) {
+            let ty = llvm_type(ty, self.modes)?;
+            let value = self.expr(arg)?;
+            let value = self.convert(value, ty)?;
+            lowered.push(format!("{} {}", ty.text(), value.repr));
+        }
+        self.inst(&format!("call void {}({})", symbol, lowered.join(", ")));
         Ok(())
     }
 
@@ -3472,6 +3533,28 @@ impl<'a> Generator<'a> {
                 ));
                 let ty = llvm_type(ty, self.modes)?;
                 self.field_pointer_from(checked, ty, field)
+            }
+            ir::Expr::SelfField {
+                component, path, ..
+            } => {
+                let symbol = self
+                    .self_symbol
+                    .clone()
+                    .ok_or_else(|| "llvm backend: SELF outside a method".to_owned())?;
+                let mode = self
+                    .self_mode
+                    .ok_or_else(|| "llvm backend: SELF outside a method".to_owned())?;
+                let (mut pointer, mut ty) = if let Some(local) = self.find_local(component) {
+                    (local.symbol, local.ty)
+                } else {
+                    self.field_pointer_from(symbol, LlvmType::Moreta(mode), component)?
+                };
+                for field in path {
+                    let (next, next_ty) = self.field_pointer_from(pointer, ty, field)?;
+                    pointer = next;
+                    ty = next_ty;
+                }
+                self.field_pointer_from(pointer, ty, field)
             }
             _ => Err("llvm backend: field base is not supported yet".to_owned()),
         }
@@ -5224,6 +5307,9 @@ impl<'a> Generator<'a> {
                         if let LlvmType::Moreta(mode) = object_ty {
                             self.check_moreta_invariants(&object_pointer, mode)?;
                         }
+                        if object == "<self>" {
+                            self.refresh_self_components()?;
+                        }
                         let (slot, _) = result_slot.clone().expect("result slot");
                         if result.is_array() || result == LlvmType::PowerSet {
                             Ok(Value {
@@ -5251,6 +5337,9 @@ impl<'a> Generator<'a> {
                         if let LlvmType::Moreta(mode) = object_ty {
                             self.check_moreta_invariants(&object_pointer, mode)?;
                         }
+                        if object == "<self>" {
+                            self.refresh_self_components()?;
+                        }
                         if result == LlvmType::Ptr {
                             Ok(self.own_string(tmp))
                         } else {
@@ -5269,12 +5358,56 @@ impl<'a> Generator<'a> {
                         if let LlvmType::Moreta(mode) = object_ty {
                             self.check_moreta_invariants(&object_pointer, mode)?;
                         }
+                        if object == "<self>" {
+                            self.refresh_self_components()?;
+                        }
                         Ok(Value {
                             repr: "0".to_owned(),
                             ty: LlvmType::I64,
                         })
                     }
                 }
+            }
+            ir::Expr::Allocate {
+                mode,
+                value,
+                constructor_args,
+                ..
+            } => {
+                let Type::Moreta(id) = mode else {
+                    return Err(
+                        "llvm backend: ALLOCATE is only supported for module modes yet".to_owned(),
+                    );
+                };
+                if value.is_some() {
+                    return Err(
+                        "llvm backend: ALLOCATE with an initial value is not supported yet"
+                            .to_owned(),
+                    );
+                }
+                let size_ptr = self.temp("object_size_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr [1 x %moreta.{}], ptr null, i64 1",
+                    size_ptr, id.0
+                ));
+                let size = self.temp("object_size");
+                self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
+                let object = self.temp("object");
+                self.inst(&format!(
+                    "{} = call ptr @calloc(i64 1, i64 {})",
+                    object, size
+                ));
+                self.initialize_moreta(&object, *id)?;
+                if let Some(args) = constructor_args {
+                    if !args.is_empty() {
+                        self.call_moreta_constructor_ir(&object, *id, args)?;
+                    }
+                }
+                self.check_moreta_invariants(&object, *id)?;
+                Ok(Value {
+                    repr: object,
+                    ty: LlvmType::Ref,
+                })
             }
             ir::Expr::SelfField {
                 component, path, ..
@@ -6809,6 +6942,30 @@ impl<'a> Generator<'a> {
                 } else if newline {
                     let fmt = self.string_constant("\n");
                     self.inst(&format!("call i32 (ptr, ...) @printf(ptr {})", fmt));
+                }
+                Ok(Value {
+                    repr: "0".to_owned(),
+                    ty: LlvmType::I64,
+                })
+            }
+            Builtin::Terminate => {
+                let arg = args
+                    .first()
+                    .ok_or_else(|| "llvm backend: TERMINATE requires an argument".to_owned())?;
+                let pointer = self.expr(arg)?;
+                if pointer.ty != LlvmType::Ref {
+                    return Err("llvm backend: TERMINATE requires a reference".to_owned());
+                }
+                let pointee = arg.ty().as_ref().and_then(Self::ref_target_type);
+                match pointee {
+                    Some(LlvmType::Moreta(id)) => {
+                        let name = format!("@z200_dest_moreta_{}", id.0);
+                        self.inst(&format!("call void {}(ptr {})", name, pointer.repr));
+                        self.inst(&format!("call void @free(ptr {})", pointer.repr));
+                    }
+                    _ => {
+                        self.inst(&format!("call void @free(ptr {})", pointer.repr));
+                    }
                 }
                 Ok(Value {
                     repr: "0".to_owned(),

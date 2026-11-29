@@ -31,8 +31,9 @@ Branch: `0.3-dev`
   unsupported. This lets `corrected/chill-lsp/ewsd_types.ch` compile and run.
 - LLVM module-mode objects now work for the static subset: flattened inheritance,
   component initializers, constructors, destructors, methods with
-  copy-in/copy-out, `SELF`, and invariants. `examples/showcase` runs under
-  `--llvm`. Region/task objects, `ALLOCATE`, and nested mode components remain.
+  copy-in/copy-out, `SELF`, invariants, nested mode components, and heap
+  `ALLOCATE`/`TERMINATE` lifetimes. `examples/showcase` runs under `--llvm`.
+  Region/task objects and base-mode calls remain.
 - LLVM now supports `ASSOCIATION`/`ACCESS`, text associations, sequential and
   indexed record I/O, and text access/record sub-locations.
 - LLVM now resolves `SEIZE`d modes and lowers labelled array tuples and array

@@ -1,8 +1,9 @@
 # LLVM backend: module modes and moreta dispatch design
 
-Status: **phase 1 implemented**. Static module-body objects, inheritance,
-initializers, constructors, destructors, methods, `SELF`, and invariants are
-lowered by the LLVM backend. Phase 2 items below remain. The interpreter and C
+Status: **phases 1-2 mostly implemented**. Static and heap module-body objects,
+inheritance, initializers, constructors, destructors, methods, `SELF`, nested
+mode components, and invariants are lowered by the LLVM backend. Base-mode calls
+and region/task modes remain. The interpreter and C
 backend remain the semantic references.
 
 ## Current state
@@ -33,13 +34,14 @@ inheritance, constructors, destructors, invariants, `SELF`, and base calls.
   `MoretaMode.components` order.
 - Module-level mode objects and their execution order.
 
-### Phase 2 (remaining)
+### Phase 2
 
 - `ASSIGNABLE` whole-object assignment.
-- `Base!Method(object, ...)` calls.
 - Nested mode components (`Mode!Component`) and `IMPLEMENTS` checks beyond what
-  normalization already enforces.
-- `ALLOCATE` / `GETSTACK` / `TERMINATE` object lifetime.
+  normalization already enforces. **Implemented**.
+- `ALLOCATE` / `GETSTACK` / `TERMINATE` object lifetime. **Implemented** for
+  `ALLOCATE` and `TERMINATE`; `GETSTACK` remains.
+- `Base!Method(object, ...)` calls. **Remaining**.
 
 ### Phase 3 (deferred)
 
