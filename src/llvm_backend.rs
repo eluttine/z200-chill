@@ -204,6 +204,10 @@ pub fn generate(
     out.push_str("declare i32 @z_text_equal_string(ptr, ptr)\n");
     out.push_str("declare i64 @z_text_index_slot(ptr)\n");
     out.push_str("declare void @z_text_set_index(ptr, i64, i64)\n");
+    out.push_str("declare void @z_text_edit_write(ptr, i32, i64, i64)\n");
+    out.push_str("declare void @z_text_edit_read(ptr, i32, i64, i64)\n");
+    out.push_str("declare void @z_text_io_write(ptr, i32, i64)\n");
+    out.push_str("declare void @z_text_io_read(ptr, i32, i64)\n");
     out.push_str("declare i32 @z_text_begin_read(ptr, i32, i64, i64, i64, i64)\n");
     out.push_str("declare void @z_text_reset_index(ptr)\n");
     out.push_str("declare void @z_text_read_literal(ptr, ptr, i64)\n");
@@ -3987,11 +3991,48 @@ impl<'a> Generator<'a> {
                                 }
                             }
                         }
-                        FormatOp::Edit(_) | FormatOp::Io(_) => {
-                            return Err(
-                                "llvm backend: text editing and io-control codes are not supported yet"
-                                    .to_owned(),
-                            )
+                        FormatOp::Edit(editing) => {
+                            let width = match editing.width {
+                                ClauseWidth::Fixed(width) => width.to_string(),
+                                ClauseWidth::Variable => {
+                                    let node = match io.get(io_index) {
+                                        Some(ir::TextIoArg::Value(node)) => node.clone(),
+                                        _ => {
+                                            return Err(
+                                                "llvm backend: text transfer is missing a variable width argument"
+                                                    .to_owned(),
+                                            )
+                                        }
+                                    };
+                                    io_index += 1;
+                                    let value = self.expr(&node)?;
+                                    self.convert(value, LlvmType::I64)?.repr
+                                }
+                            };
+                            let code = match editing.code {
+                                crate::builtins::EditingCode::Space => 0,
+                                crate::builtins::EditingCode::SkipRight => 1,
+                                crate::builtins::EditingCode::SkipLeft => 2,
+                                crate::builtins::EditingCode::Tab => 3,
+                            };
+                            self.inst(&format!(
+                                "call void @z_text_edit_write(ptr {}, i32 {}, i64 {}, i64 {})",
+                                text_ptr, code, width, length
+                            ));
+                        }
+                        FormatOp::Io(control) => {
+                            let code = match control {
+                                crate::builtins::IoControl::NextRecord => 0,
+                                crate::builtins::IoControl::NextPage => 1,
+                                crate::builtins::IoControl::CurrentLine => 2,
+                                crate::builtins::IoControl::Prompt => 3,
+                                crate::builtins::IoControl::Emit => 4,
+                                crate::builtins::IoControl::EndPage => 5,
+                            };
+                            self.inst(&format!(
+                                "call void @z_text_io_write(ptr {}, i32 {}, i64 {})",
+                                text_ptr, code, length
+                            ));
                         }
                     }
                 }
@@ -5311,11 +5352,48 @@ impl<'a> Generator<'a> {
                         }
                     }
                 }
-                FormatOp::Edit(_) | FormatOp::Io(_) => {
-                    return Err(
-                        "llvm backend: text editing and io-control codes are not supported yet"
-                            .to_owned(),
-                    )
+                FormatOp::Edit(editing) => {
+                    let width = match editing.width {
+                        ClauseWidth::Fixed(width) => width.to_string(),
+                        ClauseWidth::Variable => {
+                            let node = match io.get(io_index) {
+                                Some(ir::TextIoArg::Value(node)) => node.clone(),
+                                _ => {
+                                    return Err(
+                                        "llvm backend: text transfer is missing a variable width argument"
+                                            .to_owned(),
+                                    )
+                                }
+                            };
+                            io_index += 1;
+                            let value = self.expr(&node)?;
+                            self.convert(value, LlvmType::I64)?.repr
+                        }
+                    };
+                    let code = match editing.code {
+                        crate::builtins::EditingCode::Space => 0,
+                        crate::builtins::EditingCode::SkipRight => 1,
+                        crate::builtins::EditingCode::SkipLeft => 2,
+                        crate::builtins::EditingCode::Tab => 3,
+                    };
+                    self.inst(&format!(
+                        "call void @z_text_edit_read(ptr {}, i32 {}, i64 {}, i64 {})",
+                        text_ptr, code, width, length
+                    ));
+                }
+                FormatOp::Io(control) => {
+                    let code = match control {
+                        crate::builtins::IoControl::NextRecord => 0,
+                        crate::builtins::IoControl::NextPage => 1,
+                        crate::builtins::IoControl::CurrentLine => 2,
+                        crate::builtins::IoControl::Prompt => 3,
+                        crate::builtins::IoControl::Emit => 4,
+                        crate::builtins::IoControl::EndPage => 5,
+                    };
+                    self.inst(&format!(
+                        "call void @z_text_io_read(ptr {}, i32 {}, i64 {})",
+                        text_ptr, code, length
+                    ));
                 }
             }
         }

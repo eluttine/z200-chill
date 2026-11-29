@@ -74,8 +74,10 @@ backend.
     conversions, fixed and variable widths, and padding/overflow flags,
   - `READTEXT` into integer, boolean, character, string, and float targets,
     including explicit indices and fixed/variable widths,
-  - text index attributes (`GETTEXTINDEX`/`SETTEXTINDEX`) and explicit-index
-    transfers,
+  - text index attributes (`GETTEXTINDEX`/`SETTEXTINDEX`), explicit-index
+    transfers, and indexed `TEXT(n) low:high` modes,
+  - editing codes (`%>`, `%<`, `%T`, `%nS`) and io-control codes for both
+    `WRITETEXT` and `READTEXT`,
   - `=`/`/=` between text locations, and between text and `CHARS`,
   - character ordering/equality comparisons,
   - see [llvm-text.md](llvm-text.md) for the remaining text work
@@ -97,8 +99,7 @@ procedures, and local declaration structure.
 
 - sets and powersets
 - arrays of references and untyped `PTR` field selection
-- text editing/io-control codes, text associations, and wide text
-  (design: [llvm-text.md](llvm-text.md))
+- text associations and wide text (design: [llvm-text.md](llvm-text.md))
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices
 - modules beyond simple global/procedure symbol separation

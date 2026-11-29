@@ -4276,6 +4276,7 @@ M: MODULE
   DCL text TEXT(40);
   DCL chars CHARS;
   DCL number INT;
+  DCL indexed TEXT(20) 0:3;
 
   local_text: PROC() EXCEPTIONS(ASSERTFAIL);
     DCL local TEXT(12) INIT := "local text";
@@ -4306,6 +4307,18 @@ M: MODULE
   chars := "xx12";
   READTEXT(chars, 2, "%C", number);
   ASSERT number = 12;
+
+  chars := "";
+  WRITETEXT(chars, "%2(%C:%C %)", 1, 2, 3, 4);
+  WRITELINE(chars);
+
+  indexed := "";
+  WRITETEXT(indexed, 2, "two");
+  WRITELINE(indexed);
+
+  chars := "";
+  WRITETEXT(chars, "a%!b%-c%=d");
+  WRITELINE(chars);
 
   SETTEXTINDEX(text, 2);
   ASSERT GETTEXTINDEX(text) = 2;
@@ -4340,7 +4353,7 @@ END M;
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "hello\nwithin twenty chars\nstruct\n   42\nn=   7\nlocal text\nchanged\nllvm text ok\n"
+        "hello\nwithin twenty chars\nstruct\n   42\nn=   7\n1:2 3:4 \n  two\nabcd\nlocal text\nchanged\nllvm text ok\n"
     );
 }
 
