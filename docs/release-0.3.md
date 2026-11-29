@@ -4,12 +4,22 @@ Branch: `0.3-dev`
 
 ## Goals
 
-1. LLVM exceptions and handlers.
+1. LLVM exceptions and handlers. **Done** for the sequential subset; see
+   [llvm-exceptions.md](llvm-exceptions.md).
 2. LLVM `TEXT` locations and formatting.
 3. LLVM module/package linking and `GRANT`/`SEIZE`.
 4. Native base-mode and moreta dispatch in LLVM.
 5. Finish the concurrent region workload semantics.
 6. Performance and debug metadata after the feature surface stabilizes.
+
+## Progress
+
+- LLVM `CAUSE`, handled actions, module/procedure handlers, `ELSE`, re-raise, runtime
+  checks unwinding to handlers, and propagation across procedure calls are implemented.
+- Covered by `llvm_compiles_exception_handlers` and
+  `llvm_unhandled_exception_fails_cleanly` in `tests/cli.rs`.
+- Process loops yield once per iteration; `Z200C_MAX_PROCESS_STEPS` bounds otherwise
+  infinite runs.
 
 ## Resolved issue
 

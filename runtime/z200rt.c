@@ -150,6 +150,24 @@ void z_handler_set(ZHandler *handler) {
     z_handlers = handler;
 }
 
+size_t z_handler_size(void) {
+    return sizeof(ZHandler);
+}
+
+void z_handler_init(ZHandler *handler, ZCleanup *cleanup) {
+    handler->cleanup = cleanup;
+    handler->prev = z_handlers;
+    z_handlers = handler;
+}
+
+void z_handler_leave(ZHandler *handler) {
+    z_handlers = handler->prev;
+}
+
+void *z_handler_env(ZHandler *handler) {
+    return &handler->env;
+}
+
 void z_throw(const char *name) {
     z_exception_name = name;
     if (z_handlers != NULL) {

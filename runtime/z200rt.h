@@ -456,6 +456,10 @@ int z_slice_equal_text(
 const char *z_exception_current(void);
 ZHandler *z_handler_current(void);
 void z_handler_set(ZHandler *handler);
+size_t z_handler_size(void);
+void z_handler_init(ZHandler *handler, ZCleanup *cleanup);
+void z_handler_leave(ZHandler *handler);
+void *z_handler_env(ZHandler *handler);
 size_t z_rc_live_count(void);
 
 #endif

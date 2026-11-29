@@ -4067,6 +4067,184 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_exception_handlers() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-exceptions");
+    let package = "llvmexceptions";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL log INT := 0;
+
+  Helper: PROC() EXCEPTIONS(from_callee);
+    CAUSE from_callee;
+  END Helper;
+
+  BEGIN
+    ASSERT 1 = 2;
+  END
+  ON (ASSERTFAIL):
+    log := 1;
+  END;
+  ASSERT log = 1;
+
+  BEGIN
+    DCL zero INT INIT := 0;
+    log := 100 / zero;
+  END
+  ON (OVERFLOW):
+    log := 2;
+  END;
+  ASSERT log = 2;
+
+  BEGIN
+    DCL xs ARRAY(1:2) INT;
+    xs(9) := 1;
+  END
+  ON (RANGEFAIL):
+    log := 3;
+  END;
+  ASSERT log = 3;
+
+  BEGIN
+    CAUSE other;
+  END
+  ON (inner):
+    log := 99;
+  ELSE
+    log := 4;
+  END;
+  ASSERT log = 4;
+
+  BEGIN
+    BEGIN
+      CAUSE deep;
+    END
+    ON (deep):
+      log := 5;
+    END;
+  END;
+  ASSERT log = 5;
+
+  BEGIN
+    Helper();
+  END
+  ON (from_callee):
+    log := 6;
+  END;
+  ASSERT log = 6;
+
+  BEGIN
+    log := 7;
+  END
+  ON (inner):
+    log := 99;
+  END;
+  ASSERT log = 7;
+
+  BEGIN
+    BEGIN
+      CAUSE rethrown;
+    END
+    ON (other):
+      log := 99;
+    END;
+  END
+  ON (rethrown):
+    log := 8;
+  END;
+  ASSERT log = 8;
+
+  WRITELINE("llvm exceptions ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "llvm exceptions ok\n");
+}
+
+#[test]
+fn llvm_unhandled_exception_fails_cleanly() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-unhandled");
+    let package = "llvmunhandled";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  CAUSE boom;
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("UNHANDLED: boom"),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

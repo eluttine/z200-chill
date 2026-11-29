@@ -143,6 +143,8 @@ struct Generator<'a> {
     labels: Vec<(String, String, String)>,
     function_cleanup: Option<String>,
     scope_cleanup: Vec<String>,
+    handler_states: HashMap<crate::lexer::Span, String>,
+    entry_handler: Option<String>,
 }
 
 pub fn generate(
@@ -186,7 +188,18 @@ pub fn generate(
     out.push_str("declare i64 @z_rc_live_count()\n");
     out.push_str("declare ptr @z_check_ref(ptr)\n");
     out.push_str("declare i64 @z_check_range(i64, i64, i64)\n");
-    out.push_str("declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)\n\n");
+    out.push_str(
+        "declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)\n",
+    );
+    out.push_str("declare i32 @setjmp(ptr) returns_twice\n");
+    out.push_str("declare void @z_throw(ptr) noreturn\n");
+    out.push_str("declare ptr @z_exception_current()\n");
+    out.push_str("declare i64 @z_handler_size()\n");
+    out.push_str("declare void @z_handler_init(ptr, ptr)\n");
+    out.push_str("declare void @z_handler_leave(ptr)\n");
+    out.push_str("declare ptr @z_handler_env(ptr)\n");
+    out.push_str("declare ptr @z_handler_current()\n");
+    out.push_str("declare void @z_handler_set(ptr)\n\n");
 
     let mut globals = HashMap::new();
     let mut procs = HashMap::new();
@@ -318,6 +331,8 @@ pub fn generate(
                     labels: Vec::new(),
                     function_cleanup: None,
                     scope_cleanup: Vec::new(),
+                    handler_states: HashMap::new(),
+                    entry_handler: None,
                 };
                 let function = generator.procedure(proc_def, module)?;
                 out.push_str(&function);
@@ -347,6 +362,8 @@ pub fn generate(
             labels: Vec::new(),
             function_cleanup: None,
             scope_cleanup: Vec::new(),
+            handler_states: HashMap::new(),
+            entry_handler: None,
         };
         let run = generator.module_run(module)?;
         out.push_str(&run);
@@ -558,6 +575,57 @@ fn collect_stmt_types(
         }
     }
     Ok(())
+}
+
+/// The body table keys a handled `BEGIN` block by the block span, not by the
+/// `Handled` wrapper span.
+fn handler_key(stmt: &Stmt, span: crate::lexer::Span) -> crate::lexer::Span {
+    match stmt {
+        Stmt::Begin { span, .. } => *span,
+        _ => span,
+    }
+}
+
+fn collect_handler_spans(stmts: &[Stmt], out: &mut Vec<crate::lexer::Span>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Begin { actions, .. } => collect_handler_spans(actions, out),
+            Stmt::If {
+                branches,
+                else_actions,
+                ..
+            } => {
+                for branch in branches {
+                    collect_handler_spans(&branch.body, out);
+                }
+                if let Some(actions) = else_actions {
+                    collect_handler_spans(actions, out);
+                }
+            }
+            Stmt::Do { body, .. } => collect_handler_spans(body, out),
+            Stmt::Case {
+                alternatives,
+                else_actions,
+                ..
+            } => {
+                for alternative in alternatives {
+                    collect_handler_spans(&alternative.body, out);
+                }
+                if let Some(actions) = else_actions {
+                    collect_handler_spans(actions, out);
+                }
+            }
+            Stmt::Labelled { action, .. } => {
+                collect_handler_spans(std::slice::from_ref(action.as_ref()), out);
+            }
+            Stmt::Handled { action, span } => {
+                out.push(handler_key(action, *span));
+                collect_handler_spans(std::slice::from_ref(action.as_ref()), out);
+            }
+            Stmt::Module { actions, .. } => collect_handler_spans(actions, out),
+            _ => {}
+        }
+    }
 }
 
 fn emit_struct_types(out: &mut String, modes: &ModeTable, ids: &[ModeId]) -> Result<(), String> {
@@ -846,6 +914,13 @@ impl<'a> Generator<'a> {
     fn module_run(&mut self, module: &Module) -> Result<String, String> {
         self.return_label = self.new_label("module_end");
         self.line("entry:");
+        let body = self.lowered.bodies.get(module.span).ok_or_else(|| {
+            format!(
+                "llvm backend: missing body for module `{}`",
+                module.span.start
+            )
+        })?;
+        self.prepare_handlers(module.span, body.as_slice())?;
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
         self.scope_cleanup.push(cleanup.clone());
@@ -887,19 +962,18 @@ impl<'a> Generator<'a> {
                 }
             }
         }
-        let body = self.lowered.bodies.get(module.span).ok_or_else(|| {
-            format!(
-                "llvm backend: missing body for module `{}`",
-                module.span.start
-            )
-        })?;
-        self.stmts(&body)?;
+        if module.handler.is_some() {
+            self.handled(module.span, body.as_slice())?;
+        } else {
+            self.stmts(body.as_slice())?;
+        }
         if !self.terminated {
             self.cleanup_run(&cleanup);
             self.br(&self.return_label.clone());
         }
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
+        self.restore_entry_handler();
         self.inst("ret void");
         Ok(format!(
             "define internal void @run_module_{}() {{\n{}}}\n",
@@ -932,6 +1006,13 @@ impl<'a> Generator<'a> {
         }
         let params = param_texts.join(", ");
         self.line("entry:");
+        let body = self.lowered.bodies.get(proc_def.span).ok_or_else(|| {
+            format!(
+                "llvm backend: missing body for procedure `{}`",
+                proc_def.name
+            )
+        })?;
+        self.prepare_handlers(proc_def.span, body.as_slice())?;
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
         self.scope_cleanup.push(cleanup.clone());
@@ -984,19 +1065,18 @@ impl<'a> Generator<'a> {
                 .insert(param.name.clone(), Local { symbol, ty: *ty });
         }
         self.locals(&proc_def.declarations)?;
-        let body = self.lowered.bodies.get(proc_def.span).ok_or_else(|| {
-            format!(
-                "llvm backend: missing body for procedure `{}`",
-                proc_def.name
-            )
-        })?;
-        self.stmts(&body)?;
+        if proc_def.handler.is_some() {
+            self.handled(proc_def.span, body.as_slice())?;
+        } else {
+            self.stmts(body.as_slice())?;
+        }
         if !self.terminated {
             self.cleanup_run(&cleanup);
             self.br(&self.return_label.clone());
         }
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
+        self.restore_entry_handler();
         match sig.result {
             Some(_) if pointer_result => self.inst("ret void"),
             Some(result_ty) => {
@@ -1088,6 +1168,155 @@ impl<'a> Generator<'a> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Reserve one handler-state slot per handled action in this function. The
+    /// allocas go in the entry block so a handled action inside a loop reuses its
+    /// slot instead of growing the stack.
+    fn prepare_handlers(
+        &mut self,
+        function_span: crate::lexer::Span,
+        body: &[Stmt],
+    ) -> Result<(), String> {
+        let mut keys = Vec::new();
+        if self.lowered.bodies.handler(function_span).is_some() {
+            keys.push(function_span);
+        }
+        collect_handler_spans(body, &mut keys);
+        keys.sort_by_key(|span| (span.source.0, span.start, span.end));
+        keys.dedup();
+        keys.retain(|span| self.lowered.bodies.handler(*span).is_some());
+
+        let size = self.temp("handler_size");
+        if !keys.is_empty() {
+            self.inst(&format!("{} = call i64 @z_handler_size()", size));
+        }
+        for key in keys {
+            if self.handler_states.contains_key(&key) {
+                continue;
+            }
+            let slot = self.temp("handler_state");
+            self.inst(&format!("{} = alloca i8, i64 {}, align 16", slot, size));
+            self.handler_states.insert(key, slot);
+        }
+        let entry = self.temp("entry_handler");
+        self.inst(&format!("{} = call ptr @z_handler_current()", entry));
+        self.entry_handler = Some(entry);
+        Ok(())
+    }
+
+    fn restore_entry_handler(&mut self) {
+        if let Some(entry) = self.entry_handler.clone() {
+            self.inst(&format!("call void @z_handler_set(ptr {})", entry));
+        }
+    }
+
+    fn handled(&mut self, key: crate::lexer::Span, body: &[Stmt]) -> Result<(), String> {
+        let handler = self
+            .lowered
+            .bodies
+            .handler(key)
+            .ok_or_else(|| "llvm backend: missing handler body".to_owned())?;
+        let state = self
+            .handler_states
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| "llvm backend: missing handler state".to_owned())?;
+        let mark = self.cleanup_mark();
+        self.inst(&format!(
+            "call void @z_handler_init(ptr {}, ptr {})",
+            state, mark
+        ));
+        let env = self.temp("handler_env");
+        self.inst(&format!("{} = call ptr @z_handler_env(ptr {})", env, state));
+        let setjmp = self.temp("handler_setjmp");
+        self.inst(&format!("{} = call i32 @setjmp(ptr {})", setjmp, env));
+        let failed = self.temp("handler_failed");
+        self.inst(&format!("{} = icmp ne i32 {}, 0", failed, setjmp));
+
+        let caught = self.new_label("handler_caught");
+        let action = self.new_label("handler_action");
+        let end = self.new_label("handler_end");
+        self.inst(&format!(
+            "br i1 {}, label %{}, label %{}",
+            failed, caught, action
+        ));
+        self.terminated = true;
+
+        self.start_block(&action);
+        self.stmts(body)?;
+        if !self.terminated {
+            self.inst(&format!("call void @z_handler_leave(ptr {})", state));
+            self.cleanup_run(&mark);
+            self.br(&end);
+        }
+
+        self.start_block(&caught);
+        self.inst(&format!("call void @z_handler_leave(ptr {})", state));
+        let exception = self.temp("exception");
+        self.inst(&format!("{} = call ptr @z_exception_current()", exception));
+
+        let catch_all = handler
+            .alternatives
+            .iter()
+            .find(|alternative| alternative.exceptions.is_empty());
+        if let Some(alternative) = catch_all {
+            self.stmts(&alternative.actions)?;
+            if !self.terminated {
+                self.br(&end);
+            }
+        } else {
+            for alternative in &handler.alternatives {
+                let mut condition: Option<String> = None;
+                for name in &alternative.exceptions {
+                    let name = self.string_constant(name);
+                    let compare = self.temp("exception_cmp");
+                    self.inst(&format!(
+                        "{} = call i32 @strcmp(ptr {}, ptr {})",
+                        compare, exception, name
+                    ));
+                    let equal = self.temp("exception_eq");
+                    self.inst(&format!("{} = icmp eq i32 {}, 0", equal, compare));
+                    condition = Some(match condition {
+                        None => equal,
+                        Some(previous) => {
+                            let combined = self.temp("exception_or");
+                            self.inst(&format!("{} = or i1 {}, {}", combined, previous, equal));
+                            combined
+                        }
+                    });
+                }
+                let Some(condition) = condition else {
+                    continue;
+                };
+                let alternative_label = self.new_label("handler_alt");
+                let next = self.new_label("handler_next");
+                self.inst(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    condition, alternative_label, next
+                ));
+                self.terminated = true;
+                self.start_block(&alternative_label);
+                self.stmts(&alternative.actions)?;
+                if !self.terminated {
+                    self.br(&end);
+                }
+                self.start_block(&next);
+            }
+            if let Some(actions) = &handler.else_actions {
+                self.stmts(actions)?;
+                if !self.terminated {
+                    self.br(&end);
+                }
+            } else {
+                self.inst(&format!("call void @z_throw(ptr {})", exception));
+                self.inst("unreachable");
+                self.terminated = true;
+            }
+        }
+
+        self.start_block(&end);
         Ok(())
     }
 
@@ -1673,6 +1902,16 @@ impl<'a> Generator<'a> {
                 self.scopes.pop();
             }
             Stmt::Empty { .. } => {}
+            Stmt::Cause { name, .. } => {
+                let name = self.string_constant(name);
+                self.inst(&format!("call void @z_throw(ptr {})", name));
+                self.inst("unreachable");
+                self.terminated = true;
+            }
+            Stmt::Handled { action, span } => {
+                let key = handler_key(action, *span);
+                self.handled(key, std::slice::from_ref(action.as_ref()))?;
+            }
             other => {
                 return Err(format!(
                     "llvm backend: statement `{}` is not supported yet",

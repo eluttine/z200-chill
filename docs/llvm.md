@@ -62,8 +62,16 @@ backend.
 - unlabelled and labelled `EXIT`
 - `BEGIN` blocks and local declarations
 - `WRITE` / `WRITELINE` for string, integer, boolean, character, and float values
+- exceptions and handlers:
+  - `CAUSE` and handled actions (`BEGIN … END ON (...) … END;`),
+  - module-level and procedure-level handlers,
+  - `ELSE` handling and re-raise when no alternative matches,
+  - runtime checks (`ASSERTFAIL`, `OVERFLOW`, `RANGEFAIL`, ...) unwinding to the
+    nearest handler,
+  - propagation from a callee to a caller's handler,
+  - see [llvm-exceptions.md](llvm-exceptions.md) for the `setjmp`/`longjmp` ABI,
 - linkage against `libz200rt.a` for checked integer arithmetic, division/modulo,
-  assertion failures, and runtime diagnostics
+  assertion failures, exception handlers, and runtime diagnostics
 
 The backend lowers typed IR bodies (`ir::lower`) and uses AST declarations for globals,
 procedures, and local declaration structure.
@@ -73,7 +81,6 @@ procedures, and local declaration structure.
 - sets and powersets
 - arrays of references and untyped `PTR` field selection
 - text locations and formatting
-- exceptions and handlers
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices
 - modules beyond simple global/procedure symbol separation
