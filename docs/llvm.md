@@ -110,6 +110,8 @@ backend.
   - nested mode components (`Mode!Component`) and qualified field access,
   - heap objects: `ALLOCATE(Mode, (args))` and `TERMINATE` with destructor and
     field cleanup,
+  - base-mode calls (`Base!Method(...)`),
+  - top-level `SYNMODE`/`NEWMODE` module-mode definitions,
   - invariants raising `INVFAIL`,
   - see [llvm-moreta.md](llvm-moreta.md),
 - associations and access modes:
@@ -145,8 +147,8 @@ procedures, and local declaration structure.
   and slices
 - moreta/module objects, dynamic module dispatch, and cross-package grants beyond
   linked `SEIZE` variables and procedures
-- `REGION`/`TASK` objects, base-mode calls, generics, processes, signals,
-  timing, and concurrency
+- `REGION`/`TASK` objects, generics, processes, signals, timing, and
+  concurrency
 - `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)
 
 Unsupported constructs return a diagnostic containing the backend name and the

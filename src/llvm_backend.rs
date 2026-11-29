@@ -192,9 +192,6 @@ pub fn generate(
     module_modes: &[HashMap<String, Type>],
     profile: crate::manifest::WidthProfile,
 ) -> Result<String, String> {
-    if !program.mode_declarations.is_empty() {
-        return Err("llvm backend: top-level mode execution is not supported yet".to_owned());
-    }
     let mut module_modes_owned = module_modes.to_vec();
     for ((module, name), symbol) in &check.imports {
         if let ImportedKind::Mode(ty) = &symbol.kind {
@@ -5140,6 +5137,85 @@ impl<'a> Generator<'a> {
                     repr: slot,
                     ty: LlvmType::PowerSet,
                 })
+            }
+            ir::Expr::BaseCall {
+                mode,
+                name,
+                args,
+                passing,
+                ..
+            } => {
+                let Type::Moreta(base_id) = mode else {
+                    return Err("llvm backend: base call requires a module mode".to_owned());
+                };
+                let symbol = format!("@moreta_{}_{}", base_id.0, ident(name));
+                let self_pointer = self
+                    .self_symbol
+                    .clone()
+                    .ok_or_else(|| "llvm backend: base call outside a method".to_owned())?;
+                let base_sig = self
+                    .modes
+                    .moreta_proc(*base_id, name)
+                    .map(|(signature, _)| signature);
+                let Some(base_sig) = base_sig else {
+                    return Err(format!(
+                        "llvm backend: unknown base-mode procedure `{name}`"
+                    ));
+                };
+                let mut lowered = vec![format!("ptr {}", self_pointer)];
+                for ((arg, param_ty), passing) in args.iter().zip(&base_sig.params).zip(passing) {
+                    let ty = llvm_type(param_ty, self.modes)?;
+                    if *passing != Passing::In {
+                        let pointer = self.expr_location_pointer(arg)?;
+                        lowered.push(format!("ptr {}", pointer));
+                        continue;
+                    }
+                    if matches!(ty, LlvmType::PowerSet) {
+                        let value = self.expr(arg)?;
+                        lowered.push(format!("ptr {}", value.repr));
+                        continue;
+                    }
+                    if matches!(ty, LlvmType::Struct(_)) && self.type_owns(ty)? {
+                        let value = self.expr(arg)?;
+                        let value = self.convert(value, ty)?;
+                        let slot = self.struct_value_pointer(value, ty)?;
+                        lowered.push(format!("ptr {}", slot));
+                        continue;
+                    }
+                    let value = self.expr(arg)?;
+                    let value = self.convert(value, ty)?;
+                    lowered.push(format!("{} {}", ty.text(), value.repr));
+                }
+                match base_sig.result {
+                    Some(result) => {
+                        let result_ty = llvm_type(&result, self.modes)?;
+                        let tmp = self.temp("base_call");
+                        self.inst(&format!(
+                            "{} = call {} {}({})",
+                            tmp,
+                            result_ty.text(),
+                            symbol,
+                            lowered.join(", ")
+                        ));
+                        self.refresh_self_components()?;
+                        if result_ty == LlvmType::Ptr {
+                            Ok(self.own_string(tmp))
+                        } else {
+                            Ok(Value {
+                                repr: tmp,
+                                ty: result_ty,
+                            })
+                        }
+                    }
+                    None => {
+                        self.inst(&format!("call void {}({})", symbol, lowered.join(", ")));
+                        self.refresh_self_components()?;
+                        Ok(Value {
+                            repr: "0".to_owned(),
+                            ty: LlvmType::I64,
+                        })
+                    }
+                }
             }
             ir::Expr::MethodCall {
                 object,

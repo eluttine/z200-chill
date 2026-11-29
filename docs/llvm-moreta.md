@@ -41,7 +41,8 @@ inheritance, constructors, destructors, invariants, `SELF`, and base calls.
   normalization already enforces. **Implemented**.
 - `ALLOCATE` / `GETSTACK` / `TERMINATE` object lifetime. **Implemented** for
   `ALLOCATE` and `TERMINATE`; `GETSTACK` remains.
-- `Base!Method(object, ...)` calls. **Remaining**.
+- `Base!Method(...)` calls. **Implemented**, including refreshing the caller's
+  component copy after the base call.
 
 ### Phase 3 (deferred)
 
@@ -164,7 +165,10 @@ and inherited invariants.
 Remove the blanket `program.mode_declarations` rejection for non-`Moreta` type
 definitions once moreta is supported.
 
-For top-level module-mode objects:
+Top-level `SYNMODE`/`NEWMODE` module-mode definitions are emitted as types and
+methods. Executing top-level object declarations remains out of scope.
+
+For top-level module-mode objects (future):
 
 - emit storage in a `run_mode_<n>` function analogous to `run_module_<n>`,
 - execute them in program order from `main`,

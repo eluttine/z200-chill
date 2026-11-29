@@ -32,8 +32,9 @@ Branch: `0.3-dev`
 - LLVM module-mode objects now work for the static subset: flattened inheritance,
   component initializers, constructors, destructors, methods with
   copy-in/copy-out, `SELF`, invariants, nested mode components, and heap
-  `ALLOCATE`/`TERMINATE` lifetimes. `examples/showcase` runs under `--llvm`.
-  Region/task objects and base-mode calls remain.
+  `ALLOCATE`/`TERMINATE` lifetimes, base-mode calls, and top-level module-mode
+  type units. `examples/showcase` runs under `--llvm`. Region/task objects
+  remain.
 - LLVM now supports `ASSOCIATION`/`ACCESS`, text associations, sequential and
   indexed record I/O, and text access/record sub-locations.
 - LLVM now resolves `SEIZE`d modes and lowers labelled array tuples and array

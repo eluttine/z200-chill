@@ -5273,6 +5273,90 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_base_calls() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-base-calls");
+    let package = "llvmbasecalls";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+SYNMODE Base = MODULE SPEC
+  GRANT Value, Inc;
+  DCL Value INT;
+  Inc: PROC() END Inc;
+END Base;
+
+SYNMODE Base = MODULE BODY
+  Inc: PROC();
+    Value +:= 1;
+  END Inc;
+END Base;
+
+SYNMODE Derived = MODULE SPEC BASED_ON Base
+  GRANT Value, Inc;
+  Inc: PROC() REIMPLEMENT END Inc;
+END Derived;
+
+SYNMODE Derived = MODULE BODY BASED_ON Base
+  Inc: PROC() REIMPLEMENT;
+    Base!Inc();
+    Value +:= 10;
+  END Inc;
+END Derived;
+
+M: MODULE
+  DCL d Derived;
+  d.Value := 0;
+  d.Inc();
+  ASSERT d.Value = 11;
+  WRITELINE("llvm base calls ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm base calls ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
