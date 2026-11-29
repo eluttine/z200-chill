@@ -64,6 +64,7 @@ enum LlvmType {
         low: i128,
         high: i128,
     },
+    Moreta(crate::types::MoretaId),
 }
 
 impl ArrayElement {
@@ -97,6 +98,7 @@ impl LlvmType {
             Self::Buffer => "i64".to_owned(),
             Self::Association => "%ZAssociation".to_owned(),
             Self::Access { .. } => "%ZAccess".to_owned(),
+            Self::Moreta(id) => format!("%moreta.{}", id.0),
         }
     }
 
@@ -157,6 +159,12 @@ struct Generator<'a> {
     module: usize,
     globals: &'a HashMap<(usize, String), Global>,
     procs: &'a HashMap<(usize, String), ProcSig>,
+    moreta_methods: &'a HashMap<crate::lexer::Span, String>,
+    moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
+    self_symbol: Option<String>,
+    self_mode: Option<crate::types::MoretaId>,
+    moreta_inits: &'a HashMap<(crate::types::MoretaId, String), crate::ast::Expr>,
+    moreta_invariants: &'a HashMap<crate::types::MoretaId, crate::ast::Expr>,
     body: String,
     scopes: Vec<HashMap<String, Local>>,
     result: Option<(String, LlvmType)>,
@@ -397,6 +405,73 @@ pub fn generate(
     struct_list.sort_by_key(|id| id.0);
     emit_struct_types(&mut out, modes, &struct_list)?;
     emit_struct_drop_functions(&mut out, modes, &struct_list)?;
+    emit_moreta_types(&mut out, modes)?;
+    emit_moreta_drop_functions(&mut out, modes)?;
+
+    let mut moreta_proc_defs = HashMap::new();
+    for mode_def in &program.mode_declarations {
+        if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body {
+            collect_moreta_proc_defs(declarations, &mut moreta_proc_defs);
+        }
+    }
+    for (_, module) in &modules {
+        collect_moreta_proc_defs(&module.declarations, &mut moreta_proc_defs);
+    }
+    let mut moreta_methods = HashMap::new();
+    let mut moreta_sigs = HashMap::new();
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if moreta.kind != crate::ast::MoretaKind::Module {
+            continue;
+        }
+        for component in &moreta.components {
+            let crate::modes::MoretaComponent::Proc { name, span, .. } = component else {
+                continue;
+            };
+            moreta_methods.insert(*span, format!("@moreta_{}_{}", index, ident(name)));
+            if let Some(proc_def) = moreta_proc_defs.get(span) {
+                moreta_sigs.insert(
+                    *span,
+                    proc_signature(moreta.module, proc_def, modes, module_modes)?,
+                );
+            }
+        }
+    }
+
+    let mut moreta_defs = HashMap::new();
+    for (index, module) in &modules {
+        collect_mode_defs(&module.declarations, *index, &mut moreta_defs);
+    }
+    let mut moreta_inits = HashMap::new();
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if moreta.kind != crate::ast::MoretaKind::Module {
+            continue;
+        }
+        let id = crate::types::MoretaId(index);
+        for component in &moreta.components {
+            let crate::modes::MoretaComponent::Var { name, .. } = component else {
+                continue;
+            };
+            if let Some(expr) = moreta_init_expr(id, name, &moreta_defs, &modes.moretas, 0) {
+                moreta_inits.insert((id, name.clone()), expr);
+            }
+        }
+    }
+
+    let mut moreta_invariants = HashMap::new();
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if moreta.kind != crate::ast::MoretaKind::Module {
+            continue;
+        }
+        if let Some(def) = moreta_defs.get(&(moreta.module, moreta.name.clone())) {
+            if let crate::ast::ModeDefinitionBody::Moreta {
+                invariant: Some(invariant),
+                ..
+            } = &def.body
+            {
+                moreta_invariants.insert(crate::types::MoretaId(index), invariant.clone());
+            }
+        }
+    }
 
     let mut strings = Vec::new();
     for (index, module) in &modules {
@@ -436,6 +511,12 @@ pub fn generate(
                     module: *index,
                     globals: &globals,
                     procs: &procs,
+                    moreta_methods: &moreta_methods,
+                    moreta_sigs: &moreta_sigs,
+                    self_symbol: None,
+                    self_mode: None,
+                    moreta_inits: &moreta_inits,
+                    moreta_invariants: &moreta_invariants,
                     body: String::new(),
                     scopes: vec![HashMap::new()],
                     result: None,
@@ -461,6 +542,57 @@ pub fn generate(
         }
     }
 
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if moreta.kind != crate::ast::MoretaKind::Module {
+            continue;
+        }
+        let id = crate::types::MoretaId(index);
+        for component in &moreta.components {
+            let crate::modes::MoretaComponent::Proc { name, span, .. } = component else {
+                continue;
+            };
+            let Some(proc_def) = moreta_proc_defs.get(span) else {
+                continue;
+            };
+            let mut generator = Generator {
+                check,
+                lowered: &lowered,
+                modes,
+                module_modes,
+                profile,
+                module: moreta.module,
+                globals: &globals,
+                procs: &procs,
+                moreta_methods: &moreta_methods,
+                moreta_sigs: &moreta_sigs,
+                self_symbol: None,
+                self_mode: None,
+                moreta_inits: &moreta_inits,
+                moreta_invariants: &moreta_invariants,
+                body: String::new(),
+                scopes: vec![HashMap::new()],
+                result: None,
+                return_label: String::new(),
+                terminated: false,
+                temp: 0,
+                label: 0,
+                strings: &mut strings,
+                break_labels: Vec::new(),
+                labels: Vec::new(),
+                function_cleanup: None,
+                scope_cleanup: Vec::new(),
+                handler_states: HashMap::new(),
+                entry_handler: None,
+                int_kinds: HashMap::new(),
+                range_bounds: HashMap::new(),
+                result_kind: None,
+            };
+            let function = generator.moreta_method(id, proc_def, name)?;
+            out.push_str(&function);
+            out.push('\n');
+        }
+    }
+
     for (index, module) in &modules {
         let mut generator = Generator {
             check,
@@ -471,6 +603,12 @@ pub fn generate(
             module: *index,
             globals: &globals,
             procs: &procs,
+            moreta_methods: &moreta_methods,
+            moreta_sigs: &moreta_sigs,
+            self_symbol: None,
+            self_mode: None,
+            moreta_inits: &moreta_inits,
+            moreta_invariants: &moreta_invariants,
             body: String::new(),
             scopes: vec![HashMap::new()],
             result: None,
@@ -528,6 +666,26 @@ pub fn generate(
                         "  call void @z_association_drop(ptr {})\n",
                         global.symbol
                     ));
+                } else if let LlvmType::Moreta(id) = global.ty {
+                    if modes.get_moreta(id).components.iter().any(|component| {
+                        matches!(
+                            component,
+                            crate::modes::MoretaComponent::Proc {
+                                destructor: true,
+                                ..
+                            }
+                        )
+                    }) {
+                        out.push_str(&format!(
+                            "  call void @z200_dest_moreta_{}(ptr {})\n",
+                            id.0, global.symbol
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "  call void @z200_drop_moreta_{}(ptr {})\n",
+                            id.0, global.symbol
+                        ));
+                    }
                 } else if matches!(global.ty, LlvmType::Access { .. }) {
                     out.push_str(&format!(
                         "  call void @z_access_drop(ptr {})\n",
@@ -629,6 +787,13 @@ fn collect_type(ty: &Type, modes: &ModeTable, out: &mut HashSet<ModeId>) -> Resu
         Type::Array(array) => collect_type(&array.element.ty(), modes, out)?,
         Type::MultiArray(array) => collect_type(&array.element.ty(), modes, out)?,
         Type::Ref(target) => collect_type(&target.ty(), modes, out)?,
+        Type::Moreta(id) => {
+            for component in &modes.get_moreta(*id).components {
+                if let crate::modes::MoretaComponent::Var { ty, .. } = component {
+                    collect_type(ty, modes, out)?;
+                }
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -778,6 +943,78 @@ fn collect_handler_spans(stmts: &[Stmt], out: &mut Vec<crate::lexer::Span>) {
     }
 }
 
+fn collect_mode_defs(
+    declarations: &[Declaration],
+    module: usize,
+    out: &mut HashMap<(usize, String), crate::ast::ModeDefinition>,
+) {
+    for declaration in declarations {
+        if let Declaration::Mode(mode_def) = declaration {
+            out.insert((module, mode_def.name.clone()), mode_def.clone());
+            if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body {
+                collect_mode_defs(declarations, module, out);
+            }
+        }
+    }
+}
+
+fn moreta_init_expr(
+    id: crate::types::MoretaId,
+    component: &str,
+    defs: &HashMap<(usize, String), crate::ast::ModeDefinition>,
+    modes: &[crate::modes::MoretaMode],
+    depth: usize,
+) -> Option<crate::ast::Expr> {
+    if depth > 32 {
+        return None;
+    }
+    let moreta = &modes[id.0];
+    if let Some(def) = defs.get(&(moreta.module, moreta.name.clone())) {
+        if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &def.body {
+            for declaration in declarations {
+                if let Declaration::Var(vars) = declaration {
+                    for var in vars {
+                        if var.name == component {
+                            if let Some(init) = &var.init {
+                                return Some(init.value.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for base in &moreta.bases {
+        if let Some(expr) = moreta_init_expr(*base, component, defs, modes, depth + 1) {
+            return Some(expr);
+        }
+    }
+    None
+}
+
+fn collect_moreta_proc_defs(
+    declarations: &[Declaration],
+    out: &mut HashMap<crate::lexer::Span, ProcDef>,
+) {
+    for declaration in declarations {
+        match declaration {
+            Declaration::Mode(mode_def) => {
+                if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body
+                {
+                    collect_moreta_proc_defs(declarations, out);
+                }
+            }
+            Declaration::Proc(proc_def) => {
+                out.insert(proc_def.span, proc_def.clone());
+            }
+            Declaration::Process(process_def) => {
+                collect_moreta_proc_defs(&process_def.declarations, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn emit_struct_types(out: &mut String, modes: &ModeTable, ids: &[ModeId]) -> Result<(), String> {
     fn visit(
         id: ModeId,
@@ -850,6 +1087,96 @@ fn array_element_owns(element: ArrayElement, modes: &ModeTable) -> Result<bool, 
         ArrayElement::Struct(id) => llvm_type_owns(LlvmType::Struct(id), modes),
         _ => Ok(false),
     }
+}
+
+fn moreta_var_components(id: crate::types::MoretaId, modes: &ModeTable) -> Vec<(String, Type)> {
+    modes
+        .get_moreta(id)
+        .components
+        .iter()
+        .filter_map(|component| match component {
+            crate::modes::MoretaComponent::Var { name, ty, .. } => Some((name.clone(), *ty)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn emit_moreta_types(out: &mut String, modes: &ModeTable) -> Result<(), String> {
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if moreta.kind != crate::ast::MoretaKind::Module {
+            continue;
+        }
+        let fields = moreta_var_components(crate::types::MoretaId(index), modes)
+            .iter()
+            .map(|(_, ty)| llvm_type(ty, modes).map(|ty| ty.text()))
+            .collect::<Result<Vec<_>, _>>()?;
+        out.push_str(&format!(
+            "%moreta.{} = type {{ {} }}\n",
+            index,
+            fields.join(", ")
+        ));
+    }
+    out.push('\n');
+    Ok(())
+}
+
+fn emit_moreta_drop_functions(out: &mut String, modes: &ModeTable) -> Result<(), String> {
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if moreta.kind != crate::ast::MoretaKind::Module {
+            continue;
+        }
+        let components = moreta_var_components(crate::types::MoretaId(index), modes);
+        let owns = components
+            .iter()
+            .map(|(_, ty)| llvm_type(ty, modes).and_then(|ty| llvm_type_owns(ty, modes)))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .any(|owns| owns);
+        let _ = owns;
+        out.push_str(&format!(
+            "define internal void @z200_drop_moreta_{}(ptr %value) {{\n",
+            index
+        ));
+        for (field_index, (_, ty)) in components.iter().enumerate() {
+            let ty = llvm_type(ty, modes)?;
+            let pointer = format!("%drop_moreta_field_{field_index}");
+            out.push_str(&format!(
+                "  {} = getelementptr %moreta.{}, ptr %value, i32 0, i32 {}\n",
+                pointer, index, field_index
+            ));
+            let mut counter = 0usize;
+            emit_drop_value(out, &pointer, ty, modes, &mut counter, 1)?;
+        }
+        out.push_str("  ret void\n}\n\n");
+        let destructor = moreta
+            .components
+            .iter()
+            .find_map(|component| match component {
+                crate::modes::MoretaComponent::Proc {
+                    name,
+                    destructor: true,
+                    ..
+                } => Some(name),
+                _ => None,
+            });
+        if let Some(destructor) = destructor {
+            out.push_str(&format!(
+                "define internal void @z200_dest_moreta_{}(ptr %value) {{\n",
+                index
+            ));
+            out.push_str(&format!(
+                "  call void @moreta_{}_{}(ptr %value)\n",
+                index,
+                ident(destructor)
+            ));
+            out.push_str(&format!(
+                "  call void @z200_drop_moreta_{}(ptr %value)\n",
+                index
+            ));
+            out.push_str("  ret void\n}\n\n");
+        }
+    }
+    Ok(())
 }
 
 fn emit_struct_drop_functions(
@@ -1023,6 +1350,7 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         }
         Type::PowerSet(_) => Ok(LlvmType::PowerSet),
         Type::Buffer { .. } => Ok(LlvmType::Buffer),
+        Type::Moreta(id) => Ok(LlvmType::Moreta(*id)),
         Type::Association => Ok(LlvmType::Association),
         Type::Access(access) => Ok(LlvmType::Access {
             indexed: access.indexed,
@@ -1130,6 +1458,25 @@ impl<'a> Generator<'a> {
                 continue;
             };
             for var in vars {
+                if let Some(global) = self.globals.get(&(self.module, var.name.clone())) {
+                    if let LlvmType::Moreta(id) = global.ty {
+                        let symbol = global.symbol.clone();
+                        self.initialize_moreta(&symbol, id)?;
+                        if let Some(args) = &var.constructor_args {
+                            if !args.is_empty() {
+                                self.call_moreta_constructor(&symbol, id, args)?;
+                            }
+                        }
+                        self.check_moreta_invariants(&symbol, id)?;
+                    }
+                }
+            }
+        }
+        for declaration in &module.declarations {
+            let Declaration::Var(vars) = declaration else {
+                continue;
+            };
+            for var in vars {
                 let Some(init) = &var.init else {
                     continue;
                 };
@@ -1196,6 +1543,210 @@ impl<'a> Generator<'a> {
         Ok(format!(
             "define internal void @run_module_{}() {{\n{}}}\n",
             self.module, self.body
+        ))
+    }
+
+    fn moreta_method(
+        &mut self,
+        id: crate::types::MoretaId,
+        proc_def: &ProcDef,
+        name: &str,
+    ) -> Result<String, String> {
+        let sig = self
+            .moreta_sigs
+            .get(&proc_def.span)
+            .cloned()
+            .ok_or_else(|| format!("llvm backend: missing method signature for `{name}`"))?;
+        self.return_label = self.new_label("ret");
+        self.result_kind = match &proc_def.result {
+            Some(mode) => {
+                let ty = resolve_mode(mode, self.module_modes, self.module)?;
+                match ty {
+                    Type::Int(kind) => Some(kind),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        let mut param_texts = vec!["ptr %self".to_owned()];
+        for (param, ty) in proc_def.params.iter().zip(&sig.params) {
+            let pointer = ty.is_array()
+                || param.passing != Passing::In
+                || matches!(ty, LlvmType::PowerSet)
+                || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?);
+            let text = if pointer { "ptr".to_owned() } else { ty.text() };
+            param_texts.push(format!("{} %arg_{}", text, ident(&param.name)));
+        }
+        let pointer_result = match sig.result {
+            Some(result) if result.is_array() => true,
+            Some(LlvmType::PowerSet) => true,
+            Some(result) if matches!(result, LlvmType::Struct(_)) => self.type_owns(result)?,
+            _ => false,
+        };
+        if pointer_result {
+            param_texts.insert(1, "ptr %arg_result".to_owned());
+        }
+        let params = param_texts.join(", ");
+        self.self_symbol = Some("%self".to_owned());
+        self.self_mode = Some(id);
+        self.line("entry:");
+        let body = self
+            .lowered
+            .bodies
+            .get(proc_def.span)
+            .ok_or_else(|| format!("llvm backend: missing body for method `{name}`"))?;
+        self.prepare_handlers(proc_def.span, body.as_slice())?;
+        let cleanup = self.cleanup_mark();
+        self.function_cleanup = Some(cleanup.clone());
+        self.scope_cleanup.push(cleanup.clone());
+        if let Some(result_ty) = sig.result {
+            if pointer_result {
+                self.result = Some(("%arg_result".to_owned(), result_ty));
+            } else {
+                let symbol = self.temp("result");
+                self.inst(&format!("{} = alloca {}", symbol, result_ty.text()));
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    result_ty.text(),
+                    zero(result_ty),
+                    symbol
+                ));
+                self.result = Some((symbol, result_ty));
+            }
+        }
+        for (param, ty) in proc_def.params.iter().zip(&sig.params) {
+            if ty.is_array()
+                || param.passing != Passing::In
+                || matches!(ty, LlvmType::PowerSet)
+                || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?)
+            {
+                let symbol = format!("%arg_{}", ident(&param.name));
+                let param_type = resolve_mode(&param.mode, self.module_modes, self.module)?;
+                match param_type {
+                    Type::Int(kind) => {
+                        self.int_kinds.insert(symbol.clone(), kind);
+                    }
+                    Type::Range { low, high } => {
+                        let low = i64::try_from(low).unwrap_or(i64::MIN);
+                        let high = i64::try_from(high).unwrap_or(i64::MAX);
+                        self.range_bounds.insert(symbol.clone(), (low, high));
+                    }
+                    _ => {}
+                }
+                self.scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(param.name.clone(), Local { symbol, ty: *ty });
+                continue;
+            }
+            let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
+            self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+            if *ty == LlvmType::Ptr {
+                self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
+                self.string_assign(&symbol, &format!("%arg_{}", ident(&param.name)));
+                self.string_slot_push(&symbol);
+            } else {
+                let mut value = Value {
+                    repr: format!("%arg_{}", ident(&param.name)),
+                    ty: *ty,
+                };
+                let param_type = resolve_mode(&param.mode, self.module_modes, self.module)?;
+                value = self.check_int_type(&param_type, value)?;
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    ty.text(),
+                    value.repr,
+                    symbol
+                ));
+            }
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(param.name.clone(), Local { symbol, ty: *ty });
+        }
+        self.locals(&proc_def.declarations)?;
+        let components = moreta_var_components(id, self.modes);
+        for (index, (component_name, component_type)) in components.iter().enumerate() {
+            let ty = llvm_type(component_type, self.modes)?;
+            if self.type_owns(ty)? && ty != LlvmType::Ptr {
+                return Err(format!(
+                    "llvm backend: owned component `{component_name}` is not supported in methods yet"
+                ));
+            }
+            let field = self.temp("self_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
+                field, id.0, index
+            ));
+            let symbol = self.temp(&format!("{}_value", ident(component_name)));
+            self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+            if ty == LlvmType::Ptr {
+                self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
+                let loaded = self.temp("self_string");
+                self.inst(&format!("{} = load ptr, ptr {}", loaded, field));
+                self.string_assign(&symbol, &loaded);
+                self.string_slot_push(&symbol);
+            } else {
+                let loaded = self.temp("self_value");
+                self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
+                self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, symbol));
+            }
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(component_name.clone(), Local { symbol, ty });
+        }
+        self.stmts(body.as_slice())?;
+        if !self.terminated {
+            self.cleanup_run(&cleanup);
+            self.br(&self.return_label.clone());
+        }
+        self.scope_cleanup.clear();
+        self.line(&format!("{}:", self.return_label));
+        for (index, (component_name, component_type)) in components.iter().enumerate() {
+            let ty = llvm_type(component_type, self.modes)?;
+            let field = self.temp("self_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
+                field, id.0, index
+            ));
+            let symbol = self
+                .find_local(component_name)
+                .map(|local| local.symbol)
+                .ok_or_else(|| "llvm backend: missing method component".to_owned())?;
+            let loaded = self.temp("self_commit");
+            self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), symbol));
+            if ty == LlvmType::Ptr {
+                self.string_assign(&field, &loaded);
+            } else {
+                self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, field));
+            }
+        }
+        self.restore_entry_handler();
+        match sig.result {
+            Some(_) if pointer_result => self.inst("ret void"),
+            Some(result_ty) => {
+                let (symbol, _) = self.result.clone().expect("result");
+                let value = self.temp("retval");
+                self.inst(&format!(
+                    "{} = load {}, ptr {}",
+                    value,
+                    result_ty.text(),
+                    symbol
+                ));
+                self.inst(&format!("ret {} {}", result_ty.text(), value));
+            }
+            None => self.inst("ret void"),
+        }
+        let return_text = match sig.result {
+            Some(_) if pointer_result => "void".to_owned(),
+            Some(result_ty) => result_ty.text(),
+            None => "void".to_owned(),
+        };
+        let symbol = format!("@moreta_{}_{}", id.0, ident(name));
+        Ok(format!(
+            "define internal {} {}({}) {{\n{}}}\n",
+            return_text, symbol, params, self.body
         ))
     }
 
@@ -1351,6 +1902,179 @@ impl<'a> Generator<'a> {
         ))
     }
 
+    fn call_moreta_constructor(
+        &mut self,
+        object: &str,
+        id: crate::types::MoretaId,
+        args: &[crate::ast::Expr],
+    ) -> Result<(), String> {
+        let Some((signature, span)) = self.modes.moreta_constructor(id) else {
+            return Err("llvm backend: module mode has no constructor".to_owned());
+        };
+        let symbol = self
+            .moreta_methods
+            .get(&span)
+            .cloned()
+            .ok_or_else(|| "llvm backend: missing constructor symbol".to_owned())?;
+        let mut lowered = vec![format!("ptr {}", object)];
+        for (arg, ty) in args.iter().zip(&signature.params) {
+            let expr = self
+                .lowered
+                .exprs
+                .get(arg.span())
+                .ok_or_else(|| "llvm backend: missing constructor argument".to_owned())?;
+            let ty = llvm_type(ty, self.modes)?;
+            let value = self.expr(&expr)?;
+            let value = self.convert(value, ty)?;
+            lowered.push(format!("{} {}", ty.text(), value.repr));
+        }
+        self.inst(&format!("call void {}({})", symbol, lowered.join(", ")));
+        Ok(())
+    }
+
+    fn check_moreta_invariants(
+        &mut self,
+        object: &str,
+        id: crate::types::MoretaId,
+    ) -> Result<(), String> {
+        let components = moreta_var_components(id, self.modes);
+        let mut pushed_scope = false;
+        for component in &components {
+            let _ = component;
+        }
+        let mut current = Some(id);
+        let mut chain = Vec::new();
+        while let Some(mode) = current {
+            chain.push(mode);
+            current = self.modes.get_moreta(mode).bases.first().copied();
+        }
+        for mode in chain.into_iter().rev() {
+            let Some(ast_expr) = self.moreta_invariants.get(&mode).cloned() else {
+                continue;
+            };
+            if !pushed_scope {
+                self.scopes.push(HashMap::new());
+                for (index, (name, component_type)) in
+                    moreta_var_components(id, self.modes).iter().enumerate()
+                {
+                    let ty = llvm_type(component_type, self.modes)?;
+                    let field = self.temp("invariant_field");
+                    self.inst(&format!(
+                        "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
+                        field, id.0, object, index
+                    ));
+                    self.scopes
+                        .last_mut()
+                        .expect("scope")
+                        .insert(name.clone(), Local { symbol: field, ty });
+                }
+                pushed_scope = true;
+            }
+            let expr = self
+                .lowered
+                .exprs
+                .get(ast_expr.span())
+                .ok_or_else(|| "llvm backend: missing invariant expression".to_owned())?;
+            let value = self.expr(&expr)?;
+            let value = self.convert(value, LlvmType::I1)?;
+            let ok = self.new_label("invariant_ok");
+            let fail = self.new_label("invariant_fail");
+            self.inst(&format!(
+                "br i1 {}, label %{}, label %{}",
+                value.repr, ok, fail
+            ));
+            self.terminated = true;
+            self.start_block(&fail);
+            let code = self.string_constant("INVFAIL");
+            let message = self.string_constant("module-mode invariant failed");
+            self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+            self.inst("unreachable");
+            self.terminated = true;
+            self.start_block(&ok);
+        }
+        if pushed_scope {
+            self.scopes.pop();
+        }
+        Ok(())
+    }
+
+    fn initialize_moreta(
+        &mut self,
+        object: &str,
+        id: crate::types::MoretaId,
+    ) -> Result<(), String> {
+        let components = moreta_var_components(id, self.modes);
+        self.scopes.push(HashMap::new());
+        for (index, (name, component_type)) in components.iter().enumerate() {
+            let ty = llvm_type(component_type, self.modes)?;
+            if matches!(ty, LlvmType::Moreta(_)) {
+                self.scopes.pop();
+                return Err(
+                    "llvm backend: nested module-mode component initializers are not supported yet"
+                        .to_owned(),
+                );
+            }
+            let field = self.temp("moreta_init_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
+                field, id.0, object, index
+            ));
+            self.scopes.last_mut().expect("scope").insert(
+                name.clone(),
+                Local {
+                    symbol: field.clone(),
+                    ty,
+                },
+            );
+            let Some(ast_expr) = self.moreta_inits.get(&(id, name.clone())).cloned() else {
+                continue;
+            };
+            let expr = self
+                .lowered
+                .exprs
+                .get(ast_expr.span())
+                .ok_or_else(|| "llvm backend: missing component initializer".to_owned())?;
+            match ty {
+                LlvmType::Ptr => {
+                    let value = self.expr(&expr)?;
+                    self.string_assign(&field, &value.repr);
+                }
+                LlvmType::Text { length, .. } => {
+                    let value = self.expr(&expr)?;
+                    self.text_assign(&field, length, &value)?;
+                }
+                LlvmType::PowerSet => {
+                    let value = self.expr(&expr)?;
+                    self.ps_assign(&field, &value)?;
+                }
+                LlvmType::Association => {
+                    let value = self.expr(&expr)?;
+                    self.assoc_assign(&field, &value)?;
+                }
+                LlvmType::Access { .. } => {
+                    let value = self.expr(&expr)?;
+                    self.access_assign(&field, &value)?;
+                }
+                LlvmType::Struct(_) if self.type_owns(ty)? => {
+                    self.store_owned_value(&field, ty, &expr)?;
+                }
+                _ => {
+                    let value = self.expr(&expr)?;
+                    let value = self.convert(value, ty)?;
+                    let value = self.check_int_type(component_type, value)?;
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        ty.text(),
+                        value.repr,
+                        field
+                    ));
+                }
+            }
+        }
+        self.scopes.pop();
+        Ok(())
+    }
+
     fn locals(&mut self, declarations: &[Declaration]) -> Result<(), String> {
         for declaration in declarations {
             let Declaration::Var(vars) = declaration else {
@@ -1387,6 +2111,16 @@ impl<'a> Generator<'a> {
                         "call void @z_cleanup_push(ptr @z_access_drop_slot, ptr {})",
                         symbol
                     ));
+                } else if let LlvmType::Moreta(id) = ty {
+                    let drop = if self.modes.moreta_destructor(id).is_some() {
+                        format!("@z200_dest_moreta_{}", id.0)
+                    } else {
+                        format!("@z200_drop_moreta_{}", id.0)
+                    };
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr {}, ptr {})",
+                        drop, symbol
+                    ));
                 } else if let LlvmType::Struct(id) = ty {
                     if self.type_owns(ty)? {
                         self.inst(&format!(
@@ -1407,6 +2141,15 @@ impl<'a> Generator<'a> {
                     if self.type_owns(LlvmType::Struct(id))? {
                         self.register_array_cleanup(&symbol, ArrayElement::Struct(id), len)?;
                     }
+                }
+                if let LlvmType::Moreta(id) = ty {
+                    self.initialize_moreta(&symbol, id)?;
+                    if let Some(args) = &var.constructor_args {
+                        if !args.is_empty() {
+                            self.call_moreta_constructor(&symbol, id, args)?;
+                        }
+                    }
+                    self.check_moreta_invariants(&symbol, id)?;
                 }
                 self.scopes.last_mut().expect("scope").insert(
                     var.name.clone(),
@@ -2740,28 +3483,52 @@ impl<'a> Generator<'a> {
         ty: LlvmType,
         field: &str,
     ) -> Result<(String, LlvmType), String> {
-        let LlvmType::Struct(id) = ty else {
-            return Err("llvm backend: field selection requires a structure".to_owned());
-        };
-        let mode = self.modes.get(id);
-        let Some((index, info)) = mode
-            .fields
-            .iter()
-            .enumerate()
-            .find(|(_, info)| info.name == field)
-        else {
-            return Err(format!(
-                "llvm backend: unknown field `{field}` in `{}`",
-                mode.name
-            ));
-        };
-        let field_ty = llvm_type(&info.ty, self.modes)?;
-        let result = self.temp("field_ptr");
-        self.inst(&format!(
-            "{} = getelementptr %struct.{}, ptr {}, i32 0, i32 {}",
-            result, id.0, pointer, index
-        ));
-        Ok((result, field_ty))
+        match ty {
+            LlvmType::Struct(id) => {
+                let mode = self.modes.get(id);
+                let Some((index, info)) = mode
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, info)| info.name == field)
+                else {
+                    return Err(format!(
+                        "llvm backend: unknown field `{field}` in `{}`",
+                        mode.name
+                    ));
+                };
+                let field_ty = llvm_type(&info.ty, self.modes)?;
+                let result = self.temp("field_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr %struct.{}, ptr {}, i32 0, i32 {}",
+                    result, id.0, pointer, index
+                ));
+                Ok((result, field_ty))
+            }
+            LlvmType::Moreta(id) => {
+                let components = moreta_var_components(id, self.modes);
+                let Some((index, (_, ty))) = components
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (name, _))| name == field)
+                else {
+                    return Err(format!(
+                        "llvm backend: unknown component `{field}` in `{}`",
+                        self.modes.get_moreta(id).name
+                    ));
+                };
+                let field_ty = llvm_type(ty, self.modes)?;
+                let result = self.temp("moreta_field_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
+                    result, id.0, pointer, index
+                ));
+                Ok((result, field_ty))
+            }
+            _ => {
+                Err("llvm backend: field selection requires a structure or module mode".to_owned())
+            }
+        }
     }
 
     fn materialize_slice(
@@ -4291,6 +5058,258 @@ impl<'a> Generator<'a> {
                     ty: LlvmType::PowerSet,
                 })
             }
+            ir::Expr::MethodCall {
+                object,
+                deref,
+                proc_span,
+                args,
+                passing,
+                ..
+            } => {
+                let (object_pointer, object_ty) = if object == "<self>" {
+                    let symbol = self
+                        .self_symbol
+                        .clone()
+                        .ok_or_else(|| "llvm backend: SELF outside a method".to_owned())?;
+                    let mode = self
+                        .self_mode
+                        .ok_or_else(|| "llvm backend: SELF outside a method".to_owned())?;
+                    (symbol, LlvmType::Moreta(mode))
+                } else if object == "<deref>" {
+                    let base = deref
+                        .as_ref()
+                        .ok_or_else(|| "llvm backend: method dereference is missing".to_owned())?;
+                    let reference = self.expr(base)?;
+                    if reference.ty != LlvmType::Ref {
+                        return Err("llvm backend: method call through a non-reference".to_owned());
+                    }
+                    let checked = self.temp("method_ref");
+                    self.inst(&format!(
+                        "{} = call ptr @z_check_ref(ptr {})",
+                        checked, reference.repr
+                    ));
+                    let ty = base
+                        .ty()
+                        .as_ref()
+                        .and_then(Self::ref_target_type)
+                        .ok_or_else(|| {
+                            "llvm backend: unsupported method reference target".to_owned()
+                        })?;
+                    (checked, ty)
+                } else {
+                    if deref.is_some() {
+                        return Err(
+                            "llvm backend: method calls through references are not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    let location = self.location(object)?;
+                    (location.symbol, location.ty)
+                };
+                let LlvmType::Moreta(_) = object_ty else {
+                    return Err(
+                        "llvm backend: method call requires a module-mode object".to_owned()
+                    );
+                };
+                let sig = self
+                    .moreta_sigs
+                    .get(proc_span)
+                    .cloned()
+                    .ok_or_else(|| "llvm backend: missing method signature".to_owned())?;
+                let symbol = self
+                    .moreta_methods
+                    .get(proc_span)
+                    .cloned()
+                    .ok_or_else(|| "llvm backend: missing method symbol".to_owned())?;
+                let result_slot = match sig.result {
+                    Some(result @ LlvmType::Array(element, len)) => {
+                        let slot = self.temp("array_result");
+                        self.inst(&format!("{} = alloca {}", slot, result.text()));
+                        self.inst(&format!(
+                            "store {} zeroinitializer, ptr {}",
+                            result.text(),
+                            slot
+                        ));
+                        self.register_array_cleanup(&slot, element, len)?;
+                        Some((slot, result))
+                    }
+                    Some(result @ LlvmType::PowerSet) => {
+                        let slot = self.temp("ps_result");
+                        self.inst(&format!("{} = alloca {}", slot, result.text()));
+                        self.inst(&format!(
+                            "store {} zeroinitializer, ptr {}",
+                            result.text(),
+                            slot
+                        ));
+                        self.inst(&format!(
+                            "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                            slot
+                        ));
+                        Some((slot, result))
+                    }
+                    Some(result @ LlvmType::Struct(id)) if self.type_owns(result)? => {
+                        let slot = self.temp("struct_result");
+                        self.inst(&format!("{} = alloca {}", slot, result.text()));
+                        self.inst(&format!(
+                            "store {} zeroinitializer, ptr {}",
+                            result.text(),
+                            slot
+                        ));
+                        self.inst(&format!(
+                            "call void @z_cleanup_push(ptr @z200_drop_struct_{}, ptr {})",
+                            id.0, slot
+                        ));
+                        Some((slot, result))
+                    }
+                    _ => None,
+                };
+                if let LlvmType::Moreta(mode) = object_ty {
+                    self.check_moreta_invariants(&object_pointer, mode)?;
+                }
+                let mut lowered = Vec::new();
+                lowered.push(format!("ptr {}", object_pointer));
+                if let Some((slot, _)) = &result_slot {
+                    lowered.push(format!("ptr {}", slot));
+                }
+                for ((arg, ty), passing) in args.iter().zip(&sig.params).zip(passing) {
+                    if let Some((element, len)) = ty.array_parts() {
+                        let value = self.array_value(arg, *ty)?;
+                        let data = match value.ty {
+                            LlvmType::Array(source_element, source_len) => {
+                                if source_element != element || source_len != len {
+                                    return Err(
+                                        "llvm backend: array argument mode mismatch".to_owned()
+                                    );
+                                }
+                                value.repr
+                            }
+                            LlvmType::Slice(source_element) => {
+                                if source_element != element {
+                                    return Err(
+                                        "llvm backend: array argument mode mismatch".to_owned()
+                                    );
+                                }
+                                let expected = len.to_string();
+                                self.slice_check_len(&value.repr, &expected)
+                            }
+                            _ => return Err("llvm backend: array argument expected".to_owned()),
+                        };
+                        lowered.push(format!("ptr {}", data));
+                        continue;
+                    }
+                    if *passing != Passing::In {
+                        let pointer = self.expr_location_pointer(arg)?;
+                        lowered.push(format!("ptr {}", pointer));
+                        continue;
+                    }
+                    if matches!(ty, LlvmType::PowerSet) {
+                        let value = self.expr(arg)?;
+                        lowered.push(format!("ptr {}", value.repr));
+                        continue;
+                    }
+                    if matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)? {
+                        let value = self.expr(arg)?;
+                        let value = self.convert(value, *ty)?;
+                        let slot = self.struct_value_pointer(value, *ty)?;
+                        lowered.push(format!("ptr {}", slot));
+                        continue;
+                    }
+                    let value = self.expr(arg)?;
+                    let value = self.convert(value, *ty)?;
+                    lowered.push(format!("{} {}", ty.text(), value.repr));
+                }
+                match sig.result {
+                    Some(result) if result_slot.is_some() => {
+                        self.inst(&format!("call void {}({})", symbol, lowered.join(", ")));
+                        if let LlvmType::Moreta(mode) = object_ty {
+                            self.check_moreta_invariants(&object_pointer, mode)?;
+                        }
+                        let (slot, _) = result_slot.clone().expect("result slot");
+                        if result.is_array() || result == LlvmType::PowerSet {
+                            Ok(Value {
+                                repr: slot,
+                                ty: result,
+                            })
+                        } else {
+                            let value = self.temp("struct_result_value");
+                            self.inst(&format!("{} = load {}, ptr {}", value, result.text(), slot));
+                            Ok(Value {
+                                repr: value,
+                                ty: result,
+                            })
+                        }
+                    }
+                    Some(result) => {
+                        let tmp = self.temp("call");
+                        self.inst(&format!(
+                            "{} = call {} {}({})",
+                            tmp,
+                            result.text(),
+                            symbol,
+                            lowered.join(", ")
+                        ));
+                        if let LlvmType::Moreta(mode) = object_ty {
+                            self.check_moreta_invariants(&object_pointer, mode)?;
+                        }
+                        if result == LlvmType::Ptr {
+                            Ok(self.own_string(tmp))
+                        } else {
+                            let value_ty = match result {
+                                LlvmType::Range { .. } => LlvmType::I64,
+                                ty => ty,
+                            };
+                            Ok(Value {
+                                repr: tmp,
+                                ty: value_ty,
+                            })
+                        }
+                    }
+                    None => {
+                        self.inst(&format!("call void {}({})", symbol, lowered.join(", ")));
+                        if let LlvmType::Moreta(mode) = object_ty {
+                            self.check_moreta_invariants(&object_pointer, mode)?;
+                        }
+                        Ok(Value {
+                            repr: "0".to_owned(),
+                            ty: LlvmType::I64,
+                        })
+                    }
+                }
+            }
+            ir::Expr::SelfField {
+                component, path, ..
+            } => {
+                let symbol = self
+                    .self_symbol
+                    .clone()
+                    .ok_or_else(|| "llvm backend: SELF field outside a method".to_owned())?;
+                let mode = self
+                    .self_mode
+                    .ok_or_else(|| "llvm backend: SELF field outside a method".to_owned())?;
+                let (mut pointer, mut ty) = if let Some(local) = self.find_local(component) {
+                    (local.symbol, local.ty)
+                } else {
+                    self.field_pointer_from(symbol, LlvmType::Moreta(mode), component)?
+                };
+                for field in path {
+                    let (next, next_ty) = self.field_pointer_from(pointer, ty, field)?;
+                    pointer = next;
+                    ty = next_ty;
+                }
+                if matches!(
+                    ty,
+                    LlvmType::Text { .. }
+                        | LlvmType::PowerSet
+                        | LlvmType::Association
+                        | LlvmType::Access { .. }
+                        | LlvmType::Moreta(_)
+                ) {
+                    return Ok(Value { repr: pointer, ty });
+                }
+                let tmp = self.temp("self_field_load");
+                self.inst(&format!("{} = load {}, ptr {}", tmp, ty.text(), pointer));
+                Ok(Value { repr: tmp, ty })
+            }
             ir::Expr::Association {
                 op,
                 first,
@@ -5725,6 +6744,12 @@ impl<'a> Generator<'a> {
                                     .to_owned(),
                             )
                         }
+                        LlvmType::Moreta(_) => {
+                            return Err(
+                                "llvm backend: module-mode objects cannot be written with WRITE/WRITELINE"
+                                    .to_owned(),
+                            )
+                        }
                         LlvmType::Text { .. } => {
                             let view = self.temp("text_view");
                             self.inst(&format!(
@@ -5969,7 +6994,8 @@ impl<'a> Generator<'a> {
             | LlvmType::Text { .. }
             | LlvmType::PowerSet
             | LlvmType::Association
-            | LlvmType::Access { .. } => Ok(true),
+            | LlvmType::Access { .. }
+            | LlvmType::Moreta(_) => Ok(true),
             LlvmType::Struct(id) => {
                 for field in &self.modes.get(id).fields {
                     let field_ty = llvm_type(&field.ty, self.modes)?;
@@ -6431,6 +7457,7 @@ impl<'a> Generator<'a> {
                 high: access.index.map(|index| index.high).unwrap_or(0),
             }),
             Type::Ref(RefTarget::Association) => Some(LlvmType::Association),
+            Type::Ref(RefTarget::Moreta(id)) => Some(LlvmType::Moreta(*id)),
             _ => None,
         }
     }
@@ -6601,7 +7628,8 @@ fn zero(ty: LlvmType) -> String {
         | LlvmType::Text { .. }
         | LlvmType::PowerSet
         | LlvmType::Association
-        | LlvmType::Access { .. } => "zeroinitializer".to_owned(),
+        | LlvmType::Access { .. }
+        | LlvmType::Moreta(_) => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
         LlvmType::Buffer => "0".to_owned(),
     }

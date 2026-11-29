@@ -5051,6 +5051,127 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_moreta_objects() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-moreta");
+    let package = "llvmmoreta";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL destroyed INT := 0;
+  DCL log INT := 0;
+
+  NEWMODE Base = MODULE SPEC
+    DCL value INT;
+  END Base;
+
+  NEWMODE Base = MODULE BODY
+    DCL value INT INIT := 4;
+    BaseInc: PROC (n INT) RETURNS (INT);
+      value := value + n;
+      RETURN value;
+    END BaseInc;
+  END Base;
+
+  NEWMODE Derived = MODULE BODY BASED_ON Base
+    DCL extra INT INIT := value + 1;
+    Total: PROC () RETURNS (INT);
+      RETURN value + extra;
+    END Total;
+  END Derived;
+
+  NEWMODE Checked = MODULE BODY
+    DCL value INT INIT := 1;
+
+    Init: PROC (n INT) CONSTR;
+      value := n;
+    END Init;
+
+    Fin: PROC () DESTR;
+      destroyed := destroyed + 1;
+    END Fin;
+
+    Add: PROC (n INT) RETURNS (INT);
+      SELF.value := SELF.value + n;
+      RETURN SELF.value;
+    END Add;
+
+    Set: PROC (n INT);
+      value := n;
+    END Set;
+
+    INVARIANT value >= 0
+  END Checked;
+
+  DCL d Derived;
+  DCL c Checked (3);
+
+  ASSERT d.value = 4;
+  ASSERT d.extra = 5;
+  ASSERT d.BaseInc(1) = 5;
+  ASSERT d.Total() = 10;
+
+  ASSERT c.value = 3;
+  ASSERT c.Add(2) = 5;
+  ASSERT c.value = 5;
+
+  BEGIN
+    c.Set(-1);
+  END
+  ON (INVFAIL):
+    log := 1;
+  END;
+  ASSERT log = 1;
+
+  WRITELINE("llvm moreta ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm moreta ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

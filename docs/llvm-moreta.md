@@ -1,7 +1,8 @@
 # LLVM backend: module modes and moreta dispatch design
 
-Status: **design only**. This note defines how the LLVM backend should lower
-module-mode (moreta) objects and static method calls. The interpreter and C
+Status: **phase 1 implemented**. Static module-body objects, inheritance,
+initializers, constructors, destructors, methods, `SELF`, and invariants are
+lowered by the LLVM backend. Phase 2 items below remain. The interpreter and C
 backend remain the semantic references.
 
 ## Current state
@@ -32,7 +33,7 @@ inheritance, constructors, destructors, invariants, `SELF`, and base calls.
   `MoretaMode.components` order.
 - Module-level mode objects and their execution order.
 
-### Phase 2
+### Phase 2 (remaining)
 
 - `ASSIGNABLE` whole-object assignment.
 - `Base!Method(object, ...)` calls.

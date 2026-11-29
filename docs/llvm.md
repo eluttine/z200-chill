@@ -99,6 +99,15 @@ backend.
   - `POWERSET` parameters and results,
   - arrays of powersets, including whole-array copy, element assignment,
     equality, and per-element cleanup,
+- module-mode (moreta) objects, phase 1:
+  - `MODULE BODY` and SPEC/BODY paired modes,
+  - flattened base-first inheritance layouts,
+  - variable components with initializers,
+  - static method calls with copy-in/copy-out,
+  - constructors and destructors for declared objects,
+  - `SELF` field access and sibling calls,
+  - invariants raising `INVFAIL`,
+  - see [llvm-moreta.md](llvm-moreta.md),
 - associations and access modes:
   - `ASSOCIATION` and `ACCESS [(index)] mode` declarations, assignment, cleanup,
     and parameters,
@@ -132,8 +141,9 @@ procedures, and local declaration structure.
   and slices
 - moreta/module objects, dynamic module dispatch, and cross-package grants beyond
   linked `SEIZE` variables and procedures
-- moreta/module-mode objects (design: [llvm-moreta.md](llvm-moreta.md)),
-  generics, processes, signals, timing, and concurrency
+- `REGION`/`TASK` objects, heap-allocated moreta objects (`ALLOCATE`), nested
+  mode components, base-mode calls, generics, processes, signals, timing, and
+  concurrency
 - `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)
 
 Unsupported constructs return a diagnostic containing the backend name and the
