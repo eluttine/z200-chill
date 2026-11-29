@@ -11,26 +11,19 @@ Branch: `0.3-dev`
 5. Finish the concurrent region workload semantics.
 6. Performance and debug metadata after the feature surface stabilizes.
 
-## Immediate known issue
+## Resolved issue
 
-`corrected/all-examples.ch` still fails immediately with:
+`corrected/all-examples.ch` no longer fails with `use of undefined value Stack`.
 
-```text
-use of undefined value `Stack`
-```
+The cause was process-name lookup: `START Producer()` searched all modules in reverse
+order, so duplicate process names in later modules shadowed the current module's
+process. `MainProgram4` could start `MainProgram5`'s process before that module's
+objects were initialized. Process lookup now prefers the active module scope.
 
-A finite reproduction with both `MainProgram4` and `MainProgram5` present fails
-similarly. Removing either main program allows the other to run indefinitely.
+`tests/run_ok/process_names_are_module_scoped.ch` covers this.
 
-Debugging shows:
-
-- `RegionStackWithTopMode2` object creation initializes inherited `Stack` to
-  `Ref(None)`,
-- by the first region method call on that object, the component is `Undefined`,
-- no method-state commit changed `Stack` from `Ref(None)` to `Undefined`.
-
-The next investigation is the lifetime/ownership of inherited object state between
-object creation and the first method call when both region workloads are present.
+The infinite example now runs without the former state error; terminating and validating
+the unbounded concurrent workloads remains future concurrency work.
 
 ## Constraints
 

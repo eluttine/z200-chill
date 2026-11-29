@@ -7608,12 +7608,8 @@ impl<'a> Interpreter<'a> {
                 return Some(*process_ref);
             }
         }
-        for scope in self.modules.iter().rev() {
-            if let Some(process_ref) = scope.processes.get(name) {
-                return Some(*process_ref);
-            }
-        }
-        None
+        let scope = self.active_module_scope()?;
+        scope.processes.get(name).copied()
     }
 
     fn fork_for_process(&self, module: usize, scope_key: Option<Span>) -> Interpreter<'a> {

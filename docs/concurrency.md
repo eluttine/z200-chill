@@ -11,6 +11,8 @@
 - Shared module-level locations across process activations.
 - Shared reference-allocation storage, so references and allocated objects created in one
   process remain valid in another.
+- Process names resolve in the active module scope, so duplicate process names in
+  different modules do not shadow one another.
 - Per-process locals, parameters, and interpreter state.
 - Process `ON` handlers.
 - `EVENT` and `EVENT(n)` modes.
