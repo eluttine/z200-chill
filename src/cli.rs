@@ -149,7 +149,7 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
         let compiler = std::env::var("Z200C_LLVM_CC")
             .or_else(|_| std::env::var("CLANG"))
             .unwrap_or_else(|_| "clang".to_owned());
-        let optimization = std::env::var("Z200C_LLVM_OPT").unwrap_or_else(|_| "-O0".to_owned());
+        let optimization = std::env::var("Z200C_LLVM_OPT").unwrap_or_else(|_| "-O2".to_owned());
         let output = std::process::Command::new(&compiler)
             .arg(optimization)
             .arg("-o")

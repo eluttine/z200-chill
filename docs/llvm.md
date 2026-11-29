@@ -4,9 +4,10 @@
 `target/z200c/<package>-llvm`. The default `z200c compile [path]` still uses the C
 backend.
 
-LLVM compilation defaults to `-O0`; set `Z200C_LLVM_OPT` to override it. Large
-handler-heavy programs currently trigger a clang optimization hang at `-O1`/`-O2`,
-so `-O0` is the safe preview default.
+LLVM compilation defaults to `-O2`; set `Z200C_LLVM_OPT` to override it. A
+previous `-O1`/`-O2` hang came from copying large array components by value in
+moreta methods; method array components are now aliased to the object storage, so
+optimized builds are fast again.
 
 ## Current scope
 

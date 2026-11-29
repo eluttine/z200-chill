@@ -2137,6 +2137,9 @@ impl<'a> Generator<'a> {
                 continue;
             };
             let ty = local.ty;
+            if ty.is_array() {
+                continue;
+            }
             let field = self.temp("commit_field");
             self.inst(&format!(
                 "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
@@ -2169,6 +2172,9 @@ impl<'a> Generator<'a> {
                 continue;
             };
             let ty = local.ty;
+            if ty.is_array() {
+                continue;
+            }
             let field = self.temp("reload_field");
             self.inst(&format!(
                 "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
@@ -2377,6 +2383,16 @@ impl<'a> Generator<'a> {
                 "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
                 field, id.0, index
             ));
+            if ty.is_array() {
+                self.scopes.last_mut().expect("scope").insert(
+                    component_name.clone(),
+                    Local {
+                        symbol: field.clone(),
+                        ty,
+                    },
+                );
+                continue;
+            }
             let symbol = self.temp(&format!("{}_value", ident(component_name)));
             self.inst(&format!("{} = alloca {}", symbol, ty.text()));
             if ty == LlvmType::Ptr {
@@ -2404,6 +2420,9 @@ impl<'a> Generator<'a> {
         self.line(&format!("{}:", self.return_label));
         for (index, (component_name, component_type)) in components.iter().enumerate() {
             let ty = llvm_type(component_type, self.modes)?;
+            if ty.is_array() {
+                continue;
+            }
             let field = self.temp("self_field");
             self.inst(&format!(
                 "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
@@ -2738,6 +2757,9 @@ impl<'a> Generator<'a> {
                 continue;
             };
             let ty = llvm_type(component_type, self.modes)?;
+            if ty.is_array() {
+                continue;
+            }
             let field = self.temp("self_refresh_field");
             self.inst(&format!(
                 "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
