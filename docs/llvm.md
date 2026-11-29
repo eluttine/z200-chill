@@ -132,7 +132,8 @@ procedures, and local declaration structure.
   and slices
 - moreta/module objects, dynamic module dispatch, and cross-package grants beyond
   linked `SEIZE` variables and procedures
-- moreta, generics, processes, signals, timing, and concurrency
+- moreta/module-mode objects (design: [llvm-moreta.md](llvm-moreta.md)),
+  generics, processes, signals, timing, and concurrency
 - `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)
 
 Unsupported constructs return a diagnostic containing the backend name and the

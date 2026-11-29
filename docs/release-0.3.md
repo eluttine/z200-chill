@@ -11,7 +11,9 @@ Branch: `0.3-dev`
    editing, and io-control codes. Text associations and wide text remain. See
    [llvm-text.md](llvm-text.md).
 3. LLVM module/package linking and `GRANT`/`SEIZE`.
-4. Native base-mode and moreta dispatch in LLVM.
+4. Native base-mode and moreta dispatch in LLVM. Design drafted in
+   [llvm-moreta.md](llvm-moreta.md); implementation starts with static
+   module-body objects.
 5. Finish the concurrent region workload semantics.
 6. Performance and debug metadata after the feature surface stabilizes.
 
