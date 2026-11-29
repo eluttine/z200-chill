@@ -5743,6 +5743,117 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_signals() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-signals");
+    let package = "llvmsignals";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  SIGNAL go = (INT), ping, never_signal;
+
+  DCL got INT INIT := 0;
+  DCL after INT INIT := 0;
+  DCL else_value INT INIT := 0;
+  DCL timed INT INIT := 0;
+  DCL never EVENT;
+
+  Receiver: PROCESS ();
+    RECEIVE CASE
+      (go IN n):
+        got := n;
+        ASSERT got = 42;
+      (ping):
+        got := 1;
+    ESAC;
+
+    RECEIVE CASE
+      (ping):
+        after := 100;
+    ESAC;
+
+    RECEIVE CASE
+      (never_signal):
+        else_value := 1;
+      ELSE
+        else_value := 2;
+    ESAC;
+    ASSERT else_value = 2;
+  END Receiver;
+
+  Sender: PROCESS ();
+    SEND go(42);
+    SEND ping;
+  END Sender;
+
+  TimedReceive: PROCESS ();
+    AFTER MILLISECS(5) DELAY IN
+      RECEIVE CASE
+        (never_signal):
+          timed := 99;
+      ESAC;
+    TIMEOUT
+      timed := 3;
+    END;
+    ASSERT timed = 3;
+  END TimedReceive;
+
+  START Receiver();
+  START Sender();
+  START TimedReceive();
+
+  WRITELINE("llvm signals ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_VIRTUAL_TIME", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm signals ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

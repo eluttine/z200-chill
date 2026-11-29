@@ -218,7 +218,28 @@ typedef struct ZWaitGroup {
     int timed_out;
     int64_t deadline;
     ZTimer *timer;
+    int64_t *values;
+    int64_t max_values;
+    int64_t value_count;
 } ZWaitGroup;
+
+typedef struct ZSignalWaiter {
+    ZWaitGroup *group;
+    int32_t index;
+    int32_t has_target;
+    ZProcess *target;
+    struct ZSignalWaiter *next;
+} ZSignalWaiter;
+
+struct ZSignalMessage {
+    int64_t *values;
+    int64_t count;
+    int64_t priority;
+    uint64_t sequence;
+    int32_t has_target;
+    ZProcess *target;
+    ZSignalMessage *next;
+};
 
 struct ZEventWaiter {
     ZWaitGroup *group;
@@ -595,6 +616,140 @@ int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority) {
     }
     for (int64_t index = 0; index < count; index++) {
         z_event_wait_remove(events[index], &group);
+    }
+    z_timer_cancel(&group);
+    return group.timed_out ? -1 : group.index;
+}
+
+static void z_signal_copy_values(ZWaitGroup *group, const int64_t *values, int64_t count) {
+    int64_t limit = count < group->max_values ? count : group->max_values;
+    for (int64_t index = 0; index < limit; index++) {
+        group->values[index] = values[index];
+    }
+    group->value_count = limit;
+}
+
+void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProcess *target, int64_t priority) {
+    ZSignalWaiter *best = NULL;
+    ZSignalWaiter *cursor = signal->waiters;
+    while (cursor != NULL) {
+        if (!cursor->group->done
+            && (!cursor->has_target || cursor->target == target)) {
+            if (best == NULL || cursor->index < best->index) {
+                best = cursor;
+            }
+        }
+        cursor = cursor->next;
+    }
+    if (best != NULL) {
+        best->group->done = 1;
+        best->group->index = best->index;
+        z_signal_copy_values(best->group, values, count);
+        if (best->group->process != NULL) {
+            z_ready_push(best->group->process);
+        } else {
+            z_main_woken = 1;
+        }
+        return;
+    }
+    ZSignalMessage *message = (ZSignalMessage *)calloc(1, sizeof(ZSignalMessage));
+    if (message == NULL) {
+        z_fail("STORAGE", "out of memory queuing a signal");
+    }
+    if (count > 0) {
+        message->values = (int64_t *)malloc(sizeof(int64_t) * (size_t)count);
+        if (message->values == NULL) {
+            z_fail("STORAGE", "out of memory copying signal values");
+        }
+        memcpy(message->values, values, sizeof(int64_t) * (size_t)count);
+    }
+    message->count = count;
+    message->priority = priority;
+    message->sequence = z_waiter_sequence++;
+    message->has_target = target != NULL;
+    message->target = target;
+    ZSignalMessage **tail = &signal->pending;
+    while (*tail != NULL) {
+        tail = &(*tail)->next;
+    }
+    *tail = message;
+}
+
+static void z_signal_remove_waiter(ZSignal *signal, ZWaitGroup *group) {
+    ZSignalWaiter **cursor = &signal->waiters;
+    while (*cursor != NULL) {
+        ZSignalWaiter *waiter = *cursor;
+        if (waiter->group == group) {
+            *cursor = waiter->next;
+            free(waiter);
+            return;
+        }
+        cursor = &waiter->next;
+    }
+}
+
+int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max_values, int block) {
+    ZProcess *process = z_current_process;
+    for (int64_t index = 0; index < count; index++) {
+        ZSignal *signal = signals[index];
+        ZSignalMessage **cursor = &signal->pending;
+        while (*cursor != NULL) {
+            ZSignalMessage *message = *cursor;
+            if (!message->has_target || message->target == process) {
+                *cursor = message->next;
+                int64_t limit = message->count < max_values ? message->count : max_values;
+                for (int64_t value = 0; value < limit; value++) {
+                    values[value] = message->values[value];
+                }
+                free(message->values);
+                free(message);
+                return (int32_t)index;
+            }
+            cursor = &message->next;
+        }
+    }
+    if (!block) {
+        return -1;
+    }
+    ZWaitGroup group;
+    group.process = process;
+    group.index = -1;
+    group.done = 0;
+    group.timed_out = 0;
+    group.deadline = z_current_deadline();
+    group.timer = NULL;
+    group.values = values;
+    group.max_values = max_values;
+    group.value_count = 0;
+    z_timer_register(&group, group.deadline);
+    for (int64_t index = 0; index < count; index++) {
+        ZSignalWaiter *waiter = (ZSignalWaiter *)calloc(1, sizeof(ZSignalWaiter));
+        if (waiter == NULL) {
+            z_fail("STORAGE", "out of memory waiting for a signal");
+        }
+        waiter->group = &group;
+        waiter->index = (int32_t)index;
+        waiter->has_target = 0;
+        waiter->target = NULL;
+        waiter->next = signals[index]->waiters;
+        signals[index]->waiters = waiter;
+    }
+    if (process == NULL) {
+        while (!group.done) {
+            z_runtime_pump();
+            z_timer_expire(z_now_ms());
+            if (!group.done) {
+                struct timespec sleep_for = {0, 1000000};
+                nanosleep(&sleep_for, NULL);
+            }
+        }
+    } else {
+        while (!group.done) {
+            z_wait_process();
+        }
+    }
+    for (int64_t index = 0; index < count; index++) {
+        z_signal_remove_waiter(signals[index], &group);
     }
     z_timer_cancel(&group);
     return group.timed_out ? -1 : group.index;

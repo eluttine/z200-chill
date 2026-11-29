@@ -473,6 +473,12 @@ int z_slice_equal_text(
 
 typedef struct ZProcess ZProcess;
 typedef struct ZEventWaiter ZEventWaiter;
+typedef struct ZSignalMessage ZSignalMessage;
+typedef struct ZSignal {
+    ZSignalMessage *pending;
+    struct ZSignalWaiter *waiters;
+} ZSignal;
+
 typedef struct ZEvent {
     ZEventWaiter *waiters;
     int64_t length;
@@ -498,6 +504,8 @@ int32_t z_event_wait(ZEvent *event, int64_t priority);
 void z_event_continue(ZEvent *event);
 int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority);
 int32_t z_event_timed_out(void);
+void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProcess *target, int64_t priority);
+int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max_values, int block);
 
 const char *z_exception_current(void);
 ZHandler *z_handler_current(void);

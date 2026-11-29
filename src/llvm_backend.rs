@@ -169,6 +169,8 @@ struct Generator<'a> {
     globals: &'a HashMap<(usize, String), Global>,
     procs: &'a HashMap<(usize, String), ProcSig>,
     processes: &'a HashMap<(usize, String), ProcessSig>,
+    signals: &'a HashMap<(usize, String), String>,
+    signal_types: &'a HashMap<(usize, String), Vec<Type>>,
     in_process: bool,
     moreta_methods: &'a HashMap<crate::lexer::Span, String>,
     moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
@@ -223,6 +225,7 @@ pub fn generate(
     out.push_str("%ZPowerSet = type { ptr, i64 }\n");
     out.push_str("%ZAssociation = type { ptr, i32, i32, i32 }\n");
     out.push_str("%ZEvent = type { ptr, i64, i64 }\n");
+    out.push_str("%ZSignal = type { ptr, ptr }\n");
     out.push_str("%ZPSRange = type { i64, i64 }\n\n");
     out.push_str("declare i32 @puts(ptr)\n");
     out.push_str("declare i32 @printf(ptr, ...)\n");
@@ -236,6 +239,8 @@ pub fn generate(
     out.push_str("declare void @z_event_wait(ptr, i64)\n");
     out.push_str("declare void @z_event_continue(ptr)\n");
     out.push_str("declare i32 @z_delay_case(ptr, i64, i64)\n");
+    out.push_str("declare void @z_signal_send(ptr, ptr, i64, ptr, i64)\n");
+    out.push_str("declare i32 @z_receive(ptr, i64, ptr, i64, i32)\n");
     out.push_str("declare void @z_deadline_push(i64)\n");
     out.push_str("declare void @z_deadline_pop()\n");
     out.push_str("declare void @z_sleep_ms(i64)\n");
@@ -359,6 +364,26 @@ pub fn generate(
         .enumerate()
         .filter(|(_, module)| !module.kind.is_spec())
         .collect::<Vec<_>>();
+
+    let mut signals = HashMap::new();
+    let mut signal_types = HashMap::new();
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            if let Declaration::Signal(definitions) = declaration {
+                for signal in definitions {
+                    signals.insert(
+                        (*index, signal.name.clone()),
+                        format!("@signal_{}_{}", index, ident(&signal.name)),
+                    );
+                    let mut types = Vec::new();
+                    for mode in &signal.modes {
+                        types.push(resolve_mode(mode, module_modes, *index)?);
+                    }
+                    signal_types.insert((*index, signal.name.clone()), types);
+                }
+            }
+        }
+    }
 
     let mut process_defs = HashMap::new();
     for (index, module) in &modules {
@@ -540,6 +565,14 @@ pub fn generate(
         }
     }
 
+    for symbol in signals.values() {
+        out.push_str(&format!(
+            "{} = internal global %ZSignal zeroinitializer\n",
+            symbol
+        ));
+    }
+    out.push('\n');
+
     let mut strings = Vec::new();
     for (index, module) in &modules {
         for declaration in &module.declarations {
@@ -579,6 +612,8 @@ pub fn generate(
                     globals: &globals,
                     procs: &procs,
                     processes: &processes,
+                    signals: &signals,
+                    signal_types: &signal_types,
                     in_process: false,
                     moreta_methods: &moreta_methods,
                     moreta_sigs: &moreta_sigs,
@@ -633,6 +668,8 @@ pub fn generate(
                 globals: &globals,
                 procs: &procs,
                 processes: &processes,
+                signals: &signals,
+                signal_types: &signal_types,
                 in_process: false,
                 moreta_methods: &moreta_methods,
                 moreta_sigs: &moreta_sigs,
@@ -679,6 +716,8 @@ pub fn generate(
             globals: &globals,
             procs: &procs,
             processes: &processes,
+            signals: &signals,
+            signal_types: &signal_types,
             in_process: false,
             moreta_methods: &moreta_methods,
             moreta_sigs: &moreta_sigs,
@@ -720,6 +759,8 @@ pub fn generate(
             globals: &globals,
             procs: &procs,
             processes: &processes,
+            signals: &signals,
+            signal_types: &signal_types,
             in_process: false,
             moreta_methods: &moreta_methods,
             moreta_sigs: &moreta_sigs,
@@ -3513,6 +3554,233 @@ impl<'a> Generator<'a> {
                     self.br(&start);
                 }
                 self.break_labels.pop();
+                self.start_block(&end);
+            }
+            Stmt::Send {
+                signal,
+                values,
+                target,
+                priority,
+                ..
+            } => {
+                if target.is_some() {
+                    return Err("llvm backend: targeted SEND is not supported yet".to_owned());
+                }
+                let symbol = self
+                    .signals
+                    .get(&(self.module, signal.clone()))
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!("llvm backend: signal/buffer send `{signal}` is not supported yet")
+                    })?;
+                let count = values.len();
+                let array = self.temp("signal_values");
+                if count == 0 {
+                    self.inst(&format!("{} = alloca i64", array));
+                } else {
+                    self.inst(&format!("{} = alloca [{} x i64]", array, count));
+                    for (index, value) in values.iter().enumerate() {
+                        let value = self.expr(value)?;
+                        let value = self.convert(value, LlvmType::I64)?;
+                        let slot = self.temp("signal_value_slot");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x i64], ptr {}, i64 0, i64 {}",
+                            slot, count, array, index
+                        ));
+                        self.inst(&format!("store i64 {}, ptr {}", value.repr, slot));
+                    }
+                }
+                let data = self.temp("signal_values_data");
+                self.inst(&format!(
+                    "{} = getelementptr [{} x i64], ptr {}, i64 0, i64 0",
+                    data,
+                    count.max(1),
+                    array
+                ));
+                let priority = match priority {
+                    Some(priority) => {
+                        let value = self.expr(priority)?;
+                        self.convert(value, LlvmType::I64)?.repr
+                    }
+                    None => "0".to_owned(),
+                };
+                self.inst(&format!(
+                    "call void @z_signal_send(ptr {}, ptr {}, i64 {}, ptr null, i64 {})",
+                    symbol, data, count, priority
+                ));
+            }
+            Stmt::ReceiveCase {
+                set,
+                alternatives,
+                else_actions,
+                ..
+            } => {
+                if set.is_some() {
+                    return Err("llvm backend: RECEIVE CASE SET is not supported yet".to_owned());
+                }
+                let count = alternatives.len();
+                let signals = self.temp("receive_signals");
+                if count == 0 {
+                    self.inst(&format!("{} = alloca ptr", signals));
+                } else {
+                    self.inst(&format!("{} = alloca [{} x ptr]", signals, count));
+                    for (index, alternative) in alternatives.iter().enumerate() {
+                        let symbol = self
+                            .signals
+                            .get(&(self.module, alternative.signal.clone()))
+                            .cloned()
+                            .ok_or_else(|| {
+                                format!("llvm backend: unknown signal `{}`", alternative.signal)
+                            })?;
+                        let slot = self.temp("receive_signal_slot");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x ptr], ptr {}, i64 0, i64 {}",
+                            slot, count, signals, index
+                        ));
+                        self.inst(&format!("store ptr {}, ptr {}", symbol, slot));
+                    }
+                }
+                let data = self.temp("receive_signals_data");
+                self.inst(&format!(
+                    "{} = getelementptr [{} x ptr], ptr {}, i64 0, i64 0",
+                    data,
+                    count.max(1),
+                    signals
+                ));
+                let max_values = alternatives
+                    .iter()
+                    .map(|alternative| alternative.bindings.len())
+                    .max()
+                    .unwrap_or(0);
+                let values = self.temp("receive_values");
+                self.inst(&format!(
+                    "{} = alloca [{} x i64]",
+                    values,
+                    max_values.max(1)
+                ));
+                let block = if else_actions.is_some() { 0 } else { 1 };
+                let selected = self.temp("receive_selected");
+                self.inst(&format!(
+                    "{} = call i32 @z_receive(ptr {}, i64 {}, ptr {}, i64 {}, i32 {})",
+                    selected, data, count, values, max_values, block
+                ));
+                let end = self.new_label("receive_end");
+                if else_actions.is_none() {
+                    let timeout = self.new_label("receive_timeout");
+                    let ready = self.new_label("receive_ready");
+                    let expired = self.temp("receive_expired");
+                    self.inst(&format!("{} = icmp slt i32 {}, 0", expired, selected));
+                    self.inst(&format!(
+                        "br i1 {}, label %{}, label %{}",
+                        expired, timeout, ready
+                    ));
+                    self.terminated = true;
+                    self.start_block(&timeout);
+                    let name = self.string_constant("Z200_TIMEOUT");
+                    self.inst(&format!("call void @z_throw(ptr {})", name));
+                    self.inst("unreachable");
+                    self.terminated = true;
+                    self.start_block(&ready);
+                }
+                let mut dispatch = false;
+                if else_actions.is_some() {
+                    let else_label = self.new_label("receive_else");
+                    let no_message = self.temp("receive_empty");
+                    self.inst(&format!("{} = icmp slt i32 {}, 0", no_message, selected));
+                    let ready = self.new_label("receive_ready");
+                    self.inst(&format!(
+                        "br i1 {}, label %{}, label %{}",
+                        no_message, else_label, ready
+                    ));
+                    self.terminated = true;
+                    self.start_block(&else_label);
+                    self.stmts(else_actions.as_ref().expect("else actions"))?;
+                    if !self.terminated {
+                        self.br(&end);
+                    }
+                    self.start_block(&ready);
+                    dispatch = true;
+                }
+                let _ = dispatch;
+                for (index, alternative) in alternatives.iter().enumerate() {
+                    let next = self.new_label("receive_next");
+                    let body = self.new_label("receive_body");
+                    let condition = self.temp("receive_match");
+                    self.inst(&format!(
+                        "{} = icmp eq i32 {}, {}",
+                        condition, selected, index
+                    ));
+                    self.inst(&format!(
+                        "br i1 {}, label %{}, label %{}",
+                        condition, body, next
+                    ));
+                    self.terminated = true;
+                    self.start_block(&body);
+                    let binding_types = self
+                        .signal_types
+                        .get(&(self.module, alternative.signal.clone()))
+                        .cloned()
+                        .ok_or_else(|| {
+                            format!("llvm backend: unknown signal `{}`", alternative.signal)
+                        })?;
+                    self.scopes.push(HashMap::new());
+                    for (position, binding) in alternative.bindings.iter().enumerate() {
+                        let ty = binding_types
+                            .get(position)
+                            .copied()
+                            .map(|ty| llvm_type(&ty, self.modes))
+                            .transpose()?
+                            .ok_or_else(|| {
+                                "llvm backend: signal binding mode mismatch".to_owned()
+                            })?;
+                        let slot = self.temp("receive_value_slot");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x i64], ptr {}, i64 0, i64 {}",
+                            slot,
+                            max_values.max(1),
+                            values,
+                            position
+                        ));
+                        let loaded = self.temp("receive_value");
+                        self.inst(&format!("{} = load i64, ptr {}", loaded, slot));
+                        let local = self.temp(&format!("{}_addr", ident(binding)));
+                        self.inst(&format!("{} = alloca {}", local, ty.text()));
+                        match ty {
+                            LlvmType::Ptr => {
+                                return Err(
+                                    "llvm backend: string-valued signal bindings are not supported yet"
+                                        .to_owned(),
+                                );
+                            }
+                            _ => {
+                                let value = self.convert(
+                                    Value {
+                                        repr: loaded,
+                                        ty: LlvmType::I64,
+                                    },
+                                    ty,
+                                )?;
+                                self.inst(&format!(
+                                    "store {} {}, ptr {}",
+                                    ty.text(),
+                                    value.repr,
+                                    local
+                                ));
+                            }
+                        }
+                        self.scopes
+                            .last_mut()
+                            .expect("scope")
+                            .insert(binding.clone(), Local { symbol: local, ty });
+                    }
+                    self.stmts(&alternative.actions)?;
+                    self.scopes.pop();
+                    if !self.terminated {
+                        self.br(&end);
+                    }
+                    self.start_block(&next);
+                }
+                self.br(&end);
                 self.start_block(&end);
             }
             Stmt::Delay {
