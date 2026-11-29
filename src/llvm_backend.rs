@@ -41,11 +41,19 @@ enum LlvmType {
     Double,
     Ptr,
     Ref,
-    Range { low: i128, high: i128 },
+    Range {
+        low: i128,
+        high: i128,
+    },
     Struct(ModeId),
     Array(ArrayElement, usize),
     Slice(ArrayElement),
-    Text(usize),
+    Text {
+        length: usize,
+        indexed: bool,
+        low: i128,
+        high: i128,
+    },
 }
 
 impl ArrayElement {
@@ -73,7 +81,7 @@ impl LlvmType {
             Self::Struct(id) => format!("%struct.{}", id.0),
             Self::Array(element, len) => format!("[{} x {}]", len, element.text()),
             Self::Slice(_) => "%slice".to_owned(),
-            Self::Text(_) => "%ZText".to_owned(),
+            Self::Text { .. } => "%ZText".to_owned(),
         }
     }
 
@@ -192,6 +200,15 @@ pub fn generate(
     out.push_str("declare i64 @z_rc_live_count()\n");
     out.push_str("declare ptr @z_check_ref(ptr)\n");
     out.push_str("declare i64 @z_check_range(i64, i64, i64)\n");
+    out.push_str("declare %ZText @z_text_from_string(ptr)\n");
+    out.push_str("declare void @z_text_begin_write(ptr, i32, i64, i64, i64, i64)\n");
+    out.push_str("declare void @z_text_end_write(ptr)\n");
+    out.push_str("declare void @z_text_write(ptr, ptr, i64)\n");
+    out.push_str("declare void @z_text_write_int_format(ptr, i64, i64, i32, i64, i32, i32, i32)\n");
+    out.push_str("declare void @z_text_write_bool_format(ptr, i32, i64, i64, i32, i32, i32)\n");
+    out.push_str("declare void @z_text_write_char_format(ptr, i32, i64, i64, i32, i32, i32)\n");
+    out.push_str("declare void @z_text_write_string_format(ptr, ptr, i64, i64, i32, i32, i32)\n");
+    out.push_str("declare void @z_text_write_float_format(ptr, double, i64, i32, i64, i32, i32, i32, i32, i32)\n");
     out.push_str("declare void @z_text_drop(ptr)\n");
     out.push_str("declare void @z_text_drop_slot(ptr)\n");
     out.push_str("declare ptr @z_text_view(ptr)\n");
@@ -401,7 +418,7 @@ pub fn generate(
                     let tmp = format!("%drop_g_{}_{}", index, ident(&var.name));
                     out.push_str(&format!("  {} = load ptr, ptr {}\n", tmp, global.symbol));
                     out.push_str(&format!("  call void @z_string_drop(ptr {})\n", tmp));
-                } else if matches!(global.ty, LlvmType::Text(_)) {
+                } else if matches!(global.ty, LlvmType::Text { .. }) {
                     out.push_str(&format!(
                         "  call void @z_text_drop(ptr {})\n",
                         global.symbol
@@ -689,7 +706,7 @@ fn emit_struct_types(out: &mut String, modes: &ModeTable, ids: &[ModeId]) -> Res
 
 fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, String> {
     match ty {
-        LlvmType::Ptr | LlvmType::Text(_) => Ok(true),
+        LlvmType::Ptr | LlvmType::Text { .. } => Ok(true),
         LlvmType::Struct(id) => {
             for field in &modes.get(id).fields {
                 let field_ty = llvm_type(&field.ty, modes)?;
@@ -756,7 +773,7 @@ fn emit_drop_value(
                 "{prefix}call void @z_string_drop_slot(ptr {pointer})\n"
             ));
         }
-        LlvmType::Text(_) => {
+        LlvmType::Text { .. } => {
             out.push_str(&format!(
                 "{prefix}call void @z_text_drop_slot(ptr {pointer})\n"
             ));
@@ -865,8 +882,14 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         Type::Text {
             length,
             wide: false,
-            ..
-        } => Ok(LlvmType::Text(*length)),
+            indexed,
+            index,
+        } => Ok(LlvmType::Text {
+            length: *length,
+            indexed: *indexed,
+            low: index.map(|index| index.low).unwrap_or(0),
+            high: index.map(|index| index.high).unwrap_or(0),
+        }),
         Type::Text { wide: true, .. } => {
             Err("llvm backend: wide text modes are not supported yet".to_owned())
         }
@@ -974,7 +997,7 @@ impl<'a> Generator<'a> {
                 } else if global.ty == LlvmType::Ptr {
                     let value = self.expr(&expr)?;
                     self.string_assign(&global.symbol, &value.repr);
-                } else if let LlvmType::Text(length) = global.ty {
+                } else if let LlvmType::Text { length, .. } = global.ty {
                     let value = self.expr(&expr)?;
                     let symbol = global.symbol.clone();
                     self.text_assign(&symbol, length, &value)?;
@@ -1149,7 +1172,7 @@ impl<'a> Generator<'a> {
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), zero(ty), symbol));
                 if ty == LlvmType::Ptr {
                     self.string_slot_push(&symbol);
-                } else if let LlvmType::Text(_) = ty {
+                } else if let LlvmType::Text { .. } = ty {
                     self.inst(&format!(
                         "call void @z_cleanup_push(ptr @z_text_drop_slot, ptr {})",
                         symbol
@@ -1191,7 +1214,7 @@ impl<'a> Generator<'a> {
                     } else if ty == LlvmType::Ptr {
                         let value = self.expr(&expr)?;
                         self.string_assign(&symbol, &value.repr);
-                    } else if let LlvmType::Text(length) = ty {
+                    } else if let LlvmType::Text { length, .. } = ty {
                         let value = self.expr(&expr)?;
                         self.text_assign(&symbol, length, &value)?;
                     } else {
@@ -1623,7 +1646,7 @@ impl<'a> Generator<'a> {
                 if current != expected {
                     return Err("llvm backend: field assignment type mismatch".to_owned());
                 }
-                if let LlvmType::Text(length) = expected {
+                if let LlvmType::Text { length, .. } = expected {
                     let value = self.expr(value)?;
                     self.text_assign(&pointer, length, &value)?;
                 } else if expected == LlvmType::Ptr || self.type_owns(expected)? {
@@ -1689,7 +1712,7 @@ impl<'a> Generator<'a> {
                     self.store_array(&local.symbol, local.ty, value)?;
                     return Ok(());
                 }
-                if let LlvmType::Text(length) = local.ty {
+                if let LlvmType::Text { length, .. } = local.ty {
                     if *op != crate::ast::AssignOp::Assign {
                         return Err(
                             "llvm backend: compound text assignment is not supported yet"
@@ -3587,7 +3610,7 @@ impl<'a> Generator<'a> {
                 if field_ty != expected {
                     return Err("llvm backend: field type mismatch".to_owned());
                 }
-                if matches!(field_ty, LlvmType::Text(_)) {
+                if matches!(field_ty, LlvmType::Text { .. }) {
                     return Ok(Value {
                         repr: pointer,
                         ty: field_ty,
@@ -3712,6 +3735,240 @@ impl<'a> Generator<'a> {
                 ..
             } => self.call(name, args, passing),
             ir::Expr::Builtin { builtin, args, .. } => self.builtin(*builtin, args),
+            ir::Expr::TextIo {
+                kind,
+                target,
+                index,
+                ops,
+                io,
+                ..
+            } => {
+                if *kind == crate::builtins::TextIo::Read {
+                    return Err("llvm backend: READTEXT is not supported yet".to_owned());
+                }
+                let location = self.location(target)?;
+                let (text_ptr, length, low, high, string_target) = match location.ty {
+                    LlvmType::Text {
+                        length,
+                        low,
+                        high,
+                        ..
+                    } => (location.symbol.clone(), length, low, high, None),
+                    LlvmType::Ptr => {
+                        let text = self.temp("text_string");
+                        self.inst(&format!("{} = alloca %ZText", text));
+                        self.inst(&format!(
+                            "store %ZText zeroinitializer, ptr {}",
+                            text
+                        ));
+                        let current = self.temp("text_string_value");
+                        self.inst(&format!(
+                            "{} = load ptr, ptr {}",
+                            current, location.symbol
+                        ));
+                        let value = self.temp("text_string_init");
+                        self.inst(&format!(
+                            "{} = call %ZText @z_text_from_string(ptr {})",
+                            value, current
+                        ));
+                        self.inst(&format!("store %ZText {}, ptr {}", value, text));
+                        (
+                            text,
+                            9223372036854775807,
+                            0,
+                            0,
+                            Some(location.symbol.clone()),
+                        )
+                    }
+                    _ => {
+                        return Err(
+                            "llvm backend: text transfer target must be a TEXT or CHARS location"
+                                .to_owned(),
+                        )
+                    }
+                };
+                let has_index = if index.is_some() { 1 } else { 0 };
+                let index_value = if let Some(index) = index {
+                    let value = self.expr(index)?;
+                    self.convert(value, LlvmType::I64)?.repr
+                } else {
+                    "0".to_owned()
+                };
+                self.inst(&format!(
+                    "call void @z_text_begin_write(ptr {}, i32 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    text_ptr, has_index, index_value, low, high, length
+                ));
+                let mut io_index = 0usize;
+                for operation in ops {
+                    use crate::builtins::{ClauseWidth, ConversionCode, FormatOp};
+                    match operation {
+                        FormatOp::Text(text) => {
+                            let text = self.string_constant(text);
+                            self.inst(&format!(
+                                "call void @z_text_write(ptr {}, ptr {}, i64 {})",
+                                text_ptr, text, length
+                            ));
+                        }
+                        FormatOp::Convert(conversion) => {
+                            let width = match conversion.width {
+                                ClauseWidth::Fixed(width) => width.to_string(),
+                                ClauseWidth::Variable => {
+                                    let node = match io.get(io_index) {
+                                        Some(ir::TextIoArg::Value(node)) => node.clone(),
+                                        _ => {
+                                            return Err(
+                                                "llvm backend: text transfer is missing a variable width argument"
+                                                    .to_owned(),
+                                            )
+                                        }
+                                    };
+                                    io_index += 1;
+                                    let value = self.expr(&node)?;
+                                    let value = self.convert(value, LlvmType::I64)?;
+                                    value.repr
+                                }
+                            };
+                            let node = match io.get(io_index) {
+                                Some(ir::TextIoArg::Value(node)) => node.clone(),
+                                _ => {
+                                    return Err(
+                                        "llvm backend: text transfer is missing an io argument"
+                                            .to_owned(),
+                                    )
+                                }
+                            };
+                            io_index += 1;
+                            let value = self.expr(&node)?;
+                            let left = if conversion.left { 1 } else { 0 };
+                            let overflow = if conversion.overflow { 1 } else { 0 };
+                            let pad = conversion.pad as u32;
+                            let base = match conversion.code {
+                                ConversionCode::Binary => 2,
+                                ConversionCode::Octal => 8,
+                                ConversionCode::Hex => 16,
+                                ConversionCode::Default | ConversionCode::Scientific => 10,
+                            };
+                            let fractional = conversion
+                                .fractional_width
+                                .map(|value| value as i32)
+                                .unwrap_or(-1);
+                            let exponent = conversion
+                                .exponent_width
+                                .map(|value| value as i32)
+                                .unwrap_or(-1);
+                            let scientific =
+                                if matches!(conversion.code, ConversionCode::Scientific) {
+                                    1
+                                } else {
+                                    0
+                                };
+                            match value.ty {
+                                LlvmType::I64 | LlvmType::Range { .. } => {
+                                    self.inst(&format!(
+                                        "call void @z_text_write_int_format(ptr {}, i64 {}, i64 {}, i32 {}, i64 {}, i32 {}, i32 {}, i32 {})",
+                                        text_ptr,
+                                        value.repr,
+                                        length,
+                                        base,
+                                        width,
+                                        left,
+                                        pad,
+                                        overflow
+                                    ));
+                                }
+                                LlvmType::I1 => {
+                                    let widened = self.temp("text_bool");
+                                    self.inst(&format!(
+                                        "{} = zext i1 {} to i32",
+                                        widened, value.repr
+                                    ));
+                                    self.inst(&format!(
+                                        "call void @z_text_write_bool_format(ptr {}, i32 {}, i64 {}, i64 {}, i32 {}, i32 {}, i32 {})",
+                                        text_ptr,
+                                        widened,
+                                        length,
+                                        width,
+                                        left,
+                                        pad,
+                                        overflow
+                                    ));
+                                }
+                                LlvmType::I32 => {
+                                    self.inst(&format!(
+                                        "call void @z_text_write_char_format(ptr {}, i32 {}, i64 {}, i64 {}, i32 {}, i32 {}, i32 {})",
+                                        text_ptr,
+                                        value.repr,
+                                        length,
+                                        width,
+                                        left,
+                                        pad,
+                                        overflow
+                                    ));
+                                }
+                                LlvmType::Ptr => {
+                                    self.inst(&format!(
+                                        "call void @z_text_write_string_format(ptr {}, ptr {}, i64 {}, i64 {}, i32 {}, i32 {}, i32 {})",
+                                        text_ptr,
+                                        value.repr,
+                                        length,
+                                        width,
+                                        left,
+                                        pad,
+                                        overflow
+                                    ));
+                                }
+                                LlvmType::Double => {
+                                    self.inst(&format!(
+                                        "call void @z_text_write_float_format(ptr {}, double {}, i64 {}, i32 {}, i64 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})",
+                                        text_ptr,
+                                        value.repr,
+                                        length,
+                                        scientific,
+                                        width,
+                                        left,
+                                        pad,
+                                        overflow,
+                                        fractional,
+                                        exponent
+                                    ));
+                                }
+                                other => {
+                                    return Err(format!(
+                                        "llvm backend: cannot write {} with a text conversion",
+                                        other.text()
+                                    ))
+                                }
+                            }
+                        }
+                        FormatOp::Edit(_) | FormatOp::Io(_) => {
+                            return Err(
+                                "llvm backend: text editing and io-control codes are not supported yet"
+                                    .to_owned(),
+                            )
+                        }
+                    }
+                }
+                self.inst(&format!(
+                    "call void @z_text_end_write(ptr {})",
+                    text_ptr
+                ));
+                if let Some(slot) = string_target {
+                    let view = self.temp("text_string_view");
+                    self.inst(&format!(
+                        "{} = call ptr @z_text_view(ptr {})",
+                        view, text_ptr
+                    ));
+                    self.inst(&format!(
+                        "call void @z_string_assign(ptr {}, ptr {})",
+                        slot, view
+                    ));
+                    self.inst(&format!("call void @z_text_drop(ptr {})", text_ptr));
+                }
+                Ok(Value {
+                    repr: "0".to_owned(),
+                    ty: LlvmType::I64,
+                })
+            }
             other => Err(format!(
                 "llvm backend: expression `{}` is not supported yet",
                 expression_name(other)
@@ -4396,7 +4653,7 @@ impl<'a> Generator<'a> {
                                 fmt, value.repr
                             ));
                         }
-                        LlvmType::Text(_) => {
+                        LlvmType::Text { .. } => {
                             let view = self.temp("text_view");
                             self.inst(&format!(
                                 "{} = call ptr @z_text_view(ptr {})",
@@ -4486,7 +4743,7 @@ impl<'a> Generator<'a> {
                 })
         });
         if let Some(local) = local {
-            if local.ty.is_array() || matches!(local.ty, LlvmType::Text(_)) {
+            if local.ty.is_array() || matches!(local.ty, LlvmType::Text { .. }) {
                 return Ok(Value {
                     repr: local.symbol,
                     ty: local.ty,
@@ -4594,7 +4851,7 @@ impl<'a> Generator<'a> {
         }
         let tmp = self.temp("convert");
         match (value.ty, ty) {
-            (LlvmType::Text(_), LlvmType::Ptr) => {
+            (LlvmType::Text { .. }, LlvmType::Ptr) => {
                 self.inst(&format!(
                     "{} = call ptr @z_text_view(ptr {})",
                     tmp, value.repr
@@ -4634,7 +4891,7 @@ impl<'a> Generator<'a> {
 
     fn type_owns(&self, ty: LlvmType) -> Result<bool, String> {
         match ty {
-            LlvmType::Ptr | LlvmType::Text(_) => Ok(true),
+            LlvmType::Ptr | LlvmType::Text { .. } => Ok(true),
             LlvmType::Struct(id) => {
                 for field in &self.modes.get(id).fields {
                     let field_ty = llvm_type(&field.ty, self.modes)?;
@@ -4790,7 +5047,7 @@ impl<'a> Generator<'a> {
 
     fn text_assign(&mut self, target: &str, length: usize, value: &Value) -> Result<(), String> {
         match value.ty {
-            LlvmType::Text(_) => {
+            LlvmType::Text { .. } => {
                 self.inst(&format!(
                     "call void @z_text_assign_slot(ptr {}, ptr {})",
                     target, value.repr
@@ -4894,7 +5151,7 @@ fn zero(ty: LlvmType) -> String {
         LlvmType::Ref => "null".to_owned(),
         LlvmType::Range { .. } => "0".to_owned(),
         LlvmType::Slice(_) => "zeroinitializer".to_owned(),
-        LlvmType::Struct(_) | LlvmType::Text(_) => "zeroinitializer".to_owned(),
+        LlvmType::Struct(_) | LlvmType::Text { .. } => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
     }
 }

@@ -1,8 +1,9 @@
 # LLVM backend: text locations design
 
-Status: **slice 1 implemented**. `TEXT(n)` storage, cleanup, assignment,
-structure fields, and conversion to `CHARS` work. Formatting, `READTEXT`, indexed
-text, associations, and wide text remain. The LLVM backend already supports string values
+Status: **slices 1-2 implemented**. `TEXT(n)` storage, cleanup, assignment,
+structure fields, conversion to `CHARS`, and `WRITETEXT` formatting work.
+`READTEXT`, editing/io-control codes, indexed text, associations, and wide text
+remain. The LLVM backend already supports string values
 (`CHARS`, `CHARS(n) VARYING`, `WCHARS`, `WBOUNDED…`) and `WRITE`/`WRITELINE`.
 Text locations (`TEXT(n)`, `WTEXT(n)`, indexed text, and the formatting
 attributes) are still rejected with `mode ... is not supported yet`.
@@ -122,6 +123,9 @@ handler-state approach and survives runtime layout changes.
    text-to-text assignment, structure fields, global teardown, and `z_text_view`
    conversion for output.
 2. `WRITETEXT` with string and integer format items.
+   **Implemented**: literal text plus integer, binary/octal/hex, boolean,
+   character, string, and float conversions; fixed and `V` widths; `TEXT(n)`
+   and `CHARS` targets. Editing and io-control codes still report a diagnostic.
 3. `READTEXT` and text indexing.
 4. Indexed text modes.
 5. Associations and wide text, if still in scope.

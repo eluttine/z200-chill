@@ -69,6 +69,9 @@ backend.
   - text-to-text copy assignment,
   - `%ZText` fields in structures,
   - conversion to `CHARS` for `WRITE`/`WRITELINE`,
+  - `WRITETEXT` for `TEXT(n)` and `CHARS` targets, including literal text,
+    integer, binary/octal/hex, boolean, character, string, and float
+    conversions, fixed and variable widths, and padding/overflow flags,
   - see [llvm-text.md](llvm-text.md) for the remaining text work
 - exceptions and handlers:
   - `CAUSE` and handled actions (`BEGIN … END ON (...) … END;`),
@@ -88,8 +91,8 @@ procedures, and local declaration structure.
 
 - sets and powersets
 - arrays of references and untyped `PTR` field selection
-- text formatting (`WRITETEXT`/`READTEXT`), indexed text, associations, and wide
-  text (design: [llvm-text.md](llvm-text.md))
+- `READTEXT`, text editing/io-control codes, indexed text modes, text
+  associations, and wide text (design: [llvm-text.md](llvm-text.md))
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices
 - modules beyond simple global/procedure symbol separation

@@ -4273,6 +4273,8 @@ M: MODULE
   DCL greeting TEXT(20) INIT := "hello";
   DCL copy TEXT(20);
   DCL rec Rec;
+  DCL text TEXT(40);
+  DCL chars CHARS;
 
   local_text: PROC() EXCEPTIONS(ASSERTFAIL);
     DCL local TEXT(12) INIT := "local text";
@@ -4291,6 +4293,14 @@ M: MODULE
   rec.count := 3;
   WRITELINE(rec.label);
   ASSERT rec.count = 3;
+
+  chars := "";
+  WRITETEXT(chars, "%C5", 42);
+  WRITELINE(chars);
+
+  text := "";
+  WRITETEXT(text, "n=%CV", 4, 7);
+  WRITELINE(text);
 
   local_text();
   WRITELINE("llvm text ok");
@@ -4319,7 +4329,7 @@ END M;
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "hello\nwithin twenty chars\nstruct\nlocal text\nchanged\nllvm text ok\n"
+        "hello\nwithin twenty chars\nstruct\n   42\nn=   7\nlocal text\nchanged\nllvm text ok\n"
     );
 }
 
@@ -6028,8 +6038,7 @@ entry = "src/main.ch"
         dir.join("src/main.ch"),
         r#"
 M: MODULE
-  DCL t TEXT(10);
-  WRITETEXT(t, "x");
+  DCL t WTEXT(10);
 END M;
 "#,
     )

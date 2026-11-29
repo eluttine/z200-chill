@@ -1055,7 +1055,10 @@ void z_text_begin_write(
 }
 
 void z_text_end_write(ZText *text) {
-    if (text->access == NULL || !text->access->connected) { return; }
+    if (text->access == NULL || !text->access->connected) {
+        text->index = 0;
+        return;
+    }
     z_file_write_line(text->access->path, text->access->position, z_text_view(text));
     text->access->position++;
 }
