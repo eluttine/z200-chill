@@ -114,6 +114,7 @@ backend.
     signal/buffer receives,
   - `THIS`/`INSTANCE` process values,
   - `REGION` module and object mutual exclusion,
+  - `TASK` object method calls as async, lock-serialized processes,
   - event lengths, priorities, and multi-event waits,
   - module-body pumping at `START`,
   - process-local exception handlers and cleanup,

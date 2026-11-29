@@ -153,6 +153,15 @@ struct ProcSig {
 }
 
 #[derive(Clone)]
+struct TaskCallSig {
+    symbol: String,
+    env_type: String,
+    params: Vec<LlvmType>,
+}
+
+type MethodLock = (String, String, Vec<(String, usize)>);
+
+#[derive(Clone)]
 struct ProcessSig {
     symbol: String,
     env_type: String,
@@ -175,9 +184,11 @@ struct Generator<'a> {
     buffer_types: &'a HashMap<(usize, String), Vec<Type>>,
     in_process: bool,
     moreta_methods: &'a HashMap<crate::lexer::Span, String>,
+    task_calls: &'a HashMap<(crate::types::MoretaId, String), TaskCallSig>,
     moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
     self_symbol: Option<String>,
     self_mode: Option<crate::types::MoretaId>,
+    method_lock: Option<MethodLock>,
     moreta_inits: &'a HashMap<(crate::types::MoretaId, String), crate::ast::Expr>,
     moreta_invariants: &'a HashMap<crate::types::MoretaId, crate::ast::Expr>,
     body: String,
@@ -543,7 +554,9 @@ pub fn generate(
     for (index, moreta) in modes.moretas.iter().enumerate() {
         if !matches!(
             moreta.kind,
-            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
         ) {
             continue;
         }
@@ -569,7 +582,9 @@ pub fn generate(
     for (index, moreta) in modes.moretas.iter().enumerate() {
         if !matches!(
             moreta.kind,
-            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
         ) {
             continue;
         }
@@ -588,7 +603,9 @@ pub fn generate(
     for (index, moreta) in modes.moretas.iter().enumerate() {
         if !matches!(
             moreta.kind,
-            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
         ) {
             continue;
         }
@@ -607,6 +624,41 @@ pub fn generate(
         out.push_str(&format!(
             "{} = internal global %ZSignal zeroinitializer\n",
             symbol
+        ));
+    }
+    out.push('\n');
+
+    let mut task_calls = HashMap::new();
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if moreta.kind != crate::ast::MoretaKind::Task {
+            continue;
+        }
+        let id = crate::types::MoretaId(index);
+        for component in &moreta.components {
+            let crate::modes::MoretaComponent::Proc { name, span, .. } = component else {
+                continue;
+            };
+            let Some(sig) = moreta_sigs.get(span) else {
+                continue;
+            };
+            task_calls.insert(
+                (id, name.clone()),
+                TaskCallSig {
+                    symbol: format!("@task_{}_{}", index, ident(name)),
+                    env_type: format!("%task_env.{}.{}", index, ident(name)),
+                    params: sig.params.clone(),
+                },
+            );
+        }
+    }
+
+    for sig in task_calls.values() {
+        let mut fields = vec!["ptr".to_owned()];
+        fields.extend(sig.params.iter().map(|ty| ty.text()));
+        out.push_str(&format!(
+            "{} = type {{ {} }}\n",
+            sig.env_type,
+            fields.join(", ")
         ));
     }
     out.push('\n');
@@ -656,9 +708,11 @@ pub fn generate(
                     buffer_types: &buffer_types,
                     in_process: false,
                     moreta_methods: &moreta_methods,
+                    task_calls: &task_calls,
                     moreta_sigs: &moreta_sigs,
                     self_symbol: None,
                     self_mode: None,
+                    method_lock: None,
                     moreta_inits: &moreta_inits,
                     moreta_invariants: &moreta_invariants,
                     body: String::new(),
@@ -689,7 +743,9 @@ pub fn generate(
     for (index, moreta) in modes.moretas.iter().enumerate() {
         if !matches!(
             moreta.kind,
-            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
         ) {
             continue;
         }
@@ -717,9 +773,11 @@ pub fn generate(
                 buffer_types: &buffer_types,
                 in_process: false,
                 moreta_methods: &moreta_methods,
+                task_calls: &task_calls,
                 moreta_sigs: &moreta_sigs,
                 self_symbol: None,
                 self_mode: None,
+                method_lock: None,
                 moreta_inits: &moreta_inits,
                 moreta_invariants: &moreta_invariants,
                 body: String::new(),
@@ -767,9 +825,11 @@ pub fn generate(
             buffer_types: &buffer_types,
             in_process: false,
             moreta_methods: &moreta_methods,
+            task_calls: &task_calls,
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
             self_mode: None,
+            method_lock: None,
             moreta_inits: &moreta_inits,
             moreta_invariants: &moreta_invariants,
             body: String::new(),
@@ -795,6 +855,39 @@ pub fn generate(
         out.push('\n');
     }
 
+    for ((mode, name), sig) in &task_calls {
+        out.push_str(&format!(
+            "define internal void {}(ptr %env) {{\nentry:\n",
+            sig.symbol
+        ));
+        out.push_str("  %task_self = load ptr, ptr %env\n");
+        let mut arguments = vec!["ptr %task_self".to_owned()];
+        for (index, ty) in sig.params.iter().enumerate() {
+            let field = format!("%task_arg_{index}_field");
+            out.push_str(&format!(
+                "  {} = getelementptr {}, ptr %env, i32 0, i32 {}\n",
+                field,
+                sig.env_type,
+                index + 1
+            ));
+            let value = format!("%task_arg_{index}");
+            out.push_str(&format!(
+                "  {} = load {}, ptr {}\n",
+                value,
+                ty.text(),
+                field
+            ));
+            arguments.push(format!("{} {}", ty.text(), value));
+        }
+        out.push_str(&format!(
+            "  call void @moreta_{}_{}({})\n",
+            mode.0,
+            ident(name),
+            arguments.join(", ")
+        ));
+        out.push_str("  ret void\n}\n\n");
+    }
+
     for (index, module) in &modules {
         let mut generator = Generator {
             check,
@@ -812,9 +905,11 @@ pub fn generate(
             buffer_types: &buffer_types,
             in_process: false,
             moreta_methods: &moreta_methods,
+            task_calls: &task_calls,
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
             self_mode: None,
+            method_lock: None,
             moreta_inits: &moreta_inits,
             moreta_invariants: &moreta_invariants,
             body: String::new(),
@@ -1387,7 +1482,9 @@ fn emit_moreta_types(out: &mut String, modes: &ModeTable) -> Result<(), String> 
     for (index, moreta) in modes.moretas.iter().enumerate() {
         if !matches!(
             moreta.kind,
-            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
         ) {
             continue;
         }
@@ -1409,7 +1506,9 @@ fn emit_moreta_drop_functions(out: &mut String, modes: &ModeTable) -> Result<(),
     for (index, moreta) in modes.moretas.iter().enumerate() {
         if !matches!(
             moreta.kind,
-            crate::ast::MoretaKind::Module | crate::ast::MoretaKind::Region
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
         ) {
             continue;
         }
@@ -1853,6 +1952,73 @@ impl<'a> Generator<'a> {
         ))
     }
 
+    fn commit_moreta_components(
+        &mut self,
+        mode: crate::types::MoretaId,
+        object: &str,
+        components: &[(String, usize)],
+    ) -> Result<(), String> {
+        for (name, index) in components {
+            let Some(local) = self.find_local(name) else {
+                continue;
+            };
+            let ty = local.ty;
+            let field = self.temp("commit_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
+                field, mode.0, object, index
+            ));
+            let loaded = self.temp("commit_value");
+            self.inst(&format!(
+                "{} = load {}, ptr {}",
+                loaded,
+                ty.text(),
+                local.symbol
+            ));
+            if ty == LlvmType::Ptr {
+                self.string_assign(&field, &loaded);
+            } else {
+                self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, field));
+            }
+        }
+        Ok(())
+    }
+
+    fn reload_moreta_components(
+        &mut self,
+        mode: crate::types::MoretaId,
+        object: &str,
+        components: &[(String, usize)],
+    ) -> Result<(), String> {
+        for (name, index) in components {
+            let Some(local) = self.find_local(name) else {
+                continue;
+            };
+            let ty = local.ty;
+            let field = self.temp("reload_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
+                field, mode.0, object, index
+            ));
+            let loaded = self.temp("reload_value");
+            self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
+            if ty == LlvmType::Ptr {
+                self.inst(&format!(
+                    "call void @z_string_assign(ptr {}, ptr {})",
+                    local.symbol, loaded
+                ));
+            } else {
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    ty.text(),
+                    loaded,
+                    local.symbol
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn moreta_method(
         &mut self,
         id: crate::types::MoretaId,
@@ -1973,6 +2139,28 @@ impl<'a> Generator<'a> {
         }
         self.locals(&proc_def.declarations)?;
         let components = moreta_var_components(id, self.modes);
+        let method_lock = if matches!(
+            self.modes.get_moreta(id).kind,
+            crate::ast::MoretaKind::Region | crate::ast::MoretaKind::Task
+        ) {
+            let lock = self.temp("method_lock");
+            self.inst(&format!("{} = call ptr @z_region_lock(ptr %self)", lock));
+            self.inst(&format!("call void @z_lock_enter(ptr {})", lock));
+            Some(lock)
+        } else {
+            None
+        };
+        self.method_lock = method_lock.clone().map(|lock| {
+            (
+                lock,
+                "%self".to_owned(),
+                components
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (name, _))| (name.clone(), index))
+                    .collect::<Vec<_>>(),
+            )
+        });
         for (index, (component_name, component_type)) in components.iter().enumerate() {
             let ty = llvm_type(component_type, self.modes)?;
             if self.type_owns(ty)? && ty != LlvmType::Ptr {
@@ -2028,6 +2216,9 @@ impl<'a> Generator<'a> {
             } else {
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, field));
             }
+        }
+        if let Some((lock, _, _)) = self.method_lock.clone() {
+            self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
         }
         self.restore_entry_handler();
         match sig.result {
@@ -3916,11 +4107,28 @@ impl<'a> Generator<'a> {
                     }
                     None => "0".to_owned(),
                 };
+                let held_lock = self.method_lock.clone();
+                if let Some((lock, object, components)) = &held_lock {
+                    self.commit_moreta_components(
+                        self.self_mode.expect("method mode"),
+                        object,
+                        components,
+                    )?;
+                    self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
+                }
                 let timed_out = self.temp("delay_timeout");
                 self.inst(&format!(
                     "{} = call i32 @z_event_wait(ptr {}, i64 {})",
                     timed_out, location.symbol, priority
                 ));
+                if let Some((lock, object, components)) = &held_lock {
+                    self.inst(&format!("call void @z_lock_enter(ptr {})", lock));
+                    self.reload_moreta_components(
+                        self.self_mode.expect("method mode"),
+                        object,
+                        components,
+                    )?;
+                }
                 let ok = self.new_label("delay_ok");
                 let fail = self.new_label("delay_timeout_throw");
                 let condition = self.temp("delay_expired");
@@ -6262,11 +6470,76 @@ impl<'a> Generator<'a> {
                     let location = self.location(object)?;
                     (location.symbol, location.ty)
                 };
-                let LlvmType::Moreta(_) = object_ty else {
+                let LlvmType::Moreta(mode_id) = object_ty else {
                     return Err(
                         "llvm backend: method call requires a module-mode object".to_owned()
                     );
                 };
+                if self.modes.get_moreta(mode_id).kind == crate::ast::MoretaKind::Task {
+                    let task_name = self
+                        .modes
+                        .get_moreta(mode_id)
+                        .components
+                        .iter()
+                        .find_map(|component| match component {
+                            crate::modes::MoretaComponent::Proc { name, span, .. }
+                                if span == proc_span =>
+                            {
+                                Some(name.clone())
+                            }
+                            _ => None,
+                        })
+                        .ok_or_else(|| "llvm backend: missing task method component".to_owned())?;
+                    let Some(sig) = self.task_calls.get(&(mode_id, task_name.clone())).cloned()
+                    else {
+                        return Err(format!("llvm backend: unknown task method `{task_name}`"));
+                    };
+                    if sig.params.len() != args.len() {
+                        return Err("llvm backend: task argument count mismatch".to_owned());
+                    }
+                    let env = self.temp("task_env");
+                    self.inst(&format!("{} = alloca {}", env, sig.env_type));
+                    let self_slot = self.temp("task_self_slot");
+                    self.inst(&format!(
+                        "{} = getelementptr {}, ptr {}, i32 0, i32 0",
+                        self_slot, sig.env_type, env
+                    ));
+                    self.inst(&format!("store ptr {}, ptr {}", object_pointer, self_slot));
+                    for (index, (arg, ty)) in args.iter().zip(&sig.params).enumerate() {
+                        let field = self.temp("task_arg_field");
+                        self.inst(&format!(
+                            "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
+                            field,
+                            sig.env_type,
+                            env,
+                            index + 1
+                        ));
+                        let value = self.expr(arg)?;
+                        let value = self.convert(value, *ty)?;
+                        self.inst(&format!(
+                            "store {} {}, ptr {}",
+                            ty.text(),
+                            value.repr,
+                            field
+                        ));
+                    }
+                    let size_ptr = self.temp("task_env_size_ptr");
+                    self.inst(&format!(
+                        "{} = getelementptr [1 x {}], ptr null, i64 1",
+                        size_ptr, sig.env_type
+                    ));
+                    let size = self.temp("task_env_size");
+                    self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
+                    let started = self.temp("task_process");
+                    self.inst(&format!(
+                        "{} = call ptr @z_process_start(ptr {}, ptr {}, i64 {})",
+                        started, sig.symbol, env, size
+                    ));
+                    return Ok(Value {
+                        repr: "0".to_owned(),
+                        ty: LlvmType::I64,
+                    });
+                }
                 let sig = self
                     .moreta_sigs
                     .get(proc_span)
@@ -6322,21 +6595,7 @@ impl<'a> Generator<'a> {
                 if let LlvmType::Moreta(mode) = object_ty {
                     self.check_moreta_invariants(&object_pointer, mode)?;
                 }
-                let region_lock = if let LlvmType::Moreta(mode) = object_ty {
-                    if self.modes.get_moreta(mode).kind == crate::ast::MoretaKind::Region {
-                        let lock = self.temp("region_lock");
-                        self.inst(&format!(
-                            "{} = call ptr @z_region_lock(ptr {})",
-                            lock, object_pointer
-                        ));
-                        self.inst(&format!("call void @z_lock_enter(ptr {})", lock));
-                        Some(lock)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
+                let region_lock: Option<String> = None;
                 let mut lowered = Vec::new();
                 lowered.push(format!("ptr {}", object_pointer));
                 if let Some((slot, _)) = &result_slot {

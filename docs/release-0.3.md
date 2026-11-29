@@ -19,7 +19,8 @@ Branch: `0.3-dev`
    LLVM concurrency phase 1b (scheduler, processes, `START`/`STOP`, events,
    `DELAY`/`CONTINUE`/`DELAY CASE`, `AFTER`/`AT`/`CYCLE` timers, and
    signals/receives, buffers, targeted sends, instances, region mutual
-   exclusion) is implemented; task workers and nested `START` remain. See
+   exclusion, and task-object calls) is implemented; persistent task workers,
+   nested `START`, and external region examples remain. See
    [llvm-concurrency.md](llvm-concurrency.md).
 6. Performance and debug metadata after the feature surface stabilizes.
 
