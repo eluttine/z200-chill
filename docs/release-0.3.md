@@ -16,7 +16,9 @@ Branch: `0.3-dev`
    [llvm-moreta.md](llvm-moreta.md); implementation starts with static
    module-body objects.
 5. Finish the concurrent region workload semantics. Interpreter work is done;
-   LLVM concurrency is designed in [llvm-concurrency.md](llvm-concurrency.md).
+   LLVM concurrency phase 1a (scheduler, processes, `START`/`STOP`) is
+   implemented; events, timers, signals, buffers, and regions remain. See
+   [llvm-concurrency.md](llvm-concurrency.md).
 6. Performance and debug metadata after the feature surface stabilizes.
 
 ## Progress

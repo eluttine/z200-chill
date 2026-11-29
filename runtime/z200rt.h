@@ -471,6 +471,18 @@ int z_slice_equal_text(
     int64_t right_len
 );
 
+typedef struct ZProcess ZProcess;
+typedef struct ZInstance { ZProcess *process; } ZInstance;
+
+void z_runtime_init(void);
+void z_runtime_shutdown(void);
+void z_runtime_pump(void);
+int64_t z_runtime_now(void);
+ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_size);
+void z_process_yield(void);
+void z_process_stop(void);
+ZInstance z_process_this(void);
+
 const char *z_exception_current(void);
 ZHandler *z_handler_current(void);
 void z_handler_set(ZHandler *handler);

@@ -1,8 +1,9 @@
 # LLVM backend: concurrency and region/task design
 
-Status: **design only**. The LLVM backend currently lowers the sequential and
-module-mode surface; processes, events, signals, buffers, timers, and
-region/task objects are still rejected. This note defines the runtime and codegen
+Status: **phase 1a implemented**. The runtime scheduler, process stacks,
+`PROCESS` definitions, `START`, `STOP`, module-body execution, and
+pump-at-`START` interleaving work. Events, timers, signals, buffers, and
+region/task objects remain. This note defines the runtime and codegen
 model needed to close that gap.
 
 The interpreter is the semantic reference. The C backend intentionally stays
@@ -252,11 +253,14 @@ beyond the interpreter subset stay deferred.
 
 ### Phase 1: scheduler, processes, events, timers
 
-- runtime scheduler and process stacks,
-- `PROCESS`/`START`/`STOP`/`THIS`/`INSTANCE`,
-- `EVENT`, `DELAY`, `DELAY CASE`, `CONTINUE`,
-- `AFTER`/`AT`/`CYCLE` timing,
-- main-process blocking and deadlock detection.
+- runtime scheduler and process stacks. **Implemented** with `ucontext`.
+- `PROCESS`/`START`/`STOP`. **Implemented**; `THIS`/`INSTANCE` remain.
+- Module-body execution with pump-at-`START`.
+- `EVENT`, `DELAY`, `DELAY CASE`, `CONTINUE`. **Remaining**.
+- `AFTER`/`AT`/`CYCLE` timing. **Remaining**.
+- Main-process blocking and deadlock detection. **Remaining**.
+- Starting a process from inside another process is not scheduler-reentrant
+  yet; phase 1a pumps only from the main process.
 
 Target fixtures: `processes`, `events`, `timers`, `delay_case`,
 `main_process_delay`, `main_process_interleaving`, `absolute_cycle`.

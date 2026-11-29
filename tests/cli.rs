@@ -5457,6 +5457,89 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_processes() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-processes");
+    let package = "llvmprocesses";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL counter INT INIT := 0;
+  DCL marker INT INIT := 0;
+
+  Worker: PROCESS (n INT);
+    DCL i INT;
+    DO FOR i := 1 TO n;
+      counter := counter + 1;
+    OD;
+    ASSERT counter = n;
+  END Worker;
+
+  Marker: PROCESS ();
+    marker := 7;
+    ASSERT marker = 7;
+  END Marker;
+
+  Stopper: PROCESS ();
+    STOP;
+    ASSERT FALSE;
+  END Stopper;
+
+  START Worker(3);
+  START Marker();
+  START Stopper();
+  ASSERT counter = 3;
+  ASSERT marker = 7;
+
+  WRITELINE("llvm processes ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm processes ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

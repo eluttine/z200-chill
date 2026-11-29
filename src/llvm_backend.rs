@@ -150,6 +150,13 @@ struct ProcSig {
     result: Option<LlvmType>,
 }
 
+#[derive(Clone)]
+struct ProcessSig {
+    symbol: String,
+    env_type: String,
+    params: Vec<LlvmType>,
+}
+
 struct Generator<'a> {
     check: &'a CheckResult,
     lowered: &'a Lowered,
@@ -159,6 +166,8 @@ struct Generator<'a> {
     module: usize,
     globals: &'a HashMap<(usize, String), Global>,
     procs: &'a HashMap<(usize, String), ProcSig>,
+    processes: &'a HashMap<(usize, String), ProcessSig>,
+    in_process: bool,
     moreta_methods: &'a HashMap<crate::lexer::Span, String>,
     moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
     self_symbol: Option<String>,
@@ -216,6 +225,11 @@ pub fn generate(
     out.push_str("declare i32 @printf(ptr, ...)\n");
     out.push_str("declare void @abort()\n");
     out.push_str("declare ptr @calloc(i64, i64)\n");
+    out.push_str("declare void @z_runtime_init()\n");
+    out.push_str("declare void @z_runtime_shutdown()\n");
+    out.push_str("declare ptr @z_process_start(ptr, ptr, i64)\n");
+    out.push_str("declare void @z_process_stop()\n");
+    out.push_str("declare void @z_runtime_pump()\n");
     out.push_str("declare void @free(ptr)\n");
     out.push_str("declare i64 @z_add(i64, i64)\n");
     out.push_str("declare i64 @z_sub(i64, i64)\n");
@@ -333,6 +347,35 @@ pub fn generate(
         .filter(|(_, module)| !module.kind.is_spec())
         .collect::<Vec<_>>();
 
+    let mut process_defs = HashMap::new();
+    for (index, module) in &modules {
+        collect_process_defs(&module.declarations, *index, &mut process_defs);
+    }
+    let mut processes = HashMap::new();
+    let mut process_list = process_defs
+        .iter()
+        .map(|((module, name), def)| (*module, name.clone(), def.clone()))
+        .collect::<Vec<_>>();
+    process_list.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    for (index, (module, name, def)) in process_list.iter().enumerate() {
+        let params = def
+            .params
+            .iter()
+            .map(|param| {
+                resolve_mode(&param.mode, module_modes, *module)
+                    .and_then(|ty| llvm_type(&ty, modes))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        processes.insert(
+            (*module, name.clone()),
+            ProcessSig {
+                symbol: format!("@process_{}_{}", module, ident(name)),
+                env_type: format!("%process_env.{}.{}", module, index),
+                params,
+            },
+        );
+    }
+
     for (index, module) in &modules {
         for declaration in &module.declarations {
             match declaration {
@@ -406,6 +449,18 @@ pub fn generate(
     emit_struct_drop_functions(&mut out, modes, &struct_list)?;
     emit_moreta_types(&mut out, modes)?;
     emit_moreta_drop_functions(&mut out, modes)?;
+    for (module, name, _def) in &process_list {
+        let sig = processes
+            .get(&(*module, name.clone()))
+            .expect("process signature collected");
+        let fields = sig.params.iter().map(|ty| ty.text()).collect::<Vec<_>>();
+        out.push_str(&format!(
+            "{} = type {{ {} }}\n",
+            sig.env_type,
+            fields.join(", ")
+        ));
+    }
+    out.push('\n');
 
     let mut moreta_proc_defs = HashMap::new();
     for mode_def in &program.mode_declarations {
@@ -510,6 +565,8 @@ pub fn generate(
                     module: *index,
                     globals: &globals,
                     procs: &procs,
+                    processes: &processes,
+                    in_process: false,
                     moreta_methods: &moreta_methods,
                     moreta_sigs: &moreta_sigs,
                     self_symbol: None,
@@ -562,6 +619,8 @@ pub fn generate(
                 module: moreta.module,
                 globals: &globals,
                 procs: &procs,
+                processes: &processes,
+                in_process: false,
                 moreta_methods: &moreta_methods,
                 moreta_sigs: &moreta_sigs,
                 self_symbol: None,
@@ -592,6 +651,51 @@ pub fn generate(
         }
     }
 
+    for (module, name, process) in &process_list {
+        let sig = processes
+            .get(&(*module, name.clone()))
+            .expect("process signature collected")
+            .clone();
+        let mut generator = Generator {
+            check,
+            lowered: &lowered,
+            modes,
+            module_modes,
+            profile,
+            module: *module,
+            globals: &globals,
+            procs: &procs,
+            processes: &processes,
+            in_process: false,
+            moreta_methods: &moreta_methods,
+            moreta_sigs: &moreta_sigs,
+            self_symbol: None,
+            self_mode: None,
+            moreta_inits: &moreta_inits,
+            moreta_invariants: &moreta_invariants,
+            body: String::new(),
+            scopes: vec![HashMap::new()],
+            result: None,
+            return_label: String::new(),
+            terminated: false,
+            temp: 0,
+            label: 0,
+            strings: &mut strings,
+            break_labels: Vec::new(),
+            labels: Vec::new(),
+            function_cleanup: None,
+            scope_cleanup: Vec::new(),
+            handler_states: HashMap::new(),
+            entry_handler: None,
+            int_kinds: HashMap::new(),
+            range_bounds: HashMap::new(),
+            result_kind: None,
+        };
+        let function = generator.process_function(*module, process, &sig)?;
+        out.push_str(&function);
+        out.push('\n');
+    }
+
     for (index, module) in &modules {
         let mut generator = Generator {
             check,
@@ -602,6 +706,8 @@ pub fn generate(
             module: *index,
             globals: &globals,
             procs: &procs,
+            processes: &processes,
+            in_process: false,
             moreta_methods: &moreta_methods,
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
@@ -637,9 +743,11 @@ pub fn generate(
     strings.push((rc_fmt.clone(), "live-payloads: %zu\n".to_owned()));
 
     out.push_str("define i32 @main() {\nentry:\n");
+    out.push_str("  call void @z_runtime_init()\n");
     for (index, _) in &modules {
         out.push_str(&format!("  call void @run_module_{index}()\n"));
     }
+    out.push_str("  call void @z_runtime_shutdown()\n");
     for (index, module) in &modules {
         for declaration in &module.declarations {
             let Declaration::Var(vars) = declaration else {
@@ -989,6 +1097,18 @@ fn moreta_init_expr(
         }
     }
     None
+}
+
+fn collect_process_defs(
+    declarations: &[Declaration],
+    module: usize,
+    out: &mut HashMap<(usize, String), crate::ast::ProcessDef>,
+) {
+    for declaration in declarations {
+        if let Declaration::Process(process) = declaration {
+            out.insert((module, process.name.clone()), process.clone());
+        }
+    }
 }
 
 fn collect_moreta_proc_defs(
@@ -1746,6 +1866,78 @@ impl<'a> Generator<'a> {
         Ok(format!(
             "define internal {} {}({}) {{\n{}}}\n",
             return_text, symbol, params, self.body
+        ))
+    }
+
+    fn process_function(
+        &mut self,
+        module: usize,
+        process: &crate::ast::ProcessDef,
+        sig: &ProcessSig,
+    ) -> Result<String, String> {
+        self.in_process = true;
+        self.return_label = self.new_label("process_end");
+        self.line("entry:");
+        let body =
+            self.lowered.bodies.get(process.span).ok_or_else(|| {
+                format!("llvm backend: missing body for process `{}`", process.name)
+            })?;
+        self.prepare_handlers(process.span, body.as_slice())?;
+        let cleanup = self.cleanup_mark();
+        self.function_cleanup = Some(cleanup.clone());
+        self.scope_cleanup.push(cleanup.clone());
+        for (index, (param, ty)) in process.params.iter().zip(&sig.params).enumerate() {
+            let field = self.temp("process_arg_field");
+            self.inst(&format!(
+                "{} = getelementptr {}, ptr %env, i32 0, i32 {}",
+                field, sig.env_type, index
+            ));
+            let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
+            self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+            if *ty == LlvmType::Ptr {
+                self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
+                let loaded = self.temp("process_string");
+                self.inst(&format!("{} = load ptr, ptr {}", loaded, field));
+                self.string_assign(&symbol, &loaded);
+                self.string_slot_push(&symbol);
+            } else {
+                let loaded = self.temp("process_value");
+                self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
+                let mut value = Value {
+                    repr: loaded,
+                    ty: *ty,
+                };
+                let param_type = resolve_mode(&param.mode, self.module_modes, module)?;
+                value = self.check_int_type(&param_type, value)?;
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    ty.text(),
+                    value.repr,
+                    symbol
+                ));
+            }
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(param.name.clone(), Local { symbol, ty: *ty });
+        }
+        self.locals(&process.declarations)?;
+        if process.handler.is_some() {
+            self.handled(process.span, body.as_slice())?;
+        } else {
+            self.stmts(body.as_slice())?;
+        }
+        if !self.terminated {
+            self.cleanup_run(&cleanup);
+            self.br(&self.return_label.clone());
+        }
+        self.scope_cleanup.clear();
+        self.line(&format!("{}:", self.return_label));
+        self.restore_entry_handler();
+        self.inst("ret void");
+        Ok(format!(
+            "define internal void {}(ptr %env) {{\n{}}}\n",
+            sig.symbol, self.body
         ))
     }
 
@@ -3091,6 +3283,66 @@ impl<'a> Generator<'a> {
                 self.scopes.pop();
             }
             Stmt::Empty { .. } => {}
+            Stmt::Start {
+                process,
+                args,
+                passing,
+                ..
+            } => {
+                let sig = self
+                    .processes
+                    .get(&(self.module, process.clone()))
+                    .cloned()
+                    .ok_or_else(|| format!("llvm backend: unknown process `{process}`"))?;
+                if args.len() != sig.params.len() {
+                    return Err("llvm backend: process argument count mismatch".to_owned());
+                }
+                if passing.iter().any(|mode| *mode != Passing::In) {
+                    return Err(
+                        "llvm backend: OUT/INOUT process parameters are not supported yet"
+                            .to_owned(),
+                    );
+                }
+                let env = self.temp("process_env");
+                self.inst(&format!("{} = alloca {}", env, sig.env_type));
+                for (index, (arg, ty)) in args.iter().zip(&sig.params).enumerate() {
+                    let field = self.temp("process_env_field");
+                    self.inst(&format!(
+                        "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
+                        field, sig.env_type, env, index
+                    ));
+                    let value = self.expr(arg)?;
+                    let value = self.convert(value, *ty)?;
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        ty.text(),
+                        value.repr,
+                        field
+                    ));
+                }
+                let size_ptr = self.temp("process_env_size_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr [1 x {}], ptr null, i64 1",
+                    size_ptr, sig.env_type
+                ));
+                let size = self.temp("process_env_size");
+                self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
+                let started = self.temp("process");
+                self.inst(&format!(
+                    "{} = call ptr @z_process_start(ptr {}, ptr {}, i64 {})",
+                    started, sig.symbol, env, size
+                ));
+                self.inst("call void @z_runtime_pump()");
+            }
+            Stmt::Stop { .. } => {
+                if self.in_process {
+                    self.inst("call void @z_process_stop()");
+                    self.inst("unreachable");
+                    self.terminated = true;
+                } else {
+                    self.br(&self.return_label.clone());
+                }
+            }
             Stmt::Cause { name, .. } => {
                 let name = self.string_constant(name);
                 self.inst(&format!("call void @z_throw(ptr {})", name));

@@ -1,4 +1,5 @@
 #include "z200rt.h"
+#include <ucontext.h>
 
 static ZRcEntry *z_rc_entries = NULL;
 
@@ -186,6 +187,191 @@ void z_fail(const char *code, const char *message) {
     }
     fprintf(stderr, "%s: %s\n", code, message);
     exit(1);
+}
+
+typedef struct ZProcess {
+    ucontext_t context;
+    void *stack;
+    void (*entry)(void *);
+    void *env;
+    ZHandler *handlers;
+    ZCleanup *cleanups;
+    ZCleanup *cleanup_base;
+    int done;
+    struct ZProcess *next;
+} ZProcess;
+
+static ucontext_t z_scheduler_context;
+static ZProcess *z_current_process = NULL;
+static ZProcess *z_ready_head = NULL;
+static ZProcess *z_ready_tail = NULL;
+static ZProcess *z_spawning_process = NULL;
+static ZHandler *z_main_handlers = NULL;
+static ZCleanup *z_main_cleanups = NULL;
+static int z_runtime_initialized = 0;
+
+static size_t z_process_stack_size(void) {
+    const char *value = getenv("Z200C_PROCESS_STACK");
+    if (value != NULL) {
+        long parsed = strtol(value, NULL, 10);
+        if (parsed >= 16384) {
+            return (size_t)parsed;
+        }
+    }
+    return 256 * 1024;
+}
+
+static void z_ready_push(ZProcess *process) {
+    process->next = NULL;
+    if (z_ready_tail == NULL) {
+        z_ready_head = process;
+        z_ready_tail = process;
+    } else {
+        z_ready_tail->next = process;
+        z_ready_tail = process;
+    }
+}
+
+static ZProcess *z_ready_pop(void) {
+    ZProcess *process = z_ready_head;
+    if (process == NULL) {
+        return NULL;
+    }
+    z_ready_head = process->next;
+    if (z_ready_head == NULL) {
+        z_ready_tail = NULL;
+    }
+    process->next = NULL;
+    return process;
+}
+
+static void z_process_trampoline(void) {
+    ZProcess *process = z_spawning_process;
+    process->cleanup_base = z_cleanups;
+    process->entry(process->env);
+    process->done = 1;
+    process->handlers = z_handlers;
+    process->cleanups = z_cleanups;
+    swapcontext(&process->context, &z_scheduler_context);
+}
+
+void z_runtime_init(void) {
+    if (z_runtime_initialized) {
+        return;
+    }
+    z_runtime_initialized = 1;
+    z_main_handlers = z_handlers;
+    z_main_cleanups = z_cleanups;
+    z_current_process = NULL;
+}
+
+ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_size) {
+    ZProcess *process = (ZProcess *)calloc(1, sizeof(ZProcess));
+    if (process == NULL) {
+        z_fail("STORAGE", "out of memory creating a process");
+    }
+    process->stack = malloc(z_process_stack_size());
+    if (process->stack == NULL) {
+        z_fail("STORAGE", "out of memory creating a process stack");
+    }
+    if (env_size > 0 && env != NULL) {
+        process->env = malloc((size_t)env_size);
+        if (process->env == NULL) {
+            z_fail("STORAGE", "out of memory copying process arguments");
+        }
+        memcpy(process->env, env, (size_t)env_size);
+    }
+    process->entry = entry;
+    process->handlers = NULL;
+    process->cleanups = NULL;
+    process->done = 0;
+    getcontext(&process->context);
+    process->context.uc_stack.ss_sp = process->stack;
+    process->context.uc_stack.ss_size = z_process_stack_size();
+    process->context.uc_link = &z_scheduler_context;
+    z_spawning_process = process;
+    makecontext(&process->context, z_process_trampoline, 0);
+    z_ready_push(process);
+    if (!z_runtime_initialized) {
+        z_runtime_init();
+    }
+    return process;
+}
+
+void z_process_yield(void) {
+    ZProcess *process = z_current_process;
+    if (process == NULL) {
+        return;
+    }
+    process->handlers = z_handlers;
+    process->cleanups = z_cleanups;
+    z_ready_push(process);
+    swapcontext(&process->context, &z_scheduler_context);
+    z_handlers = process->handlers;
+    z_cleanups = process->cleanups;
+}
+
+void z_process_stop(void) {
+    ZProcess *process = z_current_process;
+    if (process == NULL) {
+        return;
+    }
+    process->done = 1;
+    process->handlers = z_handlers;
+    process->cleanups = z_cleanups;
+    swapcontext(&process->context, &z_scheduler_context);
+    abort();
+}
+
+ZInstance z_process_this(void) {
+    ZInstance instance;
+    instance.process = z_current_process;
+    return instance;
+}
+
+int64_t z_runtime_now(void) {
+    return 0;
+}
+
+static void z_drain_ready(void) {
+    ZProcess *process;
+    while ((process = z_ready_pop()) != NULL) {
+        z_current_process = process;
+        z_handlers = process->handlers;
+        z_cleanups = process->cleanups;
+        swapcontext(&z_scheduler_context, &process->context);
+        process->handlers = z_handlers;
+        process->cleanups = z_cleanups;
+        z_current_process = NULL;
+        if (process->cleanups != process->cleanup_base) {
+            z_cleanups = process->cleanups;
+            z_cleanup_run(process->cleanup_base);
+        }
+        z_handlers = z_main_handlers;
+        z_cleanups = z_main_cleanups;
+        free(process->env);
+        free(process->stack);
+        free(process);
+    }
+}
+
+void z_runtime_pump(void) {
+    if (!z_runtime_initialized) {
+        return;
+    }
+    z_drain_ready();
+}
+
+void z_runtime_shutdown(void) {
+    if (!z_runtime_initialized) {
+        return;
+    }
+    z_drain_ready();
+    z_ready_head = NULL;
+    z_ready_tail = NULL;
+    z_main_handlers = NULL;
+    z_main_cleanups = NULL;
+    z_runtime_initialized = 0;
 }
 
 int64_t z_check_index(int64_t index, int64_t low, int64_t high) {
