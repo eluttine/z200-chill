@@ -6634,6 +6634,88 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_nested_modules() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-nested-modules");
+    let package = "llvmnestedmodules";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  A: MODULE
+    GRANT x;
+    DCL x INT INIT := 1;
+  END A;
+
+  B: MODULE
+    SEIZE x;
+    x := 2;
+  END B;
+
+  C: MODULE
+    SEIZE x;
+    ASSERT x = 2;
+  END C;
+
+  BEGIN
+    D: MODULE
+      GRANT y;
+      DCL y INT INIT := 5;
+    END D;
+    E: MODULE
+      SEIZE y;
+      ASSERT y = 5;
+    END E;
+  END;
+
+  WRITELINE("llvm nested modules ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm nested modules ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

@@ -4101,6 +4101,17 @@ impl<'a> Generator<'a> {
                 self.scopes.pop();
             }
             Stmt::Empty { .. } => {}
+            Stmt::Module {
+                declarations,
+                actions,
+                ..
+            } => {
+                // Nested modules export their declarations into the enclosing
+                // reach. Keep them in the current scope so sibling SEIZEs and
+                // later actions can resolve them.
+                self.locals(declarations)?;
+                self.stmts(actions)?;
+            }
             Stmt::Timing {
                 duration,
                 absolute,
@@ -4632,12 +4643,6 @@ impl<'a> Generator<'a> {
             Stmt::Handled { action, span } => {
                 let key = handler_key(action, *span);
                 self.handled(key, std::slice::from_ref(action.as_ref()))?;
-            }
-            other => {
-                return Err(format!(
-                    "llvm backend: statement `{}` is not supported yet",
-                    stmt_name(other)
-                ))
             }
         }
         Ok(())
@@ -9621,35 +9626,6 @@ fn zero(ty: LlvmType) -> String {
         | LlvmType::Event => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
         LlvmType::Buffer => "zeroinitializer".to_owned(),
-    }
-}
-
-fn stmt_name(stmt: &Stmt) -> &'static str {
-    match stmt {
-        Stmt::Assign { .. } => "ASSIGN",
-        Stmt::Assert { .. } => "ASSERT",
-        Stmt::Call { .. } => "CALL",
-        Stmt::Start { .. } => "START",
-        Stmt::Stop { .. } => "STOP",
-        Stmt::Delay { .. } => "DELAY",
-        Stmt::Continue { .. } => "CONTINUE",
-        Stmt::Send { .. } => "SEND",
-        Stmt::ReceiveCase { .. } => "RECEIVE CASE",
-        Stmt::DelayCase { .. } => "DELAY CASE",
-        Stmt::Timing { .. } => "TIMING",
-        Stmt::Cycle { .. } => "CYCLE",
-        Stmt::Return { .. } => "RETURN",
-        Stmt::Result { .. } => "RESULT",
-        Stmt::If { .. } => "IF",
-        Stmt::Do { .. } => "DO",
-        Stmt::Exit { .. } => "EXIT",
-        Stmt::Case { .. } => "CASE",
-        Stmt::Labelled { .. } => "LABELLED",
-        Stmt::Begin { .. } => "BEGIN",
-        Stmt::Empty { .. } => "EMPTY",
-        Stmt::Cause { .. } => "CAUSE",
-        Stmt::Module { .. } => "MODULE",
-        Stmt::Handled { .. } => "HANDLED",
     }
 }
 
