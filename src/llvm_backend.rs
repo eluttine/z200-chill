@@ -2225,7 +2225,7 @@ impl<'a> Generator<'a> {
                 continue;
             };
             let ty = local.ty;
-            if ty.is_array() {
+            if ty.is_array() || matches!(ty, LlvmType::Event | LlvmType::Buffer) {
                 continue;
             }
             let field = self.temp("commit_field");
@@ -2260,7 +2260,7 @@ impl<'a> Generator<'a> {
                 continue;
             };
             let ty = local.ty;
-            if ty.is_array() {
+            if ty.is_array() || matches!(ty, LlvmType::Event | LlvmType::Buffer) {
                 continue;
             }
             let field = self.temp("reload_field");
@@ -2471,7 +2471,7 @@ impl<'a> Generator<'a> {
                 "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
                 field, id.0, index
             ));
-            if ty.is_array() {
+            if ty.is_array() || matches!(ty, LlvmType::Event | LlvmType::Buffer) {
                 self.scopes.last_mut().expect("scope").insert(
                     component_name.clone(),
                     Local {
@@ -2508,7 +2508,7 @@ impl<'a> Generator<'a> {
         self.line(&format!("{}:", self.return_label));
         for (index, (component_name, component_type)) in components.iter().enumerate() {
             let ty = llvm_type(component_type, self.modes)?;
-            if ty.is_array() {
+            if ty.is_array() || matches!(ty, LlvmType::Event | LlvmType::Buffer) {
                 continue;
             }
             let field = self.temp("self_field");
@@ -3423,7 +3423,10 @@ impl<'a> Generator<'a> {
             if index > 0
                 && !matches!(
                     stmt,
-                    Stmt::Delay { .. } | Stmt::DelayCase { .. } | Stmt::Timing { .. }
+                    Stmt::Delay { .. }
+                        | Stmt::DelayCase { .. }
+                        | Stmt::Timing { .. }
+                        | Stmt::Start { .. }
                 )
             {
                 self.inst("call void @z_runtime_pump_one()");
@@ -6265,6 +6268,9 @@ impl<'a> Generator<'a> {
                 let inner = self.new_label("while_body");
                 self.br(&check);
                 self.start_block(&check);
+                if self.in_process {
+                    self.inst("call void @z_process_yield()");
+                }
                 let condition = self.expr(condition)?;
                 self.inst(&format!(
                     "br i1 {}, label %{}, label %{}",
@@ -6272,9 +6278,6 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&inner);
-                if self.in_process {
-                    self.inst("call void @z_process_yield()");
-                }
                 self.scopes.push(HashMap::new());
                 self.stmts(body)?;
                 self.scopes.pop();
@@ -6323,6 +6326,9 @@ impl<'a> Generator<'a> {
                 let inner = self.new_label("for_body");
                 self.br(&check);
                 self.start_block(&check);
+                if self.in_process {
+                    self.inst("call void @z_process_yield()");
+                }
                 let current = self.temp("for_current");
                 self.inst(&format!("{} = load i64, ptr {}", current, symbol));
                 let comparison = if *down { "sge" } else { "sle" };
@@ -6337,9 +6343,6 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&inner);
-                if self.in_process {
-                    self.inst("call void @z_process_yield()");
-                }
                 let previous = self.scopes.last_mut().expect("scope").insert(
                     counter.clone(),
                     Local {

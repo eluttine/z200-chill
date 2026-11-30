@@ -16,19 +16,24 @@ M: MODULE
   END Counter;
 
   DCL c Counter;
-  DCL done EVENT;
+  DCL done BUFFER(2) INT;
 
   Worker: PROCESS ();
     DCL i INT;
     DO FOR i := 1 TO 5;
       c.Inc();
     OD;
-    CONTINUE done;
+    SEND done(1);
   END Worker;
 
   Checker: PROCESS ();
-    DELAY done;
-    DELAY done;
+    DCL v INT;
+    RECEIVE CASE
+      (done IN v):
+    ESAC;
+    RECEIVE CASE
+      (done IN v):
+    ESAC;
     ASSERT c.Get() = 10;
   END Checker;
 

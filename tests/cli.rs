@@ -5927,6 +5927,97 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_region_event_components() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-region-events");
+    let package = "llvmregionevents";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+SYNMODE Base = MODULE SPEC
+  GRANT Produce, Consume;
+  DCL Value INT INIT := 0;
+  DCL Started EVENT;
+  DCL Ready EVENT;
+  Produce: PROC(n INT) END Produce;
+  Consume: PROC() RETURNS(INT) END Consume;
+END Base;
+
+SYNMODE Base = MODULE BODY
+  Produce: PROC(n INT);
+    DELAY Started;
+    Value := n;
+    CONTINUE Ready;
+  END Produce;
+  Consume: PROC() RETURNS(INT);
+    CONTINUE Started;
+    DELAY Ready;
+    RETURN Value;
+  END Consume;
+END Base;
+
+SYNMODE R = REGION SPEC BASED_ON Base
+END R;
+SYNMODE R = REGION BODY BASED_ON Base
+END R;
+
+M: MODULE
+  SEIZE R;
+  DCL r R;
+  Producer: PROCESS();
+    r.Produce(7);
+  END Producer;
+  Consumer: PROCESS();
+    ASSERT r.Consume() = 7;
+  END Consumer;
+  START Producer();
+  START Consumer();
+  WRITELINE("llvm region events ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm region events ok\n"
+    );
+}
+
+#[test]
 fn llvm_compiles_delay_case() {
     if !llvm_compiler_available() {
         return;

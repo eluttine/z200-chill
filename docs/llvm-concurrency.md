@@ -209,7 +209,9 @@ For cooperative `DELAY` inside a region/object method, the method wrapper must:
 4. reacquire the lock,
 5. reload component state.
 
-This mirrors the interpreter's region/object delay handling.
+This mirrors the interpreter's region/object delay handling. Event and buffer
+components are always referenced through the object storage rather than copied
+into method locals, so waits remain visible across method calls.
 
 ### Task objects
 
