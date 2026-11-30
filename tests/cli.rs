@@ -6466,6 +6466,103 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_task_direct_access() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-task-direct");
+    let package = "llvmtaskdirect";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  SIGNAL inside;
+  SIGNAL done;
+  DCL gate EVENT;
+  DCL c Counter;
+
+  NEWMODE Counter = TASK BODY
+    DCL x INT INIT := 0;
+
+    Bump: PROC ();
+      x := x + 1;
+      SEND inside;
+      SEND inside;
+      DELAY gate;
+      x := x + 10;
+    END Bump;
+  END Counter;
+
+  Worker: PROCESS ();
+    c.Bump();
+  END Worker;
+
+  Mutator: PROCESS ();
+    RECEIVE CASE
+      (inside):
+    ESAC;
+    c.x := 100;
+    SEND done;
+  END Mutator;
+
+  Closer: PROCESS ();
+    RECEIVE CASE
+      (inside):
+    ESAC;
+    CONTINUE gate;
+  END Closer;
+
+  Checker: PROCESS ();
+    RECEIVE CASE
+      (done):
+    ESAC;
+    ASSERT c.x = 100;
+  END Checker;
+
+  START Worker();
+  START Mutator();
+  START Closer();
+  START Checker();
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

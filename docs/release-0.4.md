@@ -22,7 +22,8 @@ semantic gaps left after 0.3.
 
 ## Immediate next slice
 
-Implement the persistent task worker design in
+Direct task field access now takes the per-object lock, and task methods keep
+that lock across `DELAY`. The persistent worker design remains in
 [llvm-task-workers.md](llvm-task-workers.md). The current 0.3 behavior starts one
 process per task method call; it passes existing tests but is not a real worker
 model and makes task shutdown/`TERMINATE` semantics incomplete.

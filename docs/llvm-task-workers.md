@@ -9,6 +9,8 @@ semantics.
 
 - Every `object.TaskMethod(args)` packs the object pointer and arguments into an
   environment and starts a new process.
+- Direct field access acquires the same per-object lock, and task methods keep
+  the lock across `DELAY`, matching serialized direct-access semantics.
 - That process calls the method function, which acquires the per-object lock.
 - Method calls therefore serialize and are FIFO-ish through the scheduler, but:
   - there is no long-lived worker,

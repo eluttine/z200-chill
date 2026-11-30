@@ -3657,6 +3657,26 @@ impl<'a> Generator<'a> {
                 if current != expected {
                     return Err("llvm backend: field assignment type mismatch".to_owned());
                 }
+                let task_lock = if indices.is_empty() {
+                    let location = self.location(root)?;
+                    if let LlvmType::Moreta(id) = location.ty {
+                        if self.modes.get_moreta(id).kind == crate::ast::MoretaKind::Task {
+                            let lock = self.temp("task_field_lock");
+                            self.inst(&format!(
+                                "{} = call ptr @z_region_lock(ptr {})",
+                                lock, location.symbol
+                            ));
+                            self.inst(&format!("call void @z_lock_enter(ptr {})", lock));
+                            Some(lock)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 if let LlvmType::Text { length, .. } = expected {
                     let value = self.expr(value)?;
                     self.text_assign(&pointer, length, &value)?;
@@ -3681,6 +3701,9 @@ impl<'a> Generator<'a> {
                         value.repr,
                         pointer
                     ));
+                }
+                if let Some(lock) = task_lock {
+                    self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
                 }
             }
             Stmt::Assign {
@@ -4368,7 +4391,13 @@ impl<'a> Generator<'a> {
                     }
                     None => "0".to_owned(),
                 };
-                let held_lock = self.method_lock.clone();
+                let held_lock = self.method_lock.clone().filter(|_| {
+                    self.self_mode
+                        .map(|mode| {
+                            self.modes.get_moreta(mode).kind == crate::ast::MoretaKind::Region
+                        })
+                        .unwrap_or(false)
+                });
                 if let Some((lock, object, components)) = &held_lock {
                     self.commit_moreta_components(
                         self.self_mode.expect("method mode"),
@@ -4947,6 +4976,25 @@ impl<'a> Generator<'a> {
             })
             .or_else(|| self.imported_global(name))
             .ok_or_else(|| format!("llvm backend: unknown location `{name}`"))
+    }
+
+    fn task_lock_for_expr(&mut self, base: &ir::Expr) -> Result<Option<String>, String> {
+        let name = match base {
+            ir::Expr::Name { name, .. } => name,
+            _ => return Ok(None),
+        };
+        let location = self.location(name)?;
+        if let LlvmType::Moreta(id) = location.ty {
+            if self.modes.get_moreta(id).kind == crate::ast::MoretaKind::Task {
+                let lock = self.temp("task_field_lock");
+                self.inst(&format!(
+                    "{} = call ptr @z_region_lock(ptr {})",
+                    lock, location.symbol
+                ));
+                return Ok(Some(lock));
+            }
+        }
+        Ok(None)
     }
 
     fn field_pointer(
@@ -6378,6 +6426,10 @@ impl<'a> Generator<'a> {
                         ty: field_ty,
                     });
                 }
+                let task_lock = self.task_lock_for_expr(base)?;
+                if let Some(lock) = &task_lock {
+                    self.inst(&format!("call void @z_lock_enter(ptr {})", lock));
+                }
                 let tmp = self.temp("field_load");
                 self.inst(&format!(
                     "{} = load {}, ptr {}",
@@ -6385,6 +6437,9 @@ impl<'a> Generator<'a> {
                     field_ty.text(),
                     pointer
                 ));
+                if let Some(lock) = &task_lock {
+                    self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
+                }
                 let value_ty = match field_ty {
                     LlvmType::Range { .. } => LlvmType::I64,
                     ty => ty,
