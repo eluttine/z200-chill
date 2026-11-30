@@ -1,0 +1,46 @@
+# 0.4 development plan
+
+Branch: `0.4-dev`
+
+Release focus: hardening the LLVM concurrency preview and closing the remaining
+semantic gaps left after 0.3.
+
+## Goals
+
+1. Persistent task worker processes and task shutdown semantics.
+2. Full main-process termination.
+3. Region-call timeout supervision.
+4. Wide text (`WTEXT`).
+5. Conformance edge cases and performance/debug metadata.
+
+## Constraints
+
+- C backend remains the default and does not grow moreta/concurrency features.
+- Interpreter remains the semantic reference.
+- LLVM remains opt-in via `z200c compile --llvm`.
+- Add focused regression tests for every semantic change.
+
+## Immediate next slice
+
+Implement the persistent task worker design in
+[llvm-task-workers.md](llvm-task-workers.md). The current 0.3 behavior starts one
+process per task method call; it passes existing tests but is not a real worker
+model and makes task shutdown/`TERMINATE` semantics incomplete.
+
+## Verification baseline
+
+```
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all
+```
+
+External targets:
+
+- `corrected/all-examples*.ch` LLVM compile
+- finite/bounded external runs
+- `examples/pipeline`
+
+## Release
+
+Follow `docs/release-0.3.md` as the checklist template once the goals are done.
