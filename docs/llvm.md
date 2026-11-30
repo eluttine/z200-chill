@@ -109,7 +109,8 @@ optimized builds are fast again.
   - arrays of powersets, including whole-array copy, element assignment,
     equality, and per-element cleanup,
 - concurrency phase 1b:
-  - `PROCESS` definitions and `START`/`STOP`,
+  - `PROCESS` definitions and `START`/`STOP`, including `IN` and `LOC` process
+    parameters with `LOC` copy-back on process exit,
   - cooperative runtime scheduler with per-process stacks,
   - `EVENT`, `DELAY`, `CONTINUE`, and `DELAY CASE`,
   - `AFTER`/`AT`/`CYCLE` timers and `TIMEOUT` handlers,

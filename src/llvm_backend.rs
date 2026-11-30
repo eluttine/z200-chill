@@ -166,6 +166,7 @@ struct ProcessSig {
     symbol: String,
     env_type: String,
     params: Vec<LlvmType>,
+    passing: Vec<Passing>,
 }
 
 struct Generator<'a> {
@@ -509,6 +510,7 @@ pub fn generate(
                 symbol: format!("@process_{}_{}", module, ident(name)),
                 env_type: format!("%process_env.{}.{}", module, index),
                 params,
+                passing: def.params.iter().map(|param| param.passing).collect(),
             },
         );
     }
@@ -2489,7 +2491,14 @@ impl<'a> Generator<'a> {
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
         self.scope_cleanup.push(cleanup.clone());
-        for (index, (param, ty)) in process.params.iter().zip(&sig.params).enumerate() {
+        let mut loc_writebacks: Vec<(String, String, LlvmType)> = Vec::new();
+        for (index, ((param, ty), passing)) in process
+            .params
+            .iter()
+            .zip(&sig.params)
+            .zip(&sig.passing)
+            .enumerate()
+        {
             let field = self.temp("process_arg_field");
             self.inst(&format!(
                 "{} = getelementptr {}, ptr %env, i32 0, i32 {}",
@@ -2497,6 +2506,19 @@ impl<'a> Generator<'a> {
             ));
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
             self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+            if *passing == Passing::Loc {
+                let pointer = self.temp("process_loc_ptr");
+                self.inst(&format!("{} = load ptr, ptr {}", pointer, field));
+                let loaded = self.temp("process_loc_value");
+                self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), pointer));
+                self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, symbol));
+                loc_writebacks.push((symbol.clone(), pointer, *ty));
+                self.scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(param.name.clone(), Local { symbol, ty: *ty });
+                continue;
+            }
             if *ty == LlvmType::Ptr {
                 self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
                 let loaded = self.temp("process_string");
@@ -2536,6 +2558,11 @@ impl<'a> Generator<'a> {
         }
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
+        for (symbol, pointer, ty) in &loc_writebacks {
+            let value = self.temp("process_loc_commit");
+            self.inst(&format!("{} = load {}, ptr {}", value, ty.text(), symbol));
+            self.inst(&format!("store {} {}, ptr {}", ty.text(), value, pointer));
+        }
         self.restore_entry_handler();
         self.inst("ret void");
         Ok(format!(
@@ -4541,7 +4568,10 @@ impl<'a> Generator<'a> {
                 if args.len() != sig.params.len() {
                     return Err("llvm backend: process argument count mismatch".to_owned());
                 }
-                if passing.iter().any(|mode| *mode != Passing::In) {
+                if passing
+                    .iter()
+                    .any(|mode| !matches!(mode, Passing::In | Passing::Loc))
+                {
                     return Err(
                         "llvm backend: OUT/INOUT process parameters are not supported yet"
                             .to_owned(),
@@ -4549,20 +4579,27 @@ impl<'a> Generator<'a> {
                 }
                 let env = self.temp("process_env");
                 self.inst(&format!("{} = alloca {}", env, sig.env_type));
-                for (index, (arg, ty)) in args.iter().zip(&sig.params).enumerate() {
+                for (index, ((arg, ty), passing)) in
+                    args.iter().zip(&sig.params).zip(&sig.passing).enumerate()
+                {
                     let field = self.temp("process_env_field");
                     self.inst(&format!(
                         "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
                         field, sig.env_type, env, index
                     ));
-                    let value = self.expr(arg)?;
-                    let value = self.convert(value, *ty)?;
-                    self.inst(&format!(
-                        "store {} {}, ptr {}",
-                        ty.text(),
-                        value.repr,
-                        field
-                    ));
+                    if *passing == Passing::Loc {
+                        let pointer = self.expr_location_pointer(arg)?;
+                        self.inst(&format!("store ptr {}, ptr {}", pointer, field));
+                    } else {
+                        let value = self.expr(arg)?;
+                        let value = self.convert(value, *ty)?;
+                        self.inst(&format!(
+                            "store {} {}, ptr {}",
+                            ty.text(),
+                            value.repr,
+                            field
+                        ));
+                    }
                 }
                 let size_ptr = self.temp("process_env_size_ptr");
                 self.inst(&format!(
