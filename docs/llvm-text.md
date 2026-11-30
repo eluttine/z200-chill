@@ -1,12 +1,15 @@
 # LLVM backend: text locations design
 
-Status: **narrow text implemented**. `TEXT(n)` storage, cleanup, assignment,
-structure fields, conversion to `CHARS`, `WRITETEXT`, `READTEXT`, explicit and
-indexed transfers, text index attributes, editing codes, and io-control codes
-work. Associations and wide text remain. The LLVM backend already supports string values
-(`CHARS`, `CHARS(n) VARYING`, `WCHARS`, `WBOUNDED…`) and `WRITE`/`WRITELINE`.
-Text locations (`TEXT(n)`, `WTEXT(n)`, indexed text, and the formatting
-attributes) are still rejected with `mode ... is not supported yet`.
+Status: **narrow and wide text implemented**. `TEXT(n)` and `WTEXT(n)` storage,
+cleanup, assignment, structure fields, conversion to character strings,
+`WRITETEXT`, `READTEXT`, explicit and indexed transfers, text index attributes,
+editing codes, and io-control codes work. The LLVM backend also supports string
+values (`CHARS`, `CHARS(n) VARYING`, `WCHARS`, `WBOUNDED...`) and
+`WRITE`/`WRITELINE`.
+
+`WTEXT` currently shares the UTF-8-backed byte-oriented runtime. ASCII data
+matches the interpreter; non-ASCII width and index operations still count bytes
+rather than code points.
 
 ## What must be supported
 
@@ -113,8 +116,9 @@ handler-state approach and survives runtime layout changes.
      supports associations. Disconnected in-memory text comes first.
 
 6. **Wide text**
-   - `WTEXT(n)` is deferred. The runtime currently implements narrow text only
-     in the C backend; wide text needs a separate `ZWText` representation.
+   - `WTEXT(n)` is mapped to the same `%ZText` runtime representation as narrow
+     text. This is correct for ASCII data. Codepoint-aware width/index semantics
+     for non-ASCII wide text remain future work.
 
 ## Order of work
 
@@ -136,7 +140,8 @@ handler-state approach and survives runtime layout changes.
 5. Associations. **Implemented** for narrow text: `CONNECT`/`DISCONNECT`,
    `GETUSAGE`, `OUTOFFILE`, `GETTEXTACCESS`/`SETTEXTACCESS`, and
    `GETTEXTRECORD`/`SETTEXTRECORD`.
-5. Associations and wide text, if still in scope.
+6. Wide text. **Implemented** for ASCII via the shared UTF-8 text runtime;
+   codepoint-aware non-ASCII width/index handling remains future work.
 
 ## Tests
 
@@ -144,7 +149,9 @@ handler-state approach and survives runtime layout changes.
   `USAGE`.
 - Text in structures and arrays, including cleanup (`Z200C_RC_STATS=1`).
 - Indexed text with explicit indices.
-- Unsupported association/wide-text constructs producing a clear diagnostic.
+- `WTEXT` assignment, formatting, indexing, and `GETTEXTINDEX` /
+  `SETTEXTINDEX`.
+- Unsupported association constructs producing a clear diagnostic.
 
 ## Constraints
 
