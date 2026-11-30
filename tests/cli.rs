@@ -6783,6 +6783,85 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_inherited_component_modes() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-inherited-mode");
+    let package = "llvminheritedmode";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+SYNMODE Base = MODULE SPEC
+  GRANT Elem, Make;
+  NEWMODE Elem = STRUCT(a INT);
+  Make: PROC() RETURNS(INT) END Make;
+END Base;
+
+SYNMODE Base = MODULE BODY
+  Make: PROC() RETURNS(INT);
+    DCL temp Elem;
+    temp.a := 7;
+    RETURN temp.a;
+  END Make;
+END Base;
+
+SYNMODE R = REGION SPEC BASED_ON Base
+END R;
+
+SYNMODE R = REGION BODY BASED_ON Base
+END R;
+
+M: MODULE
+  SEIZE R;
+  DCL r R;
+  ASSERT r.Make() = 7;
+  WRITELINE("llvm inherited mode ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm inherited mode ok
+"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

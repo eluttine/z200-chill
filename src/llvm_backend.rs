@@ -588,6 +588,24 @@ pub fn generate(
                 }
             }
         }
+        for declaration in &module.declarations {
+            if let Declaration::Mode(mode_def) = declaration {
+                if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body
+                {
+                    collect_mode_proc_types(
+                        declarations,
+                        *index,
+                        module_modes,
+                        modes,
+                        &lowered,
+                        &mut struct_ids,
+                    )?;
+                }
+            }
+        }
+    }
+    for ty in check.types.values() {
+        collect_type(ty, modes, &mut struct_ids)?;
     }
     let mut struct_list = struct_ids.into_iter().collect::<Vec<_>>();
     struct_list.sort_by_key(|id| id.0);
@@ -1455,6 +1473,51 @@ fn collect_mode_defs_ast<'a>(
             }
         }
     }
+}
+
+fn collect_mode_proc_types(
+    declarations: &[Declaration],
+    module: usize,
+    module_modes: &[HashMap<String, Type>],
+    modes: &ModeTable,
+    lowered: &Lowered,
+    out: &mut HashSet<ModeId>,
+) -> Result<(), String> {
+    for declaration in declarations {
+        match declaration {
+            Declaration::Proc(proc_def) => {
+                for param in &proc_def.params {
+                    collect_type(
+                        &resolve_mode(&param.mode, module_modes, module)?,
+                        modes,
+                        out,
+                    )?;
+                }
+                if let Some(mode) = &proc_def.result {
+                    collect_type(&resolve_mode(mode, module_modes, module)?, modes, out)?;
+                }
+                collect_decl_types(&proc_def.declarations, module, module_modes, modes, out)?;
+                if let Some(body) = lowered.bodies.get(proc_def.span) {
+                    collect_stmt_types(&body, module, module_modes, modes, out)?;
+                }
+            }
+            Declaration::Mode(mode_def) => {
+                if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body
+                {
+                    collect_mode_proc_types(
+                        declarations,
+                        module,
+                        module_modes,
+                        modes,
+                        lowered,
+                        out,
+                    )?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn collect_process_defs(

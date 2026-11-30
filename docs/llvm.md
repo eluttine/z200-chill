@@ -97,6 +97,7 @@ optimized builds are fast again.
 - `BUFFER[(length)] mode` declarations as opaque storage, so buffer-heavy
   declaration modules compile; `SEND`/`RECEIVE` and the concurrency model are
   still unsupported,
+- inherited nested mode components as method-local types,
 - nested body modules and reach exports (`STMT MODULE`, `GRANT`/`SEIZE`
   between sibling nested modules),
 - module linking for statically compiled packages:
