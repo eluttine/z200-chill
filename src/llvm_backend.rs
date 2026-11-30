@@ -3272,6 +3272,23 @@ impl<'a> Generator<'a> {
             .get(&key)
             .cloned()
             .ok_or_else(|| "llvm backend: missing handler state".to_owned())?;
+        let begin_block = if body.len() == 1 {
+            if let Stmt::Begin {
+                declarations,
+                actions,
+                ..
+            } = &body[0]
+            {
+                self.scopes.push(HashMap::new());
+                let decl_mark = self.cleanup_mark();
+                self.locals(declarations)?;
+                Some((actions.as_slice(), decl_mark))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mark = self.cleanup_mark();
         self.inst(&format!(
             "call void @z_handler_init(ptr {}, ptr {})",
@@ -3294,7 +3311,11 @@ impl<'a> Generator<'a> {
         self.terminated = true;
 
         self.start_block(&action);
-        self.stmts(body)?;
+        if let Some((actions, _)) = &begin_block {
+            self.stmts(actions)?;
+        } else {
+            self.stmts(body)?;
+        }
         if !self.terminated {
             self.inst(&format!("call void @z_handler_leave(ptr {})", state));
             self.cleanup_run(&mark);
@@ -3366,6 +3387,10 @@ impl<'a> Generator<'a> {
         }
 
         self.start_block(&end);
+        if let Some((_, decl_mark)) = &begin_block {
+            self.cleanup_run(decl_mark);
+            self.scopes.pop();
+        }
         Ok(())
     }
 

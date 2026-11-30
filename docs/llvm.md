@@ -168,6 +168,7 @@ optimized builds are fast again.
   - runtime checks (`ASSERTFAIL`, `OVERFLOW`, `RANGEFAIL`, ...) unwinding to the
     nearest handler,
   - propagation from a callee to a caller's handler,
+  - handled `BEGIN` blocks keep their declarations visible to handler actions,
   - see [llvm-exceptions.md](llvm-exceptions.md) for the `setjmp`/`longjmp` ABI,
 - linkage against `libz200rt.a` for checked integer arithmetic, division/modulo,
   assertion failures, exception handlers, and runtime diagnostics
