@@ -24,7 +24,8 @@ semantic gaps left after 0.3.
 
 Direct task field access now takes the per-object lock, and task methods keep
 that lock across `DELAY`. Process `LOC` parameters now copy in and write back.
-Nested body modules export declarations into the enclosing reach. The persistent worker design remains in
+Nested body modules export declarations into the enclosing reach. Integer `**`
+is supported with runtime `OVERFLOW` checks. The persistent worker design remains in
 [llvm-task-workers.md](llvm-task-workers.md). The current 0.3 behavior starts one
 process per task method call; it passes existing tests but is not a real worker
 model and makes task shutdown/`TERMINATE` semantics incomplete.

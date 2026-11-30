@@ -312,6 +312,7 @@ pub fn generate(
     out.push_str("declare i64 @z_div(i64, i64)\n");
     out.push_str("declare i64 @z_mod(i64, i64)\n");
     out.push_str("declare i64 @z_neg(i64)\n");
+    out.push_str("declare i64 @z_pow(i64, i64)\n");
     out.push_str("declare void @z_fail(ptr, ptr)\n");
     out.push_str("declare i64 @z_check_index(i64, i64, i64)\n");
     out.push_str("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n");
@@ -8356,7 +8357,8 @@ impl<'a> Generator<'a> {
             | BinaryOp::Mul
             | BinaryOp::Div
             | BinaryOp::Mod
-            | BinaryOp::Rem => {
+            | BinaryOp::Rem
+            | BinaryOp::Pow => {
                 if ty == LlvmType::I64 {
                     let function = match op {
                         BinaryOp::Add => "z_add",
@@ -8364,6 +8366,7 @@ impl<'a> Generator<'a> {
                         BinaryOp::Mul => "z_mul",
                         BinaryOp::Div => "z_div",
                         BinaryOp::Mod | BinaryOp::Rem => "z_mod",
+                        BinaryOp::Pow => "z_pow",
                         _ => unreachable!(),
                     };
                     self.inst(&format!(
@@ -8445,7 +8448,7 @@ impl<'a> Generator<'a> {
                     ty: LlvmType::I1,
                 })
             }
-            BinaryOp::Concat | BinaryOp::Pow | BinaryOp::In => Err(format!(
+            BinaryOp::Concat | BinaryOp::In => Err(format!(
                 "llvm backend: binary operator `{:?}` is not supported yet",
                 op
             )),

@@ -221,6 +221,7 @@ int64_t z_check_index(int64_t index, int64_t low, int64_t high);
 int64_t z_div(int64_t a, int64_t b);
 double z_fdiv(double a, double b);
 int64_t z_mod(int64_t a, int64_t b);
+int64_t z_pow(int64_t a, int64_t b);
 int64_t z_add(int64_t a, int64_t b);
 int64_t z_sub(int64_t a, int64_t b);
 int64_t z_mul(int64_t a, int64_t b);

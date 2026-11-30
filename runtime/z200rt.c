@@ -1399,6 +1399,17 @@ double z_fdiv(double a, double b) {
     return a / b;
 }
 
+int64_t z_pow(int64_t a, int64_t b) {
+    if (b < 0) { z_fail("OVERFLOW", "negative exponent"); }
+    int64_t result = 1;
+    for (int64_t i = 0; i < b; i++) {
+        if (__builtin_mul_overflow(result, a, &result)) {
+            z_fail("OVERFLOW", "integer overflow");
+        }
+    }
+    return result;
+}
+
 int64_t z_mod(int64_t a, int64_t b) {
     if (b == 0) { z_fail("OVERFLOW", "division by zero"); }
     if (a == INT64_MIN && b == -1) { z_fail("OVERFLOW", "integer overflow"); }

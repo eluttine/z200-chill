@@ -17,7 +17,8 @@ optimized builds are fast again.
   `OUT`, and `INOUT` parameters, and procedure results
 - `BOOL` (`i1`), `CHAR` (`i32`), `FLOAT` (`double`), and string literals (`ptr`)
 - module and local variables and initializers
-- integer/float arithmetic, comparisons, boolean operators, unary negation/not
+- integer/float arithmetic (including integer `**`), comparisons, boolean
+  operators, unary negation/not
 - integer and `FLOAT(...)` conversions
 - procedures with `IN`, `OUT`, `INOUT`, and `LOC` parameters, including scalar,
   string, structure, and array modes,
