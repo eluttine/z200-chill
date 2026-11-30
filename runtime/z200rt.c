@@ -1458,6 +1458,99 @@ void *z_check_ref(const void *pointer) {
     return (void *)pointer;
 }
 
+#define Z_BITS_MAX 64
+
+static int z_bits_bit(ZBits value, int64_t index) {
+    return (int)((value.bits >> (63 - index)) & 1u);
+}
+
+static ZBits z_bits_empty(void) {
+    ZBits value;
+    memset(&value, 0, sizeof(value));
+    return value;
+}
+
+static void z_bits_set(ZBits *value, int64_t index, int bit) {
+    uint64_t mask = (uint64_t)1 << (63 - index);
+    if (bit) {
+        value->bits |= mask;
+    } else {
+        value->bits &= ~mask;
+    }
+}
+
+ZBits z_bits_literal(int64_t len, const char *text) {
+    ZBits value = z_bits_empty();
+    if (len > Z_BITS_MAX) {
+        z_fail("RANGE", "bit string exceeds the LLVM backend limit");
+    }
+    value.len = len;
+    for (int64_t i = 0; i < len; i++) {
+        z_bits_set(&value, i, text[i] == '1');
+    }
+    return value;
+}
+
+ZBits z_bits_not(ZBits value) {
+    value.bits = ~value.bits;
+    if (value.len < Z_BITS_MAX) {
+        value.bits &= ~(uint64_t)0 << (Z_BITS_MAX - value.len);
+    }
+    return value;
+}
+
+static ZBits z_bits_combine(int op, ZBits left, ZBits right) {
+    if (left.len != right.len) {
+        z_fail("RANGE", "bit strings must have the same length");
+    }
+    if (op == 0) {
+        left.bits &= right.bits;
+    } else if (op == 1) {
+        left.bits |= right.bits;
+    } else {
+        left.bits ^= right.bits;
+    }
+    return left;
+}
+
+ZBits z_bits_and(ZBits left, ZBits right) { return z_bits_combine(0, left, right); }
+ZBits z_bits_or(ZBits left, ZBits right) { return z_bits_combine(1, left, right); }
+ZBits z_bits_xor(ZBits left, ZBits right) { return z_bits_combine(2, left, right); }
+
+ZBits z_bits_concat(ZBits left, ZBits right) {
+    if (left.len + right.len > Z_BITS_MAX) {
+        z_fail("RANGE", "bit string exceeds the LLVM backend limit");
+    }
+    ZBits value = z_bits_empty();
+    value.len = left.len + right.len;
+    for (int64_t i = 0; i < left.len; i++) {
+        z_bits_set(&value, i, z_bits_bit(left, i));
+    }
+    for (int64_t i = 0; i < right.len; i++) {
+        z_bits_set(&value, left.len + i, z_bits_bit(right, i));
+    }
+    return value;
+}
+
+int z_bits_equal(ZBits left, ZBits right) {
+    return left.len == right.len && left.bits == right.bits;
+}
+
+int z_bits_compare(ZBits left, ZBits right) {
+    int64_t common = left.len < right.len ? left.len : right.len;
+    for (int64_t i = 0; i < common; i++) {
+        int l = z_bits_bit(left, i);
+        int r = z_bits_bit(right, i);
+        if (l != r) {
+            return l < r ? -1 : 1;
+        }
+    }
+    if (left.len == right.len) {
+        return 0;
+    }
+    return left.len < right.len ? -1 : 1;
+}
+
 ZPowerSet z_ps_empty(void) {
     ZPowerSet set = { NULL, 0 };
     return set;

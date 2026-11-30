@@ -229,6 +229,20 @@ int64_t z_neg(int64_t a);
 int64_t z_check_int(int64_t value, int64_t low, int64_t high);
 int64_t z_check_range(int64_t value, int64_t low, int64_t high);
 void *z_check_ref(const void *pointer);
+typedef struct {
+    int64_t len;
+    uint64_t bits;
+} ZBits;
+
+ZBits z_bits_literal(int64_t len, const char *text);
+ZBits z_bits_not(ZBits value);
+ZBits z_bits_and(ZBits left, ZBits right);
+ZBits z_bits_or(ZBits left, ZBits right);
+ZBits z_bits_xor(ZBits left, ZBits right);
+ZBits z_bits_concat(ZBits left, ZBits right);
+int z_bits_equal(ZBits left, ZBits right);
+int z_bits_compare(ZBits left, ZBits right);
+
 ZPowerSet z_ps_empty(void);
 void z_ps_assign(ZPowerSet *target, ZPowerSet value);
 void z_ps_drop(ZPowerSet *value);

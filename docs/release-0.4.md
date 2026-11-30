@@ -28,7 +28,8 @@ Nested body modules export declarations into the enclosing reach. Integer `**`
 is supported with runtime `OVERFLOW` checks. Struct types referenced only by
 checked method locals or inherited nested modes are now emitted. Handled `BEGIN`
 block declarations are visible to their handler actions. Arrays of references and
-module-mode objects are supported. The persistent worker design remains in
+module-mode objects are supported. Bit strings up to 64 bits are supported with
+`NOT`, `AND`, `OR`, `XOR`, concatenation, and comparisons. The persistent worker design remains in
 [llvm-task-workers.md](llvm-task-workers.md). The current 0.3 behavior starts one
 process per task method call; it passes existing tests but is not a real worker
 model and makes task shutdown/`TERMINATE` semantics incomplete.

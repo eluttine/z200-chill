@@ -21,6 +21,7 @@ enum ArrayElement {
     PowerSet,
     Ref,
     Moreta(crate::types::MoretaId),
+    Bits,
 }
 
 impl ArrayElement {
@@ -35,6 +36,7 @@ impl ArrayElement {
             Self::PowerSet => "%ZPowerSet".to_owned(),
             Self::Ref => "ptr".to_owned(),
             Self::Moreta(id) => format!("%moreta.{}", id.0),
+            Self::Bits => "%ZBits".to_owned(),
         }
     }
 }
@@ -69,6 +71,7 @@ enum LlvmType {
         high: i128,
     },
     Moreta(crate::types::MoretaId),
+    Bits,
     Event,
 }
 
@@ -84,6 +87,7 @@ impl ArrayElement {
             Self::PowerSet => LlvmType::PowerSet,
             Self::Ref => LlvmType::Ref,
             Self::Moreta(id) => LlvmType::Moreta(id),
+            Self::Bits => LlvmType::Bits,
         }
     }
 }
@@ -106,6 +110,7 @@ impl LlvmType {
             Self::Association => "%ZAssociation".to_owned(),
             Self::Access { .. } => "%ZAccess".to_owned(),
             Self::Moreta(id) => format!("%moreta.{}", id.0),
+            Self::Bits => "%ZBits".to_owned(),
             Self::Event => "%ZEvent".to_owned(),
         }
     }
@@ -276,6 +281,7 @@ pub fn generate(
     out.push_str("%ZText = type { ptr, ptr, i64, i64, %ZAccess, ptr }\n");
     out.push_str("%ZPowerSet = type { ptr, i64 }\n");
     out.push_str("%ZAssociation = type { ptr, i32, i32, i32 }\n");
+    out.push_str("%ZBits = type { i64, i64 }\n");
     out.push_str("%ZEvent = type { ptr, i64, i64 }\n");
     out.push_str("%ZSignal = type { ptr, ptr }\n");
     out.push_str("%ZBuffer = type { ptr, ptr, i64, i64, ptr, ptr }\n");
@@ -318,6 +324,14 @@ pub fn generate(
     out.push_str("declare i64 @z_div(i64, i64)\n");
     out.push_str("declare i64 @z_mod(i64, i64)\n");
     out.push_str("declare i64 @z_neg(i64)\n");
+    out.push_str("declare %ZBits @z_bits_literal(i64, ptr)\n");
+    out.push_str("declare %ZBits @z_bits_not(%ZBits)\n");
+    out.push_str("declare %ZBits @z_bits_and(%ZBits, %ZBits)\n");
+    out.push_str("declare %ZBits @z_bits_or(%ZBits, %ZBits)\n");
+    out.push_str("declare %ZBits @z_bits_xor(%ZBits, %ZBits)\n");
+    out.push_str("declare %ZBits @z_bits_concat(%ZBits, %ZBits)\n");
+    out.push_str("declare i32 @z_bits_equal(%ZBits, %ZBits)\n");
+    out.push_str("declare i32 @z_bits_compare(%ZBits, %ZBits)\n");
     out.push_str("declare i64 @z_pow(i64, i64)\n");
     out.push_str("declare void @z_fail(ptr, ptr)\n");
     out.push_str("declare i64 @z_check_index(i64, i64, i64)\n");
@@ -1972,6 +1986,7 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         Type::Buffer { .. } => Ok(LlvmType::Buffer),
         Type::Instance => Ok(LlvmType::Ref),
         Type::Moreta(id) => Ok(LlvmType::Moreta(*id)),
+        Type::Bits | Type::BoundedBits { .. } => Ok(LlvmType::Bits),
         Type::Event { .. } => Ok(LlvmType::Event),
         Type::Association => Ok(LlvmType::Association),
         Type::Access(access) => Ok(LlvmType::Access {
@@ -2018,6 +2033,7 @@ fn llvm_array_element(ty: Type, _modes: &ModeTable) -> Result<ArrayElement, Stri
         Type::PowerSet(_) => Ok(ArrayElement::PowerSet),
         Type::Ref(_) | Type::Row(_) | Type::Ptr => Ok(ArrayElement::Ref),
         Type::Moreta(id) => Ok(ArrayElement::Moreta(id)),
+        Type::Bits | Type::BoundedBits { .. } => Ok(ArrayElement::Bits),
         other => Err(format!(
             "llvm backend: array element mode `{}` is not supported yet",
             other.describe()
@@ -6392,6 +6408,20 @@ impl<'a> Generator<'a> {
                 repr: value.to_string(),
                 ty: LlvmType::I64,
             }),
+            ir::Expr::Bits { value, .. } => {
+                let name = self.string_constant(value);
+                let tmp = self.temp("bits");
+                self.inst(&format!(
+                    "{} = call %ZBits @z_bits_literal(i64 {}, ptr {})",
+                    tmp,
+                    value.len(),
+                    name
+                ));
+                Ok(Value {
+                    repr: tmp,
+                    ty: LlvmType::Bits,
+                })
+            }
             ir::Expr::Name { name, .. } => self.load_name(name),
             ir::Expr::Unary { op, operand, .. } => {
                 let operand = self.expr(operand)?;
@@ -6418,6 +6448,17 @@ impl<'a> Generator<'a> {
                         Ok(Value {
                             repr: tmp,
                             ty: LlvmType::I1,
+                        })
+                    }
+                    (UnaryOp::Not, LlvmType::Bits) => {
+                        let tmp = self.temp("bits_not");
+                        self.inst(&format!(
+                            "{} = call %ZBits @z_bits_not(%ZBits {})",
+                            tmp, operand.repr
+                        ));
+                        Ok(Value {
+                            repr: tmp,
+                            ty: LlvmType::Bits,
                         })
                     }
                     _ => Err("llvm backend: unsupported unary operation".to_owned()),
@@ -8052,6 +8093,24 @@ impl<'a> Generator<'a> {
             ArrayElement::Struct(id) => {
                 return self.compare_struct_at(&left_pointer, &right_pointer, id);
             }
+            ArrayElement::Bits => {
+                let left_value = self.temp("cmp_bits_left");
+                self.inst(&format!(
+                    "{} = load %ZBits, ptr {}",
+                    left_value, left_pointer
+                ));
+                let right_value = self.temp("cmp_bits_right");
+                self.inst(&format!(
+                    "{} = load %ZBits, ptr {}",
+                    right_value, right_pointer
+                ));
+                let comparison = self.temp("cmp_bits");
+                self.inst(&format!(
+                    "{} = call i32 @z_bits_equal(%ZBits {}, %ZBits {})",
+                    comparison, left_value, right_value
+                ));
+                self.inst(&format!("{} = icmp ne i32 {}, 0", result, comparison));
+            }
             ArrayElement::PowerSet => {
                 let comparison = self.temp("cmp_ps");
                 self.inst(&format!(
@@ -8387,6 +8446,58 @@ impl<'a> Generator<'a> {
             return Err("llvm backend: binary operand type mismatch".to_owned());
         }
         let tmp = self.temp("bin");
+        if ty == LlvmType::Bits {
+            let function = match op {
+                BinaryOp::And | BinaryOp::AndIf => "z_bits_and",
+                BinaryOp::Or | BinaryOp::OrIf => "z_bits_or",
+                BinaryOp::Xor => "z_bits_xor",
+                BinaryOp::Concat => "z_bits_concat",
+                BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge => {
+                    let comparison = self.temp("bits_cmp");
+                    let (function, predicate) = match op {
+                        BinaryOp::Eq => ("z_bits_equal", "ne"),
+                        BinaryOp::Ne => ("z_bits_equal", "eq"),
+                        BinaryOp::Lt => ("z_bits_compare", "slt"),
+                        BinaryOp::Le => ("z_bits_compare", "sle"),
+                        BinaryOp::Gt => ("z_bits_compare", "sgt"),
+                        BinaryOp::Ge => ("z_bits_compare", "sge"),
+                        _ => unreachable!(),
+                    };
+                    self.inst(&format!(
+                        "{} = call i32 @{}(%ZBits {}, %ZBits {})",
+                        comparison, function, left.repr, right.repr
+                    ));
+                    let result = self.temp("bits_result");
+                    self.inst(&format!(
+                        "{} = icmp {} i32 {}, 0",
+                        result, predicate, comparison
+                    ));
+                    return Ok(Value {
+                        repr: result,
+                        ty: LlvmType::I1,
+                    });
+                }
+                _ => {
+                    return Err(format!(
+                        "llvm backend: binary operator `{:?}` is not supported for bit strings",
+                        op
+                    ))
+                }
+            };
+            self.inst(&format!(
+                "{} = call %ZBits @{}(%ZBits {}, %ZBits {})",
+                tmp, function, left.repr, right.repr
+            ));
+            return Ok(Value {
+                repr: tmp,
+                ty: LlvmType::Bits,
+            });
+        }
         if ty == LlvmType::Ref {
             if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
                 return Err(
@@ -8752,7 +8863,7 @@ impl<'a> Generator<'a> {
                                     .to_owned(),
                             )
                         }
-                        LlvmType::Moreta(_) | LlvmType::Event => {
+                        LlvmType::Moreta(_) | LlvmType::Event | LlvmType::Bits => {
                             return Err(
                                 "llvm backend: this location cannot be written with WRITE/WRITELINE"
                                     .to_owned(),
@@ -9722,6 +9833,7 @@ fn zero(ty: LlvmType) -> String {
         | LlvmType::Association
         | LlvmType::Access { .. }
         | LlvmType::Moreta(_)
+        | LlvmType::Bits
         | LlvmType::Event => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
         LlvmType::Buffer => "zeroinitializer".to_owned(),

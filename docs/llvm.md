@@ -60,6 +60,10 @@ optimized builds are fast again.
   - heap `ALLOCATE` / `GETSTACK` for module modes, structures, integers,
     strings, text, and powersets, with `TERMINATE` cleanup,
   - `GETSTACK` currently aliases `ALLOCATE`, matching the interpreter,
+- bit strings (`BOOLS`, `BOOLS(n)`, fixed and `VARYING`) up to 64 bits:
+  - `B'...'`, `O'...'`, and `H'...'` literals,
+  - `NOT`, `AND`, `OR`, `XOR`, `//`, equality, and ordering,
+  - bit-string arrays,
 - one- and multidimensional arrays:
   - array literals and initializers,
   - indexed reads and writes,
@@ -181,6 +185,7 @@ procedures, and local declaration structure.
 ## Explicitly unsupported for now
 
 - sets beyond scalar set values
+- bit strings longer than 64 bits in the LLVM backend
 - wide text (narrow text associations are supported)
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices

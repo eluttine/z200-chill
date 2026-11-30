@@ -7069,6 +7069,77 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_bit_strings() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-bits");
+    let package = "llvmbits";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL b BOOLS INIT := B'1010';
+  DCL fixed BOOLS(4) INIT := B'1010';
+  DCL varying BOOLS(4) VARYING INIT := B'10';
+  DCL arr ARRAY(1:2) BOOLS(2);
+
+  ASSERT b = B'1010';
+  ASSERT fixed = b;
+  ASSERT NOT B'1010' = B'0101';
+  ASSERT (B'1010' AND B'1100') = B'1000';
+  ASSERT (B'1010' OR B'0101') = B'1111';
+  ASSERT (B'1010' XOR B'1100') = B'0110';
+  ASSERT b // B'11' = B'101011';
+  ASSERT B'1' < B'10';
+
+  varying := B'1111';
+  ASSERT varying = B'1111';
+
+  arr(1) := B'00';
+  arr(2) := B'11';
+  ASSERT arr = [B'00', B'11'];
+  WRITELINE("llvm bits ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "llvm bits ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
