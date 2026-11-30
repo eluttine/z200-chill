@@ -7140,6 +7140,84 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_wide_text() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-wide-text");
+    let package = "llvmwidtext";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL narrow TEXT(20);
+  DCL wide WTEXT(20);
+  DCL indexed TEXT(20) INT;
+  DCL dynamic WTEXT(20) DYNAMIC;
+  DCL w WTEXT(10);
+  DCL n INT;
+
+  WRITETEXT(narrow, "%C", 7);
+  ASSERT narrow = "7";
+  READTEXT(narrow, "%C", n);
+  ASSERT n = 7;
+
+  WRITETEXT(wide, "%C", 42);
+  ASSERT wide = W'"42";
+  READTEXT(wide, "%C", n);
+  ASSERT n = 42;
+
+  WRITETEXT(indexed, "%C", 3);
+  ASSERT indexed = "3";
+
+  WRITETEXT(dynamic, "%C", 9);
+  ASSERT dynamic = W'"9";
+
+  SETTEXTINDEX(w, 1);
+  WRITETEXT(w, W'"x");
+  ASSERT w = W'" x";
+  ASSERT GETTEXTINDEX(w) = 0;
+  WRITELINE("llvm wide text ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "llvm wide text ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
@@ -8844,7 +8922,9 @@ entry = "src/main.ch"
         dir.join("src/main.ch"),
         r#"
 M: MODULE
-  DCL t WTEXT(10);
+  NEWMODE S = STRUCT(x INT);
+  DCL s S;
+  s.x +:= 1;
 END M;
 "#,
     )

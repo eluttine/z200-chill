@@ -1970,18 +1970,15 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         }
         Type::Text {
             length,
-            wide: false,
             indexed,
             index,
+            ..
         } => Ok(LlvmType::Text {
             length: *length,
             indexed: *indexed,
             low: index.map(|index| index.low).unwrap_or(0),
             high: index.map(|index| index.high).unwrap_or(0),
         }),
-        Type::Text { wide: true, .. } => {
-            Err("llvm backend: wide text modes are not supported yet".to_owned())
-        }
         Type::PowerSet(_) => Ok(LlvmType::PowerSet),
         Type::Buffer { .. } => Ok(LlvmType::Buffer),
         Type::Instance => Ok(LlvmType::Ref),
