@@ -18,6 +18,7 @@ enum ArrayElement {
     Double,
     Ptr,
     Struct(ModeId),
+    PowerSet,
 }
 
 impl ArrayElement {
@@ -29,6 +30,7 @@ impl ArrayElement {
             Self::Double => "double".to_owned(),
             Self::Ptr => "ptr".to_owned(),
             Self::Struct(id) => format!("%struct.{}", id.0),
+            Self::PowerSet => "%ZPowerSet".to_owned(),
         }
     }
 }
@@ -41,10 +43,29 @@ enum LlvmType {
     Double,
     Ptr,
     Ref,
-    Range { low: i128, high: i128 },
+    Range {
+        low: i128,
+        high: i128,
+    },
     Struct(ModeId),
     Array(ArrayElement, usize),
     Slice(ArrayElement),
+    Text {
+        length: usize,
+        indexed: bool,
+        low: i128,
+        high: i128,
+    },
+    PowerSet,
+    Buffer,
+    Association,
+    Access {
+        indexed: bool,
+        low: i128,
+        high: i128,
+    },
+    Moreta(crate::types::MoretaId),
+    Event,
 }
 
 impl ArrayElement {
@@ -56,6 +77,7 @@ impl ArrayElement {
             Self::Double => LlvmType::Double,
             Self::Ptr => LlvmType::Ptr,
             Self::Struct(id) => LlvmType::Struct(id),
+            Self::PowerSet => LlvmType::PowerSet,
         }
     }
 }
@@ -72,6 +94,13 @@ impl LlvmType {
             Self::Struct(id) => format!("%struct.{}", id.0),
             Self::Array(element, len) => format!("[{} x {}]", len, element.text()),
             Self::Slice(_) => "%slice".to_owned(),
+            Self::Text { .. } => "%ZText".to_owned(),
+            Self::PowerSet => "%ZPowerSet".to_owned(),
+            Self::Buffer => "%ZBuffer".to_owned(),
+            Self::Association => "%ZAssociation".to_owned(),
+            Self::Access { .. } => "%ZAccess".to_owned(),
+            Self::Moreta(id) => format!("%moreta.{}", id.0),
+            Self::Event => "%ZEvent".to_owned(),
         }
     }
 
@@ -123,14 +152,45 @@ struct ProcSig {
     result: Option<LlvmType>,
 }
 
+#[derive(Clone)]
+struct TaskCallSig {
+    symbol: String,
+    env_type: String,
+    params: Vec<LlvmType>,
+}
+
+type MethodLock = (String, String, Vec<(String, usize)>);
+
+#[derive(Clone)]
+struct ProcessSig {
+    symbol: String,
+    env_type: String,
+    params: Vec<LlvmType>,
+}
+
 struct Generator<'a> {
     check: &'a CheckResult,
     lowered: &'a Lowered,
     modes: &'a ModeTable,
     module_modes: &'a [HashMap<String, Type>],
+    profile: crate::manifest::WidthProfile,
     module: usize,
     globals: &'a HashMap<(usize, String), Global>,
     procs: &'a HashMap<(usize, String), ProcSig>,
+    processes: &'a HashMap<(usize, String), ProcessSig>,
+    signals: &'a HashMap<(usize, String), String>,
+    signal_types: &'a HashMap<(usize, String), Vec<Type>>,
+    buffers: &'a HashMap<(usize, String), String>,
+    buffer_types: &'a HashMap<(usize, String), Vec<Type>>,
+    in_process: bool,
+    moreta_methods: &'a HashMap<crate::lexer::Span, String>,
+    task_calls: &'a HashMap<(crate::types::MoretaId, String), TaskCallSig>,
+    moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
+    self_symbol: Option<String>,
+    self_mode: Option<crate::types::MoretaId>,
+    method_lock: Option<MethodLock>,
+    moreta_inits: &'a HashMap<(crate::types::MoretaId, String), crate::ast::Expr>,
+    moreta_invariants: &'a HashMap<crate::types::MoretaId, crate::ast::Expr>,
     body: String,
     scopes: Vec<HashMap<String, Local>>,
     result: Option<(String, LlvmType)>,
@@ -143,6 +203,11 @@ struct Generator<'a> {
     labels: Vec<(String, String, String)>,
     function_cleanup: Option<String>,
     scope_cleanup: Vec<String>,
+    handler_states: HashMap<crate::lexer::Span, String>,
+    entry_handler: Option<String>,
+    int_kinds: HashMap<String, crate::types::IntKind>,
+    range_bounds: HashMap<String, (i64, i64)>,
+    result_kind: Option<crate::types::IntKind>,
 }
 
 pub fn generate(
@@ -151,19 +216,95 @@ pub fn generate(
     _package: &str,
     modes: &ModeTable,
     module_modes: &[HashMap<String, Type>],
+    profile: crate::manifest::WidthProfile,
 ) -> Result<String, String> {
-    if !program.mode_declarations.is_empty() {
-        return Err("llvm backend: top-level mode execution is not supported yet".to_owned());
+    let mut module_modes_owned = module_modes.to_vec();
+    for ((module, name), symbol) in &check.imports {
+        if let ImportedKind::Mode(ty) = &symbol.kind {
+            if let Some(modes) = module_modes_owned.get_mut(*module) {
+                modes.entry(name.clone()).or_insert(**ty);
+            }
+        }
+    }
+    for (index, struct_mode) in modes.modes.iter().enumerate() {
+        let leaf = struct_mode
+            .name
+            .rsplit('!')
+            .next()
+            .unwrap_or(&struct_mode.name);
+        for map in module_modes_owned.iter_mut() {
+            map.entry(leaf.to_owned())
+                .or_insert(Type::Struct(ModeId(index)));
+            map.entry(struct_mode.name.clone())
+                .or_insert(Type::Struct(ModeId(index)));
+        }
+    }
+    for (index, set_mode) in modes.sets.iter().enumerate() {
+        let leaf = set_mode.name.rsplit('!').next().unwrap_or(&set_mode.name);
+        for map in module_modes_owned.iter_mut() {
+            map.entry(leaf.to_owned())
+                .or_insert(Type::Set(crate::types::SetId(index)));
+            map.entry(set_mode.name.clone())
+                .or_insert(Type::Set(crate::types::SetId(index)));
+        }
+    }
+    for moreta in &modes.moretas {
+        for component in &moreta.components {
+            if let crate::modes::MoretaComponent::Mode { name, ty, .. } = component {
+                let leaf = name.rsplit('!').next().unwrap_or(name);
+                for map in module_modes_owned.iter_mut() {
+                    map.entry(leaf.to_owned()).or_insert(*ty);
+                    map.entry(name.clone()).or_insert(*ty);
+                }
+            }
+        }
     }
     let lowered = ir::lower(program, check)
         .map_err(|error| format!("llvm backend: lowering failed: {}", error.message))?;
     let mut out = String::new();
     out.push_str("; generated by z200c (llvm backend)\n\n");
     out.push_str("@str_empty = private unnamed_addr constant [1 x i8] c\"\\00\"\n\n");
-    out.push_str("%slice = type { ptr, i64, i64 }\n\n");
+    out.push_str("%slice = type { ptr, i64, i64 }\n");
+    out.push_str("%ZAccess = type { ptr, i32, i32, i32, i64, i32, ptr }\n");
+    out.push_str("%ZText = type { ptr, ptr, i64, i64, %ZAccess, ptr }\n");
+    out.push_str("%ZPowerSet = type { ptr, i64 }\n");
+    out.push_str("%ZAssociation = type { ptr, i32, i32, i32 }\n");
+    out.push_str("%ZEvent = type { ptr, i64, i64 }\n");
+    out.push_str("%ZSignal = type { ptr, ptr }\n");
+    out.push_str("%ZBuffer = type { ptr, ptr, i64, i64, ptr, ptr }\n");
+    out.push_str("%ZReceiveEntry = type { i32, ptr }\n");
+    out.push_str("%ZPSRange = type { i64, i64 }\n\n");
     out.push_str("declare i32 @puts(ptr)\n");
     out.push_str("declare i32 @printf(ptr, ...)\n");
     out.push_str("declare void @abort()\n");
+    out.push_str("declare ptr @calloc(i64, i64)\n");
+    out.push_str("declare void @z_runtime_init()\n");
+    out.push_str("declare void @z_runtime_shutdown()\n");
+    out.push_str("declare ptr @z_process_start(ptr, ptr, i64)\n");
+    out.push_str("declare void @z_process_stop()\n");
+    out.push_str("declare void @z_process_yield()\n");
+    out.push_str("declare void @z_event_init(ptr, i64)\n");
+    out.push_str("declare void @z_event_wait(ptr, i64)\n");
+    out.push_str("declare void @z_event_continue(ptr)\n");
+    out.push_str("declare i32 @z_delay_case(ptr, i64, i64)\n");
+    out.push_str("declare void @z_signal_send(ptr, ptr, i64, ptr, i64)\n");
+    out.push_str("declare i32 @z_receive(ptr, i64, ptr, i64, i32)\n");
+    out.push_str("declare void @z_buffer_init(ptr, i64)\n");
+    out.push_str("declare void @z_buffer_send(ptr, ptr, i64, i64)\n");
+    out.push_str("declare i32 @z_receive_mixed(ptr, i64, ptr, i64, i32)\n");
+    out.push_str("declare ptr @z_last_sender()\n");
+    out.push_str("declare ptr @z_process_current()\n");
+    out.push_str("declare ptr @z_region_lock(ptr)\n");
+    out.push_str("declare void @z_lock_enter(ptr)\n");
+    out.push_str("declare void @z_lock_leave(ptr)\n");
+    out.push_str("declare void @z_deadline_push(i64)\n");
+    out.push_str("declare void @z_deadline_pop()\n");
+    out.push_str("declare void @z_sleep_ms(i64)\n");
+    out.push_str("declare i64 @z_runtime_now()\n");
+    out.push_str("declare i64 @z_abs_time(i64, i64, i64, i64, i64, i64)\n");
+    out.push_str("declare void @z_runtime_pump()\n");
+    out.push_str("declare void @z_runtime_pump_one()\n");
+    out.push_str("declare void @free(ptr)\n");
     out.push_str("declare i64 @z_add(i64, i64)\n");
     out.push_str("declare i64 @z_sub(i64, i64)\n");
     out.push_str("declare i64 @z_mul(i64, i64)\n");
@@ -186,7 +327,90 @@ pub fn generate(
     out.push_str("declare i64 @z_rc_live_count()\n");
     out.push_str("declare ptr @z_check_ref(ptr)\n");
     out.push_str("declare i64 @z_check_range(i64, i64, i64)\n");
-    out.push_str("declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)\n\n");
+    out.push_str("declare i64 @z_check_int(i64, i64, i64)\n");
+    out.push_str("declare void @z_associate(ptr, ptr)\n");
+    out.push_str("declare void @z_dissociate(ptr)\n");
+    out.push_str("declare void @z_create_association(ptr)\n");
+    out.push_str("declare void @z_delete_association(ptr)\n");
+    out.push_str("declare i32 @z_association_is_associated(ptr)\n");
+    out.push_str("declare i32 @z_association_attribute(ptr, i32)\n");
+    out.push_str("declare ptr @z_get_association(ptr)\n");
+    out.push_str("declare i64 @z_access_usage(ptr)\n");
+    out.push_str("declare i32 @z_access_out_of_file(ptr)\n");
+    out.push_str("declare void @z_connect_access(ptr, ptr, i32, i32, i32, i32, i64, i64, i64)\n");
+    out.push_str("declare void @z_disconnect_access(ptr)\n");
+    out.push_str("declare ptr @z_read_record(ptr, i32, i64, i64, i64)\n");
+    out.push_str("declare void @z_write_record(ptr, i32, i64, ptr, i64, i64)\n");
+    out.push_str("declare void @z_connect_text(ptr, ptr, i32, i32, i32, i32, i64, i64, i64)\n");
+    out.push_str("declare void @z_disconnect_text(ptr)\n");
+    out.push_str("declare i64 @z_text_usage(ptr)\n");
+    out.push_str("declare i32 @z_text_out_of_file(ptr)\n");
+    out.push_str("declare ptr @z_text_get_access(ptr)\n");
+    out.push_str("declare void @z_text_set_access(ptr, ptr)\n");
+    out.push_str("declare ptr @z_text_get_record(ptr)\n");
+    out.push_str("declare void @z_text_set_record(ptr, ptr)\n");
+    out.push_str("declare void @z_association_assign_slot(ptr, ptr)\n");
+    out.push_str("declare void @z_association_drop(ptr)\n");
+    out.push_str("declare void @z_association_drop_slot(ptr)\n");
+    out.push_str("declare void @z_access_assign_slot(ptr, ptr)\n");
+    out.push_str("declare void @z_access_drop(ptr)\n");
+    out.push_str("declare void @z_access_drop_slot(ptr)\n");
+    out.push_str("declare %ZPowerSet @z_ps_literal(i64, ptr)\n");
+    out.push_str("declare void @z_ps_assign_slot(ptr, ptr)\n");
+    out.push_str("declare void @z_ps_drop(ptr)\n");
+    out.push_str("declare void @z_ps_drop_slot(ptr)\n");
+    out.push_str("declare i32 @z_ps_equal_slot(ptr, ptr)\n");
+    out.push_str("declare i32 @z_ps_contains_slot(ptr, i64)\n");
+    out.push_str("declare i32 @z_ps_le_slot(ptr, ptr)\n");
+    out.push_str("declare i32 @z_ps_lt_slot(ptr, ptr)\n");
+    out.push_str("declare i32 @z_ps_ge_slot(ptr, ptr)\n");
+    out.push_str("declare i32 @z_ps_gt_slot(ptr, ptr)\n");
+    out.push_str("declare %ZPowerSet @z_ps_union_slot(ptr, ptr)\n");
+    out.push_str("declare %ZPowerSet @z_ps_intersection_slot(ptr, ptr)\n");
+    out.push_str("declare %ZPowerSet @z_ps_difference_slot(ptr, ptr)\n");
+
+    out.push_str("declare i32 @z_text_equal_text(ptr, ptr)\n");
+    out.push_str("declare i32 @z_text_equal_string(ptr, ptr)\n");
+    out.push_str("declare i64 @z_text_index_slot(ptr)\n");
+    out.push_str("declare void @z_text_set_index(ptr, i64, i64)\n");
+    out.push_str("declare void @z_text_edit_write(ptr, i32, i64, i64)\n");
+    out.push_str("declare void @z_text_edit_read(ptr, i32, i64, i64)\n");
+    out.push_str("declare void @z_text_io_write(ptr, i32, i64)\n");
+    out.push_str("declare void @z_text_io_read(ptr, i32, i64)\n");
+    out.push_str("declare i32 @z_text_begin_read(ptr, i32, i64, i64, i64, i64)\n");
+    out.push_str("declare void @z_text_reset_index(ptr)\n");
+    out.push_str("declare void @z_text_read_literal(ptr, ptr, i64)\n");
+    out.push_str("declare i64 @z_text_read_int_format(ptr, i64, i32, i64, i32, i32)\n");
+    out.push_str("declare i32 @z_text_read_bool_format(ptr, i64, i64, i32, i32)\n");
+    out.push_str("declare i64 @z_text_read_char_format(ptr, i64, i64, i32, i32)\n");
+    out.push_str("declare ptr @z_text_read_string_format(ptr, i64, i64)\n");
+    out.push_str("declare double @z_text_read_float_format(ptr, i64, i64, i32, i32)\n");
+    out.push_str("declare %ZText @z_text_from_string(ptr)\n");
+    out.push_str("declare void @z_text_begin_write(ptr, i32, i64, i64, i64, i64)\n");
+    out.push_str("declare void @z_text_end_write(ptr)\n");
+    out.push_str("declare void @z_text_write(ptr, ptr, i64)\n");
+    out.push_str("declare void @z_text_write_int_format(ptr, i64, i64, i32, i64, i32, i32, i32)\n");
+    out.push_str("declare void @z_text_write_bool_format(ptr, i32, i64, i64, i32, i32, i32)\n");
+    out.push_str("declare void @z_text_write_char_format(ptr, i32, i64, i64, i32, i32, i32)\n");
+    out.push_str("declare void @z_text_write_string_format(ptr, ptr, i64, i64, i32, i32, i32)\n");
+    out.push_str("declare void @z_text_write_float_format(ptr, double, i64, i32, i64, i32, i32, i32, i32, i32)\n");
+    out.push_str("declare void @z_text_drop(ptr)\n");
+    out.push_str("declare void @z_text_drop_slot(ptr)\n");
+    out.push_str("declare ptr @z_text_view(ptr)\n");
+    out.push_str("declare void @z_text_assign(ptr, ptr, i64)\n");
+    out.push_str("declare void @z_text_assign_slot(ptr, ptr)\n");
+    out.push_str(
+        "declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)\n",
+    );
+    out.push_str("declare i32 @setjmp(ptr) returns_twice\n");
+    out.push_str("declare void @z_throw(ptr) noreturn\n");
+    out.push_str("declare ptr @z_exception_current()\n");
+    out.push_str("declare i64 @z_handler_size()\n");
+    out.push_str("declare void @z_handler_init(ptr, ptr)\n");
+    out.push_str("declare void @z_handler_leave(ptr)\n");
+    out.push_str("declare ptr @z_handler_env(ptr)\n");
+    out.push_str("declare ptr @z_handler_current()\n");
+    out.push_str("declare void @z_handler_set(ptr)\n\n");
 
     let mut globals = HashMap::new();
     let mut procs = HashMap::new();
@@ -197,12 +421,110 @@ pub fn generate(
         .filter(|(_, module)| !module.kind.is_spec())
         .collect::<Vec<_>>();
 
+    let mut ast_mode_defs = Vec::new();
+    for mode_def in &program.mode_declarations {
+        ast_mode_defs.push(mode_def);
+        if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body {
+            collect_mode_defs_ast(declarations, &mut ast_mode_defs);
+        }
+    }
+    for (_, module) in &modules {
+        collect_mode_defs_ast(&module.declarations, &mut ast_mode_defs);
+    }
+    for mode_def in ast_mode_defs {
+        if let Some(ty) = check.types.get(&mode_def.span).copied() {
+            for map in module_modes_owned.iter_mut() {
+                map.entry(mode_def.name.clone()).or_insert(ty);
+                let leaf = mode_def.name.rsplit('!').next().unwrap_or(&mode_def.name);
+                map.entry(leaf.to_owned()).or_insert(ty);
+            }
+        }
+    }
+
+    let module_modes = module_modes_owned.as_slice();
+    let mut signals = HashMap::new();
+    let mut signal_types = HashMap::new();
+    let mut buffers = HashMap::new();
+    let mut buffer_types = HashMap::new();
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            if let Declaration::Var(vars) = declaration {
+                for var in vars {
+                    if let Ok(Type::Buffer { element, .. }) =
+                        resolve_mode(&var.mode, module_modes, *index)
+                    {
+                        buffers.insert((*index, var.name.clone()), global_name(*index, &var.name));
+                        buffer_types.insert((*index, var.name.clone()), vec![element.ty()]);
+                    }
+                }
+            }
+        }
+    }
+
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            if let Declaration::Signal(definitions) = declaration {
+                for signal in definitions {
+                    signals.insert(
+                        (*index, signal.name.clone()),
+                        format!("@signal_{}_{}", index, ident(&signal.name)),
+                    );
+                    let mut types = Vec::new();
+                    for mode in &signal.modes {
+                        types.push(resolve_mode(mode, module_modes, *index)?);
+                    }
+                    signal_types.insert((*index, signal.name.clone()), types);
+                }
+            }
+        }
+    }
+
+    let mut process_defs = HashMap::new();
+    for (index, module) in &modules {
+        collect_process_defs(&module.declarations, *index, &mut process_defs);
+    }
+    let mut processes = HashMap::new();
+    let mut process_list = process_defs
+        .iter()
+        .map(|((module, name), def)| (*module, name.clone(), def.clone()))
+        .collect::<Vec<_>>();
+    process_list.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    for (index, (module, name, def)) in process_list.iter().enumerate() {
+        let params = def
+            .params
+            .iter()
+            .map(|param| {
+                check
+                    .types
+                    .get(&param.span)
+                    .copied()
+                    .map(Ok)
+                    .unwrap_or_else(|| resolve_mode(&param.mode, module_modes, *module))
+                    .and_then(|ty| llvm_type(&ty, modes))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        processes.insert(
+            (*module, name.clone()),
+            ProcessSig {
+                symbol: format!("@process_{}_{}", module, ident(name)),
+                env_type: format!("%process_env.{}.{}", module, index),
+                params,
+            },
+        );
+    }
+
     for (index, module) in &modules {
         for declaration in &module.declarations {
             match declaration {
                 Declaration::Var(vars) => {
                     for var in vars {
-                        let ty = llvm_type(&resolve_mode(&var.mode, module_modes, *index)?, modes)?;
+                        let resolved = check
+                            .types
+                            .get(&var.span)
+                            .copied()
+                            .map(Ok)
+                            .unwrap_or_else(|| resolve_mode(&var.mode, module_modes, *index))?;
+                        let ty = llvm_type(&resolved, modes)?;
                         globals.insert(
                             (*index, var.name.clone()),
                             Global {
@@ -215,7 +537,7 @@ pub fn generate(
                 Declaration::Proc(proc_def) => {
                     procs.insert(
                         (*index, proc_def.name.clone()),
-                        proc_signature(*index, proc_def, modes, module_modes)?,
+                        proc_signature(*index, proc_def, modes, module_modes, Some(check))?,
                     );
                 }
                 _ => {}
@@ -268,6 +590,161 @@ pub fn generate(
     struct_list.sort_by_key(|id| id.0);
     emit_struct_types(&mut out, modes, &struct_list)?;
     emit_struct_drop_functions(&mut out, modes, &struct_list)?;
+    emit_moreta_types(&mut out, modes)?;
+    emit_moreta_drop_functions(&mut out, modes)?;
+    for (module, name, _def) in &process_list {
+        let sig = processes
+            .get(&(*module, name.clone()))
+            .expect("process signature collected");
+        let fields = sig.params.iter().map(|ty| ty.text()).collect::<Vec<_>>();
+        out.push_str(&format!(
+            "{} = type {{ {} }}\n",
+            sig.env_type,
+            fields.join(", ")
+        ));
+    }
+    out.push('\n');
+
+    let mut moreta_proc_defs = HashMap::new();
+    for mode_def in &program.mode_declarations {
+        if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body {
+            collect_moreta_proc_defs(declarations, &mut moreta_proc_defs);
+        }
+    }
+    for (_, module) in &modules {
+        collect_moreta_proc_defs(&module.declarations, &mut moreta_proc_defs);
+    }
+    let mut moreta_methods = HashMap::new();
+    let mut moreta_sigs = HashMap::new();
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
+        ) {
+            continue;
+        }
+        for component in &moreta.components {
+            let crate::modes::MoretaComponent::Proc {
+                name,
+                span,
+                signature,
+                ..
+            } = component
+            else {
+                continue;
+            };
+            moreta_methods.insert(*span, format!("@moreta_{}_{}", index, ident(name)));
+            let params = signature
+                .params
+                .iter()
+                .map(|ty| llvm_type(ty, modes))
+                .collect::<Result<Vec<_>, _>>()?;
+            let result = signature
+                .result
+                .as_ref()
+                .map(|ty| llvm_type(ty, modes))
+                .transpose()?;
+            moreta_sigs.insert(
+                *span,
+                ProcSig {
+                    symbol: format!("@moreta_{}_{}", index, ident(name)),
+                    params,
+                    result,
+                },
+            );
+        }
+    }
+
+    let mut moreta_defs = HashMap::new();
+    for (index, module) in &modules {
+        collect_mode_defs(&module.declarations, *index, &mut moreta_defs);
+    }
+    let mut moreta_inits = HashMap::new();
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
+        ) {
+            continue;
+        }
+        let id = crate::types::MoretaId(index);
+        for component in &moreta.components {
+            let crate::modes::MoretaComponent::Var { name, .. } = component else {
+                continue;
+            };
+            if let Some(expr) = moreta_init_expr(id, name, &moreta_defs, &modes.moretas, 0) {
+                moreta_inits.insert((id, name.clone()), expr);
+            }
+        }
+    }
+
+    let mut moreta_invariants = HashMap::new();
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
+        ) {
+            continue;
+        }
+        if let Some(def) = moreta_defs.get(&(moreta.module, moreta.name.clone())) {
+            if let crate::ast::ModeDefinitionBody::Moreta {
+                invariant: Some(invariant),
+                ..
+            } = &def.body
+            {
+                moreta_invariants.insert(crate::types::MoretaId(index), invariant.clone());
+            }
+        }
+    }
+
+    for symbol in signals.values() {
+        out.push_str(&format!(
+            "{} = internal global %ZSignal zeroinitializer\n",
+            symbol
+        ));
+    }
+    out.push('\n');
+
+    let mut task_calls = HashMap::new();
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if moreta.kind != crate::ast::MoretaKind::Task {
+            continue;
+        }
+        let id = crate::types::MoretaId(index);
+        for component in &moreta.components {
+            let crate::modes::MoretaComponent::Proc { name, span, .. } = component else {
+                continue;
+            };
+            let Some(sig) = moreta_sigs.get(span) else {
+                continue;
+            };
+            task_calls.insert(
+                (id, name.clone()),
+                TaskCallSig {
+                    symbol: format!("@task_{}_{}", index, ident(name)),
+                    env_type: format!("%task_env.{}.{}", index, ident(name)),
+                    params: sig.params.clone(),
+                },
+            );
+        }
+    }
+
+    for sig in task_calls.values() {
+        let mut fields = vec!["ptr".to_owned()];
+        fields.extend(sig.params.iter().map(|ty| ty.text()));
+        out.push_str(&format!(
+            "{} = type {{ {} }}\n",
+            sig.env_type,
+            fields.join(", ")
+        ));
+    }
+    out.push('\n');
 
     let mut strings = Vec::new();
     for (index, module) in &modules {
@@ -303,9 +780,24 @@ pub fn generate(
                     lowered: &lowered,
                     modes,
                     module_modes,
+                    profile,
                     module: *index,
                     globals: &globals,
                     procs: &procs,
+                    processes: &processes,
+                    signals: &signals,
+                    signal_types: &signal_types,
+                    buffers: &buffers,
+                    buffer_types: &buffer_types,
+                    in_process: false,
+                    moreta_methods: &moreta_methods,
+                    task_calls: &task_calls,
+                    moreta_sigs: &moreta_sigs,
+                    self_symbol: None,
+                    self_mode: None,
+                    method_lock: None,
+                    moreta_inits: &moreta_inits,
+                    moreta_invariants: &moreta_invariants,
                     body: String::new(),
                     scopes: vec![HashMap::new()],
                     result: None,
@@ -318,6 +810,11 @@ pub fn generate(
                     labels: Vec::new(),
                     function_cleanup: None,
                     scope_cleanup: Vec::new(),
+                    handler_states: HashMap::new(),
+                    entry_handler: None,
+                    int_kinds: HashMap::new(),
+                    range_bounds: HashMap::new(),
+                    result_kind: None,
                 };
                 let function = generator.procedure(proc_def, module)?;
                 out.push_str(&function);
@@ -326,15 +823,98 @@ pub fn generate(
         }
     }
 
-    for (index, module) in &modules {
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
+        ) {
+            continue;
+        }
+        let id = crate::types::MoretaId(index);
+        for component in &moreta.components {
+            let crate::modes::MoretaComponent::Proc { name, span, .. } = component else {
+                continue;
+            };
+            let Some(proc_def) = moreta_proc_defs.get(span) else {
+                continue;
+            };
+            let mut generator = Generator {
+                check,
+                lowered: &lowered,
+                modes,
+                module_modes,
+                profile,
+                module: moreta.module,
+                globals: &globals,
+                procs: &procs,
+                processes: &processes,
+                signals: &signals,
+                signal_types: &signal_types,
+                buffers: &buffers,
+                buffer_types: &buffer_types,
+                in_process: false,
+                moreta_methods: &moreta_methods,
+                task_calls: &task_calls,
+                moreta_sigs: &moreta_sigs,
+                self_symbol: None,
+                self_mode: None,
+                method_lock: None,
+                moreta_inits: &moreta_inits,
+                moreta_invariants: &moreta_invariants,
+                body: String::new(),
+                scopes: vec![HashMap::new()],
+                result: None,
+                return_label: String::new(),
+                terminated: false,
+                temp: 0,
+                label: 0,
+                strings: &mut strings,
+                break_labels: Vec::new(),
+                labels: Vec::new(),
+                function_cleanup: None,
+                scope_cleanup: Vec::new(),
+                handler_states: HashMap::new(),
+                entry_handler: None,
+                int_kinds: HashMap::new(),
+                range_bounds: HashMap::new(),
+                result_kind: None,
+            };
+            let function = generator.moreta_method(id, proc_def, name)?;
+            out.push_str(&function);
+            out.push('\n');
+        }
+    }
+
+    for (module, name, process) in &process_list {
+        let sig = processes
+            .get(&(*module, name.clone()))
+            .expect("process signature collected")
+            .clone();
         let mut generator = Generator {
             check,
             lowered: &lowered,
             modes,
             module_modes,
-            module: *index,
+            profile,
+            module: *module,
             globals: &globals,
             procs: &procs,
+            processes: &processes,
+            signals: &signals,
+            signal_types: &signal_types,
+            buffers: &buffers,
+            buffer_types: &buffer_types,
+            in_process: false,
+            moreta_methods: &moreta_methods,
+            task_calls: &task_calls,
+            moreta_sigs: &moreta_sigs,
+            self_symbol: None,
+            self_mode: None,
+            method_lock: None,
+            moreta_inits: &moreta_inits,
+            moreta_invariants: &moreta_invariants,
             body: String::new(),
             scopes: vec![HashMap::new()],
             result: None,
@@ -347,6 +927,91 @@ pub fn generate(
             labels: Vec::new(),
             function_cleanup: None,
             scope_cleanup: Vec::new(),
+            handler_states: HashMap::new(),
+            entry_handler: None,
+            int_kinds: HashMap::new(),
+            range_bounds: HashMap::new(),
+            result_kind: None,
+        };
+        let function = generator.process_function(*module, process, &sig)?;
+        out.push_str(&function);
+        out.push('\n');
+    }
+
+    for ((mode, name), sig) in &task_calls {
+        out.push_str(&format!(
+            "define internal void {}(ptr %env) {{\nentry:\n",
+            sig.symbol
+        ));
+        out.push_str("  %task_self = load ptr, ptr %env\n");
+        let mut arguments = vec!["ptr %task_self".to_owned()];
+        for (index, ty) in sig.params.iter().enumerate() {
+            let field = format!("%task_arg_{index}_field");
+            out.push_str(&format!(
+                "  {} = getelementptr {}, ptr %env, i32 0, i32 {}\n",
+                field,
+                sig.env_type,
+                index + 1
+            ));
+            let value = format!("%task_arg_{index}");
+            out.push_str(&format!(
+                "  {} = load {}, ptr {}\n",
+                value,
+                ty.text(),
+                field
+            ));
+            arguments.push(format!("{} {}", ty.text(), value));
+        }
+        out.push_str(&format!(
+            "  call void @moreta_{}_{}({})\n",
+            mode.0,
+            ident(name),
+            arguments.join(", ")
+        ));
+        out.push_str("  ret void\n}\n\n");
+    }
+
+    for (index, module) in &modules {
+        let mut generator = Generator {
+            check,
+            lowered: &lowered,
+            modes,
+            module_modes,
+            profile,
+            module: *index,
+            globals: &globals,
+            procs: &procs,
+            processes: &processes,
+            signals: &signals,
+            signal_types: &signal_types,
+            buffers: &buffers,
+            buffer_types: &buffer_types,
+            in_process: false,
+            moreta_methods: &moreta_methods,
+            task_calls: &task_calls,
+            moreta_sigs: &moreta_sigs,
+            self_symbol: None,
+            self_mode: None,
+            method_lock: None,
+            moreta_inits: &moreta_inits,
+            moreta_invariants: &moreta_invariants,
+            body: String::new(),
+            scopes: vec![HashMap::new()],
+            result: None,
+            return_label: String::new(),
+            terminated: false,
+            temp: 0,
+            label: 0,
+            strings: &mut strings,
+            break_labels: Vec::new(),
+            labels: Vec::new(),
+            function_cleanup: None,
+            scope_cleanup: Vec::new(),
+            handler_states: HashMap::new(),
+            entry_handler: None,
+            int_kinds: HashMap::new(),
+            range_bounds: HashMap::new(),
+            result_kind: None,
         };
         let run = generator.module_run(module)?;
         out.push_str(&run);
@@ -359,9 +1024,11 @@ pub fn generate(
     strings.push((rc_fmt.clone(), "live-payloads: %zu\n".to_owned()));
 
     out.push_str("define i32 @main() {\nentry:\n");
+    out.push_str("  call void @z_runtime_init()\n");
     for (index, _) in &modules {
         out.push_str(&format!("  call void @run_module_{index}()\n"));
     }
+    out.push_str("  call void @z_runtime_shutdown()\n");
     for (index, module) in &modules {
         for declaration in &module.declarations {
             let Declaration::Var(vars) = declaration else {
@@ -375,6 +1042,52 @@ pub fn generate(
                     let tmp = format!("%drop_g_{}_{}", index, ident(&var.name));
                     out.push_str(&format!("  {} = load ptr, ptr {}\n", tmp, global.symbol));
                     out.push_str(&format!("  call void @z_string_drop(ptr {})\n", tmp));
+                } else if matches!(global.ty, LlvmType::Text { .. }) {
+                    out.push_str(&format!(
+                        "  call void @z_text_drop(ptr {})\n",
+                        global.symbol
+                    ));
+                } else if matches!(global.ty, LlvmType::PowerSet) {
+                    out.push_str(&format!("  call void @z_ps_drop(ptr {})\n", global.symbol));
+                } else if global.ty == LlvmType::Association {
+                    out.push_str(&format!(
+                        "  call void @z_association_drop(ptr {})\n",
+                        global.symbol
+                    ));
+                } else if let LlvmType::Moreta(id) = global.ty {
+                    if modes.get_moreta(id).components.iter().any(|component| {
+                        matches!(
+                            component,
+                            crate::modes::MoretaComponent::Proc {
+                                destructor: true,
+                                ..
+                            }
+                        )
+                    }) {
+                        out.push_str(&format!(
+                            "  call void @z200_dest_moreta_{}(ptr {})\n",
+                            id.0, global.symbol
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "  call void @z200_drop_moreta_{}(ptr {})\n",
+                            id.0, global.symbol
+                        ));
+                    }
+                } else if matches!(global.ty, LlvmType::Access { .. }) {
+                    out.push_str(&format!(
+                        "  call void @z_access_drop(ptr {})\n",
+                        global.symbol
+                    ));
+                } else if let Some((ArrayElement::PowerSet, len)) = global.ty.array_parts() {
+                    for position in 0..len {
+                        let slot = format!("%drop_ps_{}_{}_{}", index, ident(&var.name), position);
+                        out.push_str(&format!(
+                            "  {} = getelementptr [{} x %ZPowerSet], ptr {}, i64 0, i64 {}\n",
+                            slot, len, global.symbol, position
+                        ));
+                        out.push_str(&format!("  call void @z_ps_drop_slot(ptr {})\n", slot));
+                    }
                 } else if let Some((ArrayElement::Ptr, len)) = global.ty.array_parts() {
                     for position in 0..len {
                         let slot = format!("%drop_ga_{}_{}_{}", index, ident(&var.name), position);
@@ -462,6 +1175,13 @@ fn collect_type(ty: &Type, modes: &ModeTable, out: &mut HashSet<ModeId>) -> Resu
         Type::Array(array) => collect_type(&array.element.ty(), modes, out)?,
         Type::MultiArray(array) => collect_type(&array.element.ty(), modes, out)?,
         Type::Ref(target) => collect_type(&target.ty(), modes, out)?,
+        Type::Moreta(id) => {
+            for component in &modes.get_moreta(*id).components {
+                if let crate::modes::MoretaComponent::Var { ty, .. } = component {
+                    collect_type(ty, modes, out)?;
+                }
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -560,6 +1280,215 @@ fn collect_stmt_types(
     Ok(())
 }
 
+fn collect_timing_spans(stmts: &[Stmt], out: &mut Vec<crate::lexer::Span>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Timing {
+                body,
+                timeout,
+                span,
+                ..
+            } => {
+                out.push(*span);
+                collect_timing_spans(body, out);
+                collect_timing_spans(timeout, out);
+            }
+            Stmt::Cycle { body, .. } => collect_timing_spans(body, out),
+            Stmt::Begin { actions, .. } => collect_timing_spans(actions, out),
+            Stmt::If {
+                branches,
+                else_actions,
+                ..
+            } => {
+                for branch in branches {
+                    collect_timing_spans(&branch.body, out);
+                }
+                if let Some(actions) = else_actions {
+                    collect_timing_spans(actions, out);
+                }
+            }
+            Stmt::Do { body, .. } => collect_timing_spans(body, out),
+            Stmt::Case {
+                alternatives,
+                else_actions,
+                ..
+            } => {
+                for alternative in alternatives {
+                    collect_timing_spans(&alternative.body, out);
+                }
+                if let Some(actions) = else_actions {
+                    collect_timing_spans(actions, out);
+                }
+            }
+            Stmt::Labelled { action, .. } | Stmt::Handled { action, .. } => {
+                collect_timing_spans(std::slice::from_ref(action.as_ref()), out);
+            }
+            Stmt::Module { actions, .. } => collect_timing_spans(actions, out),
+            _ => {}
+        }
+    }
+}
+
+/// The body table keys a handled `BEGIN` block by the block span, not by the
+/// `Handled` wrapper span.
+fn handler_key(stmt: &Stmt, span: crate::lexer::Span) -> crate::lexer::Span {
+    match stmt {
+        Stmt::Begin { span, .. } => *span,
+        _ => span,
+    }
+}
+
+fn collect_handler_spans(stmts: &[Stmt], out: &mut Vec<crate::lexer::Span>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Begin { actions, .. } => collect_handler_spans(actions, out),
+            Stmt::If {
+                branches,
+                else_actions,
+                ..
+            } => {
+                for branch in branches {
+                    collect_handler_spans(&branch.body, out);
+                }
+                if let Some(actions) = else_actions {
+                    collect_handler_spans(actions, out);
+                }
+            }
+            Stmt::Do { body, .. } => collect_handler_spans(body, out),
+            Stmt::Case {
+                alternatives,
+                else_actions,
+                ..
+            } => {
+                for alternative in alternatives {
+                    collect_handler_spans(&alternative.body, out);
+                }
+                if let Some(actions) = else_actions {
+                    collect_handler_spans(actions, out);
+                }
+            }
+            Stmt::Labelled { action, .. } => {
+                collect_handler_spans(std::slice::from_ref(action.as_ref()), out);
+            }
+            Stmt::Handled { action, span } => {
+                out.push(handler_key(action, *span));
+                collect_handler_spans(std::slice::from_ref(action.as_ref()), out);
+            }
+            Stmt::Timing {
+                body,
+                timeout,
+                span,
+                ..
+            } => {
+                out.push(*span);
+                collect_handler_spans(body, out);
+                collect_handler_spans(timeout, out);
+            }
+            Stmt::Cycle { body, .. } => collect_handler_spans(body, out),
+            Stmt::Module { actions, .. } => collect_handler_spans(actions, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_mode_defs(
+    declarations: &[Declaration],
+    module: usize,
+    out: &mut HashMap<(usize, String), crate::ast::ModeDefinition>,
+) {
+    for declaration in declarations {
+        if let Declaration::Mode(mode_def) = declaration {
+            out.insert((module, mode_def.name.clone()), mode_def.clone());
+            if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body {
+                collect_mode_defs(declarations, module, out);
+            }
+        }
+    }
+}
+
+fn moreta_init_expr(
+    id: crate::types::MoretaId,
+    component: &str,
+    defs: &HashMap<(usize, String), crate::ast::ModeDefinition>,
+    modes: &[crate::modes::MoretaMode],
+    depth: usize,
+) -> Option<crate::ast::Expr> {
+    if depth > 32 {
+        return None;
+    }
+    let moreta = &modes[id.0];
+    if let Some(def) = defs.get(&(moreta.module, moreta.name.clone())) {
+        if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &def.body {
+            for declaration in declarations {
+                if let Declaration::Var(vars) = declaration {
+                    for var in vars {
+                        if var.name == component {
+                            if let Some(init) = &var.init {
+                                return Some(init.value.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for base in &moreta.bases {
+        if let Some(expr) = moreta_init_expr(*base, component, defs, modes, depth + 1) {
+            return Some(expr);
+        }
+    }
+    None
+}
+
+fn collect_mode_defs_ast<'a>(
+    declarations: &'a [Declaration],
+    out: &mut Vec<&'a crate::ast::ModeDefinition>,
+) {
+    for declaration in declarations {
+        if let Declaration::Mode(mode_def) = declaration {
+            out.push(mode_def);
+            if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body {
+                collect_mode_defs_ast(declarations, out);
+            }
+        }
+    }
+}
+
+fn collect_process_defs(
+    declarations: &[Declaration],
+    module: usize,
+    out: &mut HashMap<(usize, String), crate::ast::ProcessDef>,
+) {
+    for declaration in declarations {
+        if let Declaration::Process(process) = declaration {
+            out.insert((module, process.name.clone()), process.clone());
+        }
+    }
+}
+
+fn collect_moreta_proc_defs(
+    declarations: &[Declaration],
+    out: &mut HashMap<crate::lexer::Span, ProcDef>,
+) {
+    for declaration in declarations {
+        match declaration {
+            Declaration::Mode(mode_def) => {
+                if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body
+                {
+                    collect_moreta_proc_defs(declarations, out);
+                }
+            }
+            Declaration::Proc(proc_def) => {
+                out.insert(proc_def.span, proc_def.clone());
+            }
+            Declaration::Process(process_def) => {
+                collect_moreta_proc_defs(&process_def.declarations, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn emit_struct_types(out: &mut String, modes: &ModeTable, ids: &[ModeId]) -> Result<(), String> {
     fn visit(
         id: ModeId,
@@ -607,7 +1536,11 @@ fn emit_struct_types(out: &mut String, modes: &ModeTable, ids: &[ModeId]) -> Res
 
 fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, String> {
     match ty {
-        LlvmType::Ptr => Ok(true),
+        LlvmType::Ptr
+        | LlvmType::Text { .. }
+        | LlvmType::PowerSet
+        | LlvmType::Association
+        | LlvmType::Access { .. } => Ok(true),
         LlvmType::Struct(id) => {
             for field in &modes.get(id).fields {
                 let field_ty = llvm_type(&field.ty, modes)?;
@@ -624,10 +1557,110 @@ fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, String> {
 
 fn array_element_owns(element: ArrayElement, modes: &ModeTable) -> Result<bool, String> {
     match element {
-        ArrayElement::Ptr => Ok(true),
+        ArrayElement::Ptr | ArrayElement::PowerSet => Ok(true),
         ArrayElement::Struct(id) => llvm_type_owns(LlvmType::Struct(id), modes),
         _ => Ok(false),
     }
+}
+
+fn moreta_var_components(id: crate::types::MoretaId, modes: &ModeTable) -> Vec<(String, Type)> {
+    modes
+        .get_moreta(id)
+        .components
+        .iter()
+        .filter_map(|component| match component {
+            crate::modes::MoretaComponent::Var { name, ty, .. } => Some((name.clone(), *ty)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn emit_moreta_types(out: &mut String, modes: &ModeTable) -> Result<(), String> {
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
+        ) {
+            continue;
+        }
+        let fields = moreta_var_components(crate::types::MoretaId(index), modes)
+            .iter()
+            .map(|(_, ty)| llvm_type(ty, modes).map(|ty| ty.text()))
+            .collect::<Result<Vec<_>, _>>()?;
+        out.push_str(&format!(
+            "%moreta.{} = type {{ {} }}\n",
+            index,
+            fields.join(", ")
+        ));
+    }
+    out.push('\n');
+    Ok(())
+}
+
+fn emit_moreta_drop_functions(out: &mut String, modes: &ModeTable) -> Result<(), String> {
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
+        ) {
+            continue;
+        }
+        let components = moreta_var_components(crate::types::MoretaId(index), modes);
+        let owns = components
+            .iter()
+            .map(|(_, ty)| llvm_type(ty, modes).and_then(|ty| llvm_type_owns(ty, modes)))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .any(|owns| owns);
+        let _ = owns;
+        out.push_str(&format!(
+            "define internal void @z200_drop_moreta_{}(ptr %value) {{\n",
+            index
+        ));
+        for (field_index, (_, ty)) in components.iter().enumerate() {
+            let ty = llvm_type(ty, modes)?;
+            let pointer = format!("%drop_moreta_field_{field_index}");
+            out.push_str(&format!(
+                "  {} = getelementptr %moreta.{}, ptr %value, i32 0, i32 {}\n",
+                pointer, index, field_index
+            ));
+            let mut counter = 0usize;
+            emit_drop_value(out, &pointer, ty, modes, &mut counter, 1)?;
+        }
+        out.push_str("  ret void\n}\n\n");
+        let destructor = moreta
+            .components
+            .iter()
+            .find_map(|component| match component {
+                crate::modes::MoretaComponent::Proc {
+                    name,
+                    destructor: true,
+                    ..
+                } => Some(name),
+                _ => None,
+            });
+        if let Some(destructor) = destructor {
+            out.push_str(&format!(
+                "define internal void @z200_dest_moreta_{}(ptr %value) {{\n",
+                index
+            ));
+            out.push_str(&format!(
+                "  call void @moreta_{}_{}(ptr %value)\n",
+                index,
+                ident(destructor)
+            ));
+            out.push_str(&format!(
+                "  call void @z200_drop_moreta_{}(ptr %value)\n",
+                index
+            ));
+            out.push_str("  ret void\n}\n\n");
+        }
+    }
+    Ok(())
 }
 
 fn emit_struct_drop_functions(
@@ -672,6 +1705,16 @@ fn emit_drop_value(
         LlvmType::Ptr => {
             out.push_str(&format!(
                 "{prefix}call void @z_string_drop_slot(ptr {pointer})\n"
+            ));
+        }
+        LlvmType::Text { .. } => {
+            out.push_str(&format!(
+                "{prefix}call void @z_text_drop_slot(ptr {pointer})\n"
+            ));
+        }
+        LlvmType::PowerSet => {
+            out.push_str(&format!(
+                "{prefix}call void @z_ps_drop_slot(ptr {pointer})\n"
             ));
         }
         LlvmType::Struct(id) => {
@@ -736,18 +1779,46 @@ fn proc_signature(
     proc_def: &ProcDef,
     modes: &ModeTable,
     module_modes: &[HashMap<String, Type>],
+    check: Option<&CheckResult>,
 ) -> Result<ProcSig, String> {
     let mut params = Vec::new();
     for param in &proc_def.params {
-        params.push(llvm_type(
-            &resolve_mode(&param.mode, module_modes, module)?,
-            modes,
-        )?);
+        let ty = if let Some(ty) = check.and_then(|check| {
+            check
+                .types
+                .get(&param.span)
+                .or_else(|| check.types.get(&param.mode.span))
+                .copied()
+        }) {
+            ty
+        } else if let Ok(ty) = resolve_mode(&param.mode, module_modes, module) {
+            ty
+        } else if let Some(ty) = nested_mode_type(modes, &param.mode.name) {
+            ty
+        } else {
+            return Err(format!(
+                "llvm backend: unsupported mode `{}`",
+                param.mode.name
+            ));
+        };
+        params.push(llvm_type(&ty, modes)?);
     }
     let result = proc_def
         .result
         .as_ref()
-        .map(|mode| resolve_mode(mode, module_modes, module).and_then(|ty| llvm_type(&ty, modes)))
+        .map(|mode| {
+            let ty = if let Some(ty) = check.and_then(|check| check.types.get(&mode.span).copied())
+            {
+                ty
+            } else if let Ok(ty) = resolve_mode(mode, module_modes, module) {
+                ty
+            } else if let Some(ty) = nested_mode_type(modes, &mode.name) {
+                ty
+            } else {
+                return Err(format!("llvm backend: unsupported mode `{}`", mode.name));
+            };
+            llvm_type(&ty, modes)
+        })
         .transpose()?;
     Ok(ProcSig {
         symbol: proc_name(module, &proc_def.name),
@@ -756,14 +1827,50 @@ fn proc_signature(
     })
 }
 
+fn nested_mode_type(modes: &ModeTable, name: &str) -> Option<Type> {
+    let leaf = name.rsplit('!').next().unwrap_or(name);
+    for moreta in &modes.moretas {
+        for component in &moreta.components {
+            if let crate::modes::MoretaComponent::Mode {
+                name: component_name,
+                ty,
+                ..
+            } = component
+            {
+                let component_leaf = component_name.rsplit('!').next().unwrap_or(component_name);
+                if component_name == name || component_leaf == leaf {
+                    return Some(*ty);
+                }
+            }
+        }
+    }
+    for (index, mode) in modes.modes.iter().enumerate() {
+        let mode_leaf = mode.name.rsplit('!').next().unwrap_or(&mode.name);
+        if mode.name == name || mode_leaf == leaf {
+            return Some(Type::Struct(ModeId(index)));
+        }
+    }
+    for (index, mode) in modes.sets.iter().enumerate() {
+        let mode_leaf = mode.name.rsplit('!').next().unwrap_or(&mode.name);
+        if mode.name == name || mode_leaf == leaf {
+            return Some(Type::Set(crate::types::SetId(index)));
+        }
+    }
+    None
+}
+
 fn resolve_mode(
     mode: &ModeRef,
     module_modes: &[HashMap<String, Type>],
     module: usize,
 ) -> Result<Type, String> {
-    let names = module_modes.get(module).cloned().unwrap_or_default();
-    crate::types::resolve_mode_ref(mode, &names)
-        .ok_or_else(|| format!("llvm backend: unsupported mode `{}`", mode.name))
+    let names = module_modes
+        .get(module)
+        .cloned()
+        .or_else(|| module_modes.first().cloned())
+        .unwrap_or_default();
+    let resolved = crate::types::resolve_mode_ref(mode, &names);
+    resolved.ok_or_else(|| format!("llvm backend: unsupported mode `{}`", mode.name))
 }
 
 fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
@@ -775,7 +1882,32 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         Type::String | Type::BoundedString { .. } | Type::WString | Type::WBoundedString { .. } => {
             Ok(LlvmType::Ptr)
         }
-        Type::Ref(_) | Type::Ptr => Ok(LlvmType::Ref),
+        Type::Text {
+            length,
+            wide: false,
+            indexed,
+            index,
+        } => Ok(LlvmType::Text {
+            length: *length,
+            indexed: *indexed,
+            low: index.map(|index| index.low).unwrap_or(0),
+            high: index.map(|index| index.high).unwrap_or(0),
+        }),
+        Type::Text { wide: true, .. } => {
+            Err("llvm backend: wide text modes are not supported yet".to_owned())
+        }
+        Type::PowerSet(_) => Ok(LlvmType::PowerSet),
+        Type::Buffer { .. } => Ok(LlvmType::Buffer),
+        Type::Instance => Ok(LlvmType::Ref),
+        Type::Moreta(id) => Ok(LlvmType::Moreta(*id)),
+        Type::Event { .. } => Ok(LlvmType::Event),
+        Type::Association => Ok(LlvmType::Association),
+        Type::Access(access) => Ok(LlvmType::Access {
+            indexed: access.indexed,
+            low: access.index.map(|index| index.low).unwrap_or(0),
+            high: access.index.map(|index| index.high).unwrap_or(0),
+        }),
+        Type::Ref(_) | Type::Row(_) | Type::Ptr => Ok(LlvmType::Ref),
         Type::Null => Ok(LlvmType::Ref),
         Type::Range { low, high } => Ok(LlvmType::Range {
             low: *low,
@@ -811,6 +1943,7 @@ fn llvm_array_element(ty: Type, _modes: &ModeTable) -> Result<ArrayElement, Stri
             Ok(ArrayElement::Ptr)
         }
         Type::Struct(id) => Ok(ArrayElement::Struct(id)),
+        Type::PowerSet(_) => Ok(ArrayElement::PowerSet),
         other => Err(format!(
             "llvm backend: array element mode `{}` is not supported yet",
             other.describe()
@@ -846,9 +1979,80 @@ impl<'a> Generator<'a> {
     fn module_run(&mut self, module: &Module) -> Result<String, String> {
         self.return_label = self.new_label("module_end");
         self.line("entry:");
+        let body = self.lowered.bodies.get(module.span).ok_or_else(|| {
+            format!(
+                "llvm backend: missing body for module `{}`",
+                module.span.start
+            )
+        })?;
+        self.register_imported_globals();
+        self.prepare_handlers(module.span, body.as_slice())?;
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
         self.scope_cleanup.push(cleanup.clone());
+        for declaration in &module.declarations {
+            let Declaration::Var(vars) = declaration else {
+                continue;
+            };
+            for var in vars {
+                let resolved = self
+                    .check
+                    .types
+                    .get(&var.span)
+                    .copied()
+                    .map(Ok)
+                    .unwrap_or_else(|| resolve_mode(&var.mode, self.module_modes, self.module))?;
+                if let Type::Int(kind) = resolved {
+                    if let Some(global) = self.globals.get(&(self.module, var.name.clone())) {
+                        self.int_kinds.insert(global.symbol.clone(), kind);
+                    }
+                }
+            }
+        }
+        for declaration in &module.declarations {
+            let Declaration::Var(vars) = declaration else {
+                continue;
+            };
+            for var in vars {
+                if let Some(global) = self.globals.get(&(self.module, var.name.clone())) {
+                    let resolved = self
+                        .check
+                        .types
+                        .get(&var.span)
+                        .copied()
+                        .map(Ok)
+                        .unwrap_or_else(|| {
+                            resolve_mode(&var.mode, self.module_modes, self.module)
+                        })?;
+                    if let Type::Event { length } = resolved {
+                        let length = length.map(|value| value as i64).unwrap_or(0);
+                        let symbol = global.symbol.clone();
+                        self.inst(&format!(
+                            "call void @z_event_init(ptr {}, i64 {})",
+                            symbol, length
+                        ));
+                    }
+                    if let Type::Buffer { length, .. } = resolved {
+                        let length = length.map(|value| value as i64).unwrap_or(1);
+                        let symbol = global.symbol.clone();
+                        self.inst(&format!(
+                            "call void @z_buffer_init(ptr {}, i64 {})",
+                            symbol, length
+                        ));
+                    }
+                    if let LlvmType::Moreta(id) = global.ty {
+                        let symbol = global.symbol.clone();
+                        self.initialize_moreta(&symbol, id)?;
+                        if let Some(args) = &var.constructor_args {
+                            if !args.is_empty() {
+                                self.call_moreta_constructor(&symbol, id, args)?;
+                            }
+                        }
+                        self.check_moreta_invariants(&symbol, id)?;
+                    }
+                }
+            }
+        }
         for declaration in &module.declarations {
             let Declaration::Var(vars) = declaration else {
                 continue;
@@ -872,12 +2076,29 @@ impl<'a> Generator<'a> {
                 } else if global.ty == LlvmType::Ptr {
                     let value = self.expr(&expr)?;
                     self.string_assign(&global.symbol, &value.repr);
+                } else if let LlvmType::Text { length, .. } = global.ty {
+                    let value = self.expr(&expr)?;
+                    let symbol = global.symbol.clone();
+                    self.text_assign(&symbol, length, &value)?;
+                } else if matches!(global.ty, LlvmType::PowerSet) {
+                    let value = self.expr(&expr)?;
+                    let symbol = global.symbol.clone();
+                    self.ps_assign(&symbol, &value)?;
+                } else if global.ty == LlvmType::Association {
+                    let value = self.expr(&expr)?;
+                    let symbol = global.symbol.clone();
+                    self.assoc_assign(&symbol, &value)?;
+                } else if matches!(global.ty, LlvmType::Access { .. }) {
+                    let value = self.expr(&expr)?;
+                    let symbol = global.symbol.clone();
+                    self.access_assign(&symbol, &value)?;
                 } else if self.type_owns(global.ty)? {
                     let symbol = global.symbol.clone();
                     self.store_owned_value(&symbol, global.ty, &expr)?;
                 } else {
                     let value = self.expr(&expr)?;
                     let converted = self.convert(value, global.ty)?;
+                    let converted = self.check_int_symbol(&global.symbol.clone(), converted)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         global.ty.text(),
@@ -887,19 +2108,18 @@ impl<'a> Generator<'a> {
                 }
             }
         }
-        let body = self.lowered.bodies.get(module.span).ok_or_else(|| {
-            format!(
-                "llvm backend: missing body for module `{}`",
-                module.span.start
-            )
-        })?;
-        self.stmts(&body)?;
+        if module.handler.is_some() {
+            self.handled(module.span, body.as_slice())?;
+        } else {
+            self.stmts_with_pump(body.as_slice())?;
+        }
         if !self.terminated {
             self.cleanup_run(&cleanup);
             self.br(&self.return_label.clone());
         }
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
+        self.restore_entry_handler();
         self.inst("ret void");
         Ok(format!(
             "define internal void @run_module_{}() {{\n{}}}\n",
@@ -907,31 +2127,134 @@ impl<'a> Generator<'a> {
         ))
     }
 
-    fn procedure(&mut self, proc_def: &ProcDef, _module: &Module) -> Result<String, String> {
+    fn commit_moreta_components(
+        &mut self,
+        mode: crate::types::MoretaId,
+        object: &str,
+        components: &[(String, usize)],
+    ) -> Result<(), String> {
+        for (name, index) in components {
+            let Some(local) = self.find_local(name) else {
+                continue;
+            };
+            let ty = local.ty;
+            if ty.is_array() {
+                continue;
+            }
+            let field = self.temp("commit_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
+                field, mode.0, object, index
+            ));
+            let loaded = self.temp("commit_value");
+            self.inst(&format!(
+                "{} = load {}, ptr {}",
+                loaded,
+                ty.text(),
+                local.symbol
+            ));
+            if ty == LlvmType::Ptr {
+                self.string_assign(&field, &loaded);
+            } else {
+                self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, field));
+            }
+        }
+        Ok(())
+    }
+
+    fn reload_moreta_components(
+        &mut self,
+        mode: crate::types::MoretaId,
+        object: &str,
+        components: &[(String, usize)],
+    ) -> Result<(), String> {
+        for (name, index) in components {
+            let Some(local) = self.find_local(name) else {
+                continue;
+            };
+            let ty = local.ty;
+            if ty.is_array() {
+                continue;
+            }
+            let field = self.temp("reload_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
+                field, mode.0, object, index
+            ));
+            let loaded = self.temp("reload_value");
+            self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
+            if ty == LlvmType::Ptr {
+                self.inst(&format!(
+                    "call void @z_string_assign(ptr {}, ptr {})",
+                    local.symbol, loaded
+                ));
+            } else {
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    ty.text(),
+                    loaded,
+                    local.symbol
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn moreta_method(
+        &mut self,
+        id: crate::types::MoretaId,
+        proc_def: &ProcDef,
+        name: &str,
+    ) -> Result<String, String> {
         let sig = self
-            .procs
-            .get(&(self.module, proc_def.name.clone()))
-            .ok_or_else(|| format!("llvm backend: missing signature for `{}`", proc_def.name))?
-            .clone();
+            .moreta_sigs
+            .get(&proc_def.span)
+            .cloned()
+            .ok_or_else(|| format!("llvm backend: missing method signature for `{name}`"))?;
         self.return_label = self.new_label("ret");
-        let mut param_texts = Vec::new();
+        self.result_kind = match &proc_def.result {
+            Some(mode) => {
+                let ty = self
+                    .check
+                    .types
+                    .get(&mode.span)
+                    .copied()
+                    .or_else(|| resolve_mode(mode, self.module_modes, self.module).ok());
+                match ty {
+                    Some(Type::Int(kind)) => Some(kind),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        let mut param_texts = vec!["ptr %self".to_owned()];
         for (param, ty) in proc_def.params.iter().zip(&sig.params) {
             let pointer = ty.is_array()
                 || param.passing != Passing::In
+                || matches!(ty, LlvmType::PowerSet)
                 || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?);
             let text = if pointer { "ptr".to_owned() } else { ty.text() };
             param_texts.push(format!("{} %arg_{}", text, ident(&param.name)));
         }
         let pointer_result = match sig.result {
             Some(result) if result.is_array() => true,
+            Some(LlvmType::PowerSet) => true,
             Some(result) if matches!(result, LlvmType::Struct(_)) => self.type_owns(result)?,
             _ => false,
         };
         if pointer_result {
-            param_texts.insert(0, "ptr %arg_result".to_owned());
+            param_texts.insert(1, "ptr %arg_result".to_owned());
         }
         let params = param_texts.join(", ");
+        self.self_symbol = Some("%self".to_owned());
+        self.self_mode = Some(id);
         self.line("entry:");
+        let body = self
+            .lowered
+            .bodies
+            .get(proc_def.span)
+            .ok_or_else(|| format!("llvm backend: missing body for method `{name}`"))?;
+        self.prepare_handlers(proc_def.span, body.as_slice())?;
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
         self.scope_cleanup.push(cleanup.clone());
@@ -953,15 +2276,40 @@ impl<'a> Generator<'a> {
         for (param, ty) in proc_def.params.iter().zip(&sig.params) {
             if ty.is_array()
                 || param.passing != Passing::In
+                || matches!(ty, LlvmType::PowerSet)
                 || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?)
             {
-                self.scopes.last_mut().expect("scope").insert(
-                    param.name.clone(),
-                    Local {
-                        symbol: format!("%arg_{}", ident(&param.name)),
-                        ty: *ty,
-                    },
-                );
+                let symbol = format!("%arg_{}", ident(&param.name));
+                let param_type = if let Some(ty) = self
+                    .check
+                    .types
+                    .get(&param.span)
+                    .or_else(|| self.check.types.get(&param.mode.span))
+                    .copied()
+                {
+                    ty
+                } else if let Ok(ty) = resolve_mode(&param.mode, self.module_modes, self.module) {
+                    ty
+                } else if let Some(ty) = nested_mode_type(self.modes, &param.mode.name) {
+                    ty
+                } else {
+                    Type::IntLiteral
+                };
+                match param_type {
+                    Type::Int(kind) => {
+                        self.int_kinds.insert(symbol.clone(), kind);
+                    }
+                    Type::Range { low, high } => {
+                        let low = i64::try_from(low).unwrap_or(i64::MIN);
+                        let high = i64::try_from(high).unwrap_or(i64::MAX);
+                        self.range_bounds.insert(symbol.clone(), (low, high));
+                    }
+                    _ => {}
+                }
+                self.scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(param.name.clone(), Local { symbol, ty: *ty });
                 continue;
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
@@ -971,10 +2319,27 @@ impl<'a> Generator<'a> {
                 self.string_assign(&symbol, &format!("%arg_{}", ident(&param.name)));
                 self.string_slot_push(&symbol);
             } else {
+                let mut value = Value {
+                    repr: format!("%arg_{}", ident(&param.name)),
+                    ty: *ty,
+                };
+                let param_type =
+                    self.check
+                        .types
+                        .get(&param.span)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            resolve_mode(&param.mode, self.module_modes, self.module)
+                                .unwrap_or_else(|_| {
+                                    nested_mode_type(self.modes, &param.mode.name)
+                                        .unwrap_or(Type::IntLiteral)
+                                })
+                        });
+                value = self.check_int_type(&param_type, value)?;
                 self.inst(&format!(
-                    "store {} %arg_{}, ptr {}",
+                    "store {} {}, ptr {}",
                     ty.text(),
-                    ident(&param.name),
+                    value.repr,
                     symbol
                 ));
             }
@@ -984,19 +2349,349 @@ impl<'a> Generator<'a> {
                 .insert(param.name.clone(), Local { symbol, ty: *ty });
         }
         self.locals(&proc_def.declarations)?;
-        let body = self.lowered.bodies.get(proc_def.span).ok_or_else(|| {
-            format!(
-                "llvm backend: missing body for procedure `{}`",
-                proc_def.name
+        let components = moreta_var_components(id, self.modes);
+        let method_lock = if matches!(
+            self.modes.get_moreta(id).kind,
+            crate::ast::MoretaKind::Region | crate::ast::MoretaKind::Task
+        ) {
+            let lock = self.temp("method_lock");
+            self.inst(&format!("{} = call ptr @z_region_lock(ptr %self)", lock));
+            self.inst(&format!("call void @z_lock_enter(ptr {})", lock));
+            Some(lock)
+        } else {
+            None
+        };
+        self.method_lock = method_lock.clone().map(|lock| {
+            (
+                lock,
+                "%self".to_owned(),
+                components
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (name, _))| (name.clone(), index))
+                    .collect::<Vec<_>>(),
             )
-        })?;
-        self.stmts(&body)?;
+        });
+        for (index, (component_name, component_type)) in components.iter().enumerate() {
+            let ty = llvm_type(component_type, self.modes)?;
+            if self.type_owns(ty)? && ty != LlvmType::Ptr {
+                return Err(format!(
+                    "llvm backend: owned component `{component_name}` is not supported in methods yet"
+                ));
+            }
+            let field = self.temp("self_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
+                field, id.0, index
+            ));
+            if ty.is_array() {
+                self.scopes.last_mut().expect("scope").insert(
+                    component_name.clone(),
+                    Local {
+                        symbol: field.clone(),
+                        ty,
+                    },
+                );
+                continue;
+            }
+            let symbol = self.temp(&format!("{}_value", ident(component_name)));
+            self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+            if ty == LlvmType::Ptr {
+                self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
+                let loaded = self.temp("self_string");
+                self.inst(&format!("{} = load ptr, ptr {}", loaded, field));
+                self.string_assign(&symbol, &loaded);
+                self.string_slot_push(&symbol);
+            } else {
+                let loaded = self.temp("self_value");
+                self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
+                self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, symbol));
+            }
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(component_name.clone(), Local { symbol, ty });
+        }
+        self.stmts(body.as_slice())?;
         if !self.terminated {
             self.cleanup_run(&cleanup);
             self.br(&self.return_label.clone());
         }
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
+        for (index, (component_name, component_type)) in components.iter().enumerate() {
+            let ty = llvm_type(component_type, self.modes)?;
+            if ty.is_array() {
+                continue;
+            }
+            let field = self.temp("self_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
+                field, id.0, index
+            ));
+            let symbol = self
+                .find_local(component_name)
+                .map(|local| local.symbol)
+                .ok_or_else(|| "llvm backend: missing method component".to_owned())?;
+            let loaded = self.temp("self_commit");
+            self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), symbol));
+            if ty == LlvmType::Ptr {
+                self.string_assign(&field, &loaded);
+            } else {
+                self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, field));
+            }
+        }
+        if let Some((lock, _, _)) = self.method_lock.clone() {
+            self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
+        }
+        self.restore_entry_handler();
+        match sig.result {
+            Some(_) if pointer_result => self.inst("ret void"),
+            Some(result_ty) => {
+                let (symbol, _) = self.result.clone().expect("result");
+                let value = self.temp("retval");
+                self.inst(&format!(
+                    "{} = load {}, ptr {}",
+                    value,
+                    result_ty.text(),
+                    symbol
+                ));
+                self.inst(&format!("ret {} {}", result_ty.text(), value));
+            }
+            None => self.inst("ret void"),
+        }
+        let return_text = match sig.result {
+            Some(_) if pointer_result => "void".to_owned(),
+            Some(result_ty) => result_ty.text(),
+            None => "void".to_owned(),
+        };
+        let symbol = format!("@moreta_{}_{}", id.0, ident(name));
+        Ok(format!(
+            "define internal {} {}({}) {{\n{}}}\n",
+            return_text, symbol, params, self.body
+        ))
+    }
+
+    fn process_function(
+        &mut self,
+        module: usize,
+        process: &crate::ast::ProcessDef,
+        sig: &ProcessSig,
+    ) -> Result<String, String> {
+        self.in_process = true;
+        self.return_label = self.new_label("process_end");
+        self.line("entry:");
+        let body =
+            self.lowered.bodies.get(process.span).ok_or_else(|| {
+                format!("llvm backend: missing body for process `{}`", process.name)
+            })?;
+        self.prepare_handlers(process.span, body.as_slice())?;
+        let cleanup = self.cleanup_mark();
+        self.function_cleanup = Some(cleanup.clone());
+        self.scope_cleanup.push(cleanup.clone());
+        for (index, (param, ty)) in process.params.iter().zip(&sig.params).enumerate() {
+            let field = self.temp("process_arg_field");
+            self.inst(&format!(
+                "{} = getelementptr {}, ptr %env, i32 0, i32 {}",
+                field, sig.env_type, index
+            ));
+            let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
+            self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+            if *ty == LlvmType::Ptr {
+                self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
+                let loaded = self.temp("process_string");
+                self.inst(&format!("{} = load ptr, ptr {}", loaded, field));
+                self.string_assign(&symbol, &loaded);
+                self.string_slot_push(&symbol);
+            } else {
+                let loaded = self.temp("process_value");
+                self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
+                let mut value = Value {
+                    repr: loaded,
+                    ty: *ty,
+                };
+                let param_type = resolve_mode(&param.mode, self.module_modes, module)?;
+                value = self.check_int_type(&param_type, value)?;
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    ty.text(),
+                    value.repr,
+                    symbol
+                ));
+            }
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(param.name.clone(), Local { symbol, ty: *ty });
+        }
+        self.locals(&process.declarations)?;
+        if process.handler.is_some() {
+            self.handled(process.span, body.as_slice())?;
+        } else {
+            self.stmts(body.as_slice())?;
+        }
+        if !self.terminated {
+            self.cleanup_run(&cleanup);
+            self.br(&self.return_label.clone());
+        }
+        self.scope_cleanup.clear();
+        self.line(&format!("{}:", self.return_label));
+        self.restore_entry_handler();
+        self.inst("ret void");
+        Ok(format!(
+            "define internal void {}(ptr %env) {{\n{}}}\n",
+            sig.symbol, self.body
+        ))
+    }
+
+    fn procedure(&mut self, proc_def: &ProcDef, _module: &Module) -> Result<String, String> {
+        let sig = self
+            .procs
+            .get(&(self.module, proc_def.name.clone()))
+            .ok_or_else(|| format!("llvm backend: missing signature for `{}`", proc_def.name))?
+            .clone();
+        self.return_label = self.new_label("ret");
+        self.result_kind = match &proc_def.result {
+            Some(mode) => {
+                let ty = resolve_mode(mode, self.module_modes, self.module)?;
+                match ty {
+                    Type::Int(kind) => Some(kind),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        let mut param_texts = Vec::new();
+        for (param, ty) in proc_def.params.iter().zip(&sig.params) {
+            let pointer = ty.is_array()
+                || param.passing != Passing::In
+                || matches!(ty, LlvmType::PowerSet)
+                || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?);
+            let text = if pointer { "ptr".to_owned() } else { ty.text() };
+            param_texts.push(format!("{} %arg_{}", text, ident(&param.name)));
+        }
+        let pointer_result = match sig.result {
+            Some(result) if result.is_array() => true,
+            Some(LlvmType::PowerSet) => true,
+            Some(result) if matches!(result, LlvmType::Struct(_)) => self.type_owns(result)?,
+            _ => false,
+        };
+        if pointer_result {
+            param_texts.insert(0, "ptr %arg_result".to_owned());
+        }
+        let params = param_texts.join(", ");
+        self.line("entry:");
+        let body = self.lowered.bodies.get(proc_def.span).ok_or_else(|| {
+            format!(
+                "llvm backend: missing body for procedure `{}`",
+                proc_def.name
+            )
+        })?;
+        self.register_imported_globals();
+        self.prepare_handlers(proc_def.span, body.as_slice())?;
+        let cleanup = self.cleanup_mark();
+        self.function_cleanup = Some(cleanup.clone());
+        self.scope_cleanup.push(cleanup.clone());
+        if let Some(result_ty) = sig.result {
+            if pointer_result {
+                self.result = Some(("%arg_result".to_owned(), result_ty));
+            } else {
+                let symbol = self.temp("result");
+                self.inst(&format!("{} = alloca {}", symbol, result_ty.text()));
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    result_ty.text(),
+                    zero(result_ty),
+                    symbol
+                ));
+                self.result = Some((symbol, result_ty));
+            }
+        }
+        for (param, ty) in proc_def.params.iter().zip(&sig.params) {
+            if ty.is_array()
+                || param.passing != Passing::In
+                || matches!(ty, LlvmType::PowerSet)
+                || (matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)?)
+            {
+                let symbol = format!("%arg_{}", ident(&param.name));
+                let param_type =
+                    self.check
+                        .types
+                        .get(&param.span)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            resolve_mode(&param.mode, self.module_modes, self.module)
+                                .unwrap_or_else(|_| {
+                                    nested_mode_type(self.modes, &param.mode.name)
+                                        .unwrap_or(Type::IntLiteral)
+                                })
+                        });
+                match param_type {
+                    Type::Int(kind) => {
+                        self.int_kinds.insert(symbol.clone(), kind);
+                    }
+                    Type::Range { low, high } => {
+                        let low = i64::try_from(low).unwrap_or(i64::MIN);
+                        let high = i64::try_from(high).unwrap_or(i64::MAX);
+                        self.range_bounds.insert(symbol.clone(), (low, high));
+                    }
+                    _ => {}
+                }
+                self.scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(param.name.clone(), Local { symbol, ty: *ty });
+                continue;
+            }
+            let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
+            self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+            if *ty == LlvmType::Ptr {
+                self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
+                self.string_assign(&symbol, &format!("%arg_{}", ident(&param.name)));
+                self.string_slot_push(&symbol);
+            } else {
+                let mut value = Value {
+                    repr: format!("%arg_{}", ident(&param.name)),
+                    ty: *ty,
+                };
+                let param_type =
+                    self.check
+                        .types
+                        .get(&param.span)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            resolve_mode(&param.mode, self.module_modes, self.module)
+                                .unwrap_or_else(|_| {
+                                    nested_mode_type(self.modes, &param.mode.name)
+                                        .unwrap_or(Type::IntLiteral)
+                                })
+                        });
+                value = self.check_int_type(&param_type, value)?;
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    ty.text(),
+                    value.repr,
+                    symbol
+                ));
+            }
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(param.name.clone(), Local { symbol, ty: *ty });
+        }
+        self.locals(&proc_def.declarations)?;
+        if proc_def.handler.is_some() {
+            self.handled(proc_def.span, body.as_slice())?;
+        } else {
+            self.stmts(body.as_slice())?;
+        }
+        if !self.terminated {
+            self.cleanup_run(&cleanup);
+            self.br(&self.return_label.clone());
+        }
+        self.scope_cleanup.clear();
+        self.line(&format!("{}:", self.return_label));
+        self.restore_entry_handler();
         match sig.result {
             Some(_) if pointer_result => self.inst("ret void"),
             Some(result_ty) => {
@@ -1023,21 +2718,293 @@ impl<'a> Generator<'a> {
         ))
     }
 
+    fn call_moreta_constructor(
+        &mut self,
+        object: &str,
+        id: crate::types::MoretaId,
+        args: &[crate::ast::Expr],
+    ) -> Result<(), String> {
+        let Some((signature, span)) = self.modes.moreta_constructor(id) else {
+            return Err("llvm backend: module mode has no constructor".to_owned());
+        };
+        let symbol = self
+            .moreta_methods
+            .get(&span)
+            .cloned()
+            .ok_or_else(|| "llvm backend: missing constructor symbol".to_owned())?;
+        let mut lowered = vec![format!("ptr {}", object)];
+        for (arg, ty) in args.iter().zip(&signature.params) {
+            let expr = self
+                .lowered
+                .exprs
+                .get(arg.span())
+                .ok_or_else(|| "llvm backend: missing constructor argument".to_owned())?;
+            let ty = llvm_type(ty, self.modes)?;
+            let value = self.expr(&expr)?;
+            let value = self.convert(value, ty)?;
+            lowered.push(format!("{} {}", ty.text(), value.repr));
+        }
+        self.inst(&format!("call void {}({})", symbol, lowered.join(", ")));
+        Ok(())
+    }
+
+    fn refresh_self_components(&mut self) -> Result<(), String> {
+        let (Some(_), Some(mode)) = (self.self_symbol.clone(), self.self_mode) else {
+            return Ok(());
+        };
+        let components = moreta_var_components(mode, self.modes);
+        for (index, (name, component_type)) in components.iter().enumerate() {
+            let Some(local) = self.find_local(name) else {
+                continue;
+            };
+            let ty = llvm_type(component_type, self.modes)?;
+            if ty.is_array() {
+                continue;
+            }
+            let field = self.temp("self_refresh_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
+                field, mode.0, index
+            ));
+            let loaded = self.temp("self_refresh");
+            self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
+            if ty == LlvmType::Ptr {
+                self.inst(&format!(
+                    "call void @z_string_assign(ptr {}, ptr {})",
+                    local.symbol, loaded
+                ));
+            } else {
+                self.inst(&format!(
+                    "store {} {}, ptr {}",
+                    ty.text(),
+                    loaded,
+                    local.symbol
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_moreta_invariants(
+        &mut self,
+        object: &str,
+        id: crate::types::MoretaId,
+    ) -> Result<(), String> {
+        let components = moreta_var_components(id, self.modes);
+        let mut pushed_scope = false;
+        for component in &components {
+            let _ = component;
+        }
+        let mut current = Some(id);
+        let mut chain = Vec::new();
+        while let Some(mode) = current {
+            chain.push(mode);
+            current = self.modes.get_moreta(mode).bases.first().copied();
+        }
+        for mode in chain.into_iter().rev() {
+            let Some(ast_expr) = self.moreta_invariants.get(&mode).cloned() else {
+                continue;
+            };
+            if !pushed_scope {
+                self.scopes.push(HashMap::new());
+                for (index, (name, component_type)) in
+                    moreta_var_components(id, self.modes).iter().enumerate()
+                {
+                    let ty = llvm_type(component_type, self.modes)?;
+                    let field = self.temp("invariant_field");
+                    self.inst(&format!(
+                        "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
+                        field, id.0, object, index
+                    ));
+                    self.scopes
+                        .last_mut()
+                        .expect("scope")
+                        .insert(name.clone(), Local { symbol: field, ty });
+                }
+                pushed_scope = true;
+            }
+            let expr = self
+                .lowered
+                .exprs
+                .get(ast_expr.span())
+                .ok_or_else(|| "llvm backend: missing invariant expression".to_owned())?;
+            let value = self.expr(&expr)?;
+            let value = self.convert(value, LlvmType::I1)?;
+            let ok = self.new_label("invariant_ok");
+            let fail = self.new_label("invariant_fail");
+            self.inst(&format!(
+                "br i1 {}, label %{}, label %{}",
+                value.repr, ok, fail
+            ));
+            self.terminated = true;
+            self.start_block(&fail);
+            let code = self.string_constant("INVFAIL");
+            let message = self.string_constant("module-mode invariant failed");
+            self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+            self.inst("unreachable");
+            self.terminated = true;
+            self.start_block(&ok);
+        }
+        if pushed_scope {
+            self.scopes.pop();
+        }
+        Ok(())
+    }
+
+    fn call_moreta_constructor_ir(
+        &mut self,
+        object: &str,
+        id: crate::types::MoretaId,
+        args: &[Node],
+    ) -> Result<(), String> {
+        let Some((signature, span)) = self.modes.moreta_constructor(id) else {
+            return Err("llvm backend: module mode has no constructor".to_owned());
+        };
+        let symbol = self
+            .moreta_methods
+            .get(&span)
+            .cloned()
+            .ok_or_else(|| "llvm backend: missing constructor symbol".to_owned())?;
+        let mut lowered = vec![format!("ptr {}", object)];
+        for (arg, ty) in args.iter().zip(&signature.params) {
+            let ty = llvm_type(ty, self.modes)?;
+            let value = self.expr(arg)?;
+            let value = self.convert(value, ty)?;
+            lowered.push(format!("{} {}", ty.text(), value.repr));
+        }
+        self.inst(&format!("call void {}({})", symbol, lowered.join(", ")));
+        Ok(())
+    }
+
+    fn initialize_moreta(
+        &mut self,
+        object: &str,
+        id: crate::types::MoretaId,
+    ) -> Result<(), String> {
+        let components = moreta_var_components(id, self.modes);
+        self.scopes.push(HashMap::new());
+        for (index, (name, component_type)) in components.iter().enumerate() {
+            let ty = llvm_type(component_type, self.modes)?;
+            if matches!(ty, LlvmType::Moreta(_)) {
+                self.scopes.pop();
+                return Err(
+                    "llvm backend: nested module-mode component initializers are not supported yet"
+                        .to_owned(),
+                );
+            }
+            let field = self.temp("moreta_init_field");
+            self.inst(&format!(
+                "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
+                field, id.0, object, index
+            ));
+            self.scopes.last_mut().expect("scope").insert(
+                name.clone(),
+                Local {
+                    symbol: field.clone(),
+                    ty,
+                },
+            );
+            let Some(ast_expr) = self.moreta_inits.get(&(id, name.clone())).cloned() else {
+                continue;
+            };
+            let expr = self
+                .lowered
+                .exprs
+                .get(ast_expr.span())
+                .ok_or_else(|| "llvm backend: missing component initializer".to_owned())?;
+            match ty {
+                LlvmType::Ptr => {
+                    let value = self.expr(&expr)?;
+                    self.string_assign(&field, &value.repr);
+                }
+                LlvmType::Text { length, .. } => {
+                    let value = self.expr(&expr)?;
+                    self.text_assign(&field, length, &value)?;
+                }
+                LlvmType::PowerSet => {
+                    let value = self.expr(&expr)?;
+                    self.ps_assign(&field, &value)?;
+                }
+                LlvmType::Association => {
+                    let value = self.expr(&expr)?;
+                    self.assoc_assign(&field, &value)?;
+                }
+                LlvmType::Access { .. } => {
+                    let value = self.expr(&expr)?;
+                    self.access_assign(&field, &value)?;
+                }
+                LlvmType::Struct(_) if self.type_owns(ty)? => {
+                    self.store_owned_value(&field, ty, &expr)?;
+                }
+                _ => {
+                    let value = self.expr(&expr)?;
+                    let value = self.convert(value, ty)?;
+                    let value = self.check_int_type(component_type, value)?;
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        ty.text(),
+                        value.repr,
+                        field
+                    ));
+                }
+            }
+        }
+        self.scopes.pop();
+        Ok(())
+    }
+
     fn locals(&mut self, declarations: &[Declaration]) -> Result<(), String> {
         for declaration in declarations {
             let Declaration::Var(vars) = declaration else {
                 continue;
             };
             for var in vars {
-                let ty = llvm_type(
-                    &resolve_mode(&var.mode, self.module_modes, self.module)?,
-                    self.modes,
-                )?;
+                let resolved = self
+                    .check
+                    .types
+                    .get(&var.span)
+                    .copied()
+                    .map(Ok)
+                    .unwrap_or_else(|| resolve_mode(&var.mode, self.module_modes, self.module))?;
+                let ty = llvm_type(&resolved, self.modes)?;
                 let symbol = self.temp(&format!("{}_addr", ident(&var.name)));
+                if let Type::Int(kind) = resolved {
+                    self.int_kinds.insert(symbol.clone(), kind);
+                }
                 self.inst(&format!("{} = alloca {}", symbol, ty.text()));
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), zero(ty), symbol));
                 if ty == LlvmType::Ptr {
                     self.string_slot_push(&symbol);
+                } else if let LlvmType::Text { .. } = ty {
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z_text_drop_slot, ptr {})",
+                        symbol
+                    ));
+                } else if matches!(ty, LlvmType::PowerSet) {
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                        symbol
+                    ));
+                } else if matches!(ty, LlvmType::Association) {
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z_association_drop_slot, ptr {})",
+                        symbol
+                    ));
+                } else if matches!(ty, LlvmType::Access { .. }) {
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z_access_drop_slot, ptr {})",
+                        symbol
+                    ));
+                } else if let LlvmType::Moreta(id) = ty {
+                    let drop = if self.modes.moreta_destructor(id).is_some() {
+                        format!("@z200_dest_moreta_{}", id.0)
+                    } else {
+                        format!("@z200_drop_moreta_{}", id.0)
+                    };
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr {}, ptr {})",
+                        drop, symbol
+                    ));
                 } else if let LlvmType::Struct(id) = ty {
                     if self.type_owns(ty)? {
                         self.inst(&format!(
@@ -1059,6 +3026,29 @@ impl<'a> Generator<'a> {
                         self.register_array_cleanup(&symbol, ArrayElement::Struct(id), len)?;
                     }
                 }
+                if let Type::Event { length } = resolved {
+                    let length = length.map(|value| value as i64).unwrap_or(0);
+                    self.inst(&format!(
+                        "call void @z_event_init(ptr {}, i64 {})",
+                        symbol, length
+                    ));
+                }
+                if let Type::Buffer { length, .. } = resolved {
+                    let length = length.map(|value| value as i64).unwrap_or(1);
+                    self.inst(&format!(
+                        "call void @z_buffer_init(ptr {}, i64 {})",
+                        symbol, length
+                    ));
+                }
+                if let LlvmType::Moreta(id) = ty {
+                    self.initialize_moreta(&symbol, id)?;
+                    if let Some(args) = &var.constructor_args {
+                        if !args.is_empty() {
+                            self.call_moreta_constructor(&symbol, id, args)?;
+                        }
+                    }
+                    self.check_moreta_invariants(&symbol, id)?;
+                }
                 self.scopes.last_mut().expect("scope").insert(
                     var.name.clone(),
                     Local {
@@ -1075,9 +3065,22 @@ impl<'a> Generator<'a> {
                     } else if ty == LlvmType::Ptr {
                         let value = self.expr(&expr)?;
                         self.string_assign(&symbol, &value.repr);
+                    } else if let LlvmType::Text { length, .. } = ty {
+                        let value = self.expr(&expr)?;
+                        self.text_assign(&symbol, length, &value)?;
+                    } else if matches!(ty, LlvmType::PowerSet) {
+                        let value = self.expr(&expr)?;
+                        self.ps_assign(&symbol, &value)?;
+                    } else if ty == LlvmType::Association {
+                        let value = self.expr(&expr)?;
+                        self.assoc_assign(&symbol, &value)?;
+                    } else if matches!(ty, LlvmType::Access { .. }) {
+                        let value = self.expr(&expr)?;
+                        self.access_assign(&symbol, &value)?;
                     } else {
                         let value = self.expr(&expr)?;
                         let value = self.convert(value, ty)?;
+                        let value = self.check_int_symbol(&symbol, value)?;
                         self.inst(&format!(
                             "store {} {}, ptr {}",
                             ty.text(),
@@ -1091,10 +3094,202 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
-    fn stmts(&mut self, stmts: &[Stmt]) -> Result<(), String> {
-        for stmt in stmts {
+    /// Reserve one handler-state slot per handled action in this function. The
+    /// allocas go in the entry block so a handled action inside a loop reuses its
+    /// slot instead of growing the stack.
+    fn register_imported_globals(&mut self) {
+        let imports = self
+            .check
+            .imports
+            .iter()
+            .filter(|((module, _), _)| *module == self.module)
+            .map(|((_, name), symbol)| (name.clone(), symbol.clone()))
+            .collect::<Vec<_>>();
+        for (name, symbol) in imports {
+            let ImportedKind::Var(ty) = symbol.kind else {
+                continue;
+            };
+            let Some(global) = self.globals.get(&(symbol.module, symbol.name)) else {
+                let _ = name;
+                continue;
+            };
+            match *ty {
+                Type::Int(kind) => {
+                    self.int_kinds.insert(global.symbol.clone(), kind);
+                }
+                Type::Range { low, high } => {
+                    let low = i64::try_from(low).unwrap_or(i64::MIN);
+                    let high = i64::try_from(high).unwrap_or(i64::MAX);
+                    self.range_bounds.insert(global.symbol.clone(), (low, high));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn prepare_handlers(
+        &mut self,
+        function_span: crate::lexer::Span,
+        body: &[Stmt],
+    ) -> Result<(), String> {
+        let mut keys = Vec::new();
+        if self.lowered.bodies.handler(function_span).is_some() {
+            keys.push(function_span);
+        }
+        collect_handler_spans(body, &mut keys);
+        keys.sort_by_key(|span| (span.source.0, span.start, span.end));
+        keys.dedup();
+        keys.retain(|span| self.lowered.bodies.handler(*span).is_some());
+        let mut timing_keys = Vec::new();
+        collect_timing_spans(body, &mut timing_keys);
+        keys.extend(timing_keys);
+        keys.sort_by_key(|span| (span.source.0, span.start, span.end));
+        keys.dedup();
+
+        let size = self.temp("handler_size");
+        if !keys.is_empty() {
+            self.inst(&format!("{} = call i64 @z_handler_size()", size));
+        }
+        for key in keys {
+            if self.handler_states.contains_key(&key) {
+                continue;
+            }
+            let slot = self.temp("handler_state");
+            self.inst(&format!("{} = alloca i8, i64 {}, align 16", slot, size));
+            self.handler_states.insert(key, slot);
+        }
+        let entry = self.temp("entry_handler");
+        self.inst(&format!("{} = call ptr @z_handler_current()", entry));
+        self.entry_handler = Some(entry);
+        Ok(())
+    }
+
+    fn restore_entry_handler(&mut self) {
+        if let Some(entry) = self.entry_handler.clone() {
+            self.inst(&format!("call void @z_handler_set(ptr {})", entry));
+        }
+    }
+
+    fn handled(&mut self, key: crate::lexer::Span, body: &[Stmt]) -> Result<(), String> {
+        let handler = self
+            .lowered
+            .bodies
+            .handler(key)
+            .ok_or_else(|| "llvm backend: missing handler body".to_owned())?;
+        let state = self
+            .handler_states
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| "llvm backend: missing handler state".to_owned())?;
+        let mark = self.cleanup_mark();
+        self.inst(&format!(
+            "call void @z_handler_init(ptr {}, ptr {})",
+            state, mark
+        ));
+        let env = self.temp("handler_env");
+        self.inst(&format!("{} = call ptr @z_handler_env(ptr {})", env, state));
+        let setjmp = self.temp("handler_setjmp");
+        self.inst(&format!("{} = call i32 @setjmp(ptr {})", setjmp, env));
+        let failed = self.temp("handler_failed");
+        self.inst(&format!("{} = icmp ne i32 {}, 0", failed, setjmp));
+
+        let caught = self.new_label("handler_caught");
+        let action = self.new_label("handler_action");
+        let end = self.new_label("handler_end");
+        self.inst(&format!(
+            "br i1 {}, label %{}, label %{}",
+            failed, caught, action
+        ));
+        self.terminated = true;
+
+        self.start_block(&action);
+        self.stmts(body)?;
+        if !self.terminated {
+            self.inst(&format!("call void @z_handler_leave(ptr {})", state));
+            self.cleanup_run(&mark);
+            self.br(&end);
+        }
+
+        self.start_block(&caught);
+        self.inst(&format!("call void @z_handler_leave(ptr {})", state));
+        let exception = self.temp("exception");
+        self.inst(&format!("{} = call ptr @z_exception_current()", exception));
+
+        let catch_all = handler
+            .alternatives
+            .iter()
+            .find(|alternative| alternative.exceptions.is_empty());
+        if let Some(alternative) = catch_all {
+            self.stmts(&alternative.actions)?;
+            if !self.terminated {
+                self.br(&end);
+            }
+        } else {
+            for alternative in &handler.alternatives {
+                let mut condition: Option<String> = None;
+                for name in &alternative.exceptions {
+                    let name = self.string_constant(name);
+                    let compare = self.temp("exception_cmp");
+                    self.inst(&format!(
+                        "{} = call i32 @strcmp(ptr {}, ptr {})",
+                        compare, exception, name
+                    ));
+                    let equal = self.temp("exception_eq");
+                    self.inst(&format!("{} = icmp eq i32 {}, 0", equal, compare));
+                    condition = Some(match condition {
+                        None => equal,
+                        Some(previous) => {
+                            let combined = self.temp("exception_or");
+                            self.inst(&format!("{} = or i1 {}, {}", combined, previous, equal));
+                            combined
+                        }
+                    });
+                }
+                let Some(condition) = condition else {
+                    continue;
+                };
+                let alternative_label = self.new_label("handler_alt");
+                let next = self.new_label("handler_next");
+                self.inst(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    condition, alternative_label, next
+                ));
+                self.terminated = true;
+                self.start_block(&alternative_label);
+                self.stmts(&alternative.actions)?;
+                if !self.terminated {
+                    self.br(&end);
+                }
+                self.start_block(&next);
+            }
+            if let Some(actions) = &handler.else_actions {
+                self.stmts(actions)?;
+                if !self.terminated {
+                    self.br(&end);
+                }
+            } else {
+                self.inst(&format!("call void @z_throw(ptr {})", exception));
+                self.inst("unreachable");
+                self.terminated = true;
+            }
+        }
+
+        self.start_block(&end);
+        Ok(())
+    }
+
+    fn stmts_with_pump(&mut self, stmts: &[Stmt]) -> Result<(), String> {
+        for (index, stmt) in stmts.iter().enumerate() {
             if self.terminated {
                 break;
+            }
+            if index > 0
+                && !matches!(
+                    stmt,
+                    Stmt::Delay { .. } | Stmt::DelayCase { .. } | Stmt::Timing { .. }
+                )
+            {
+                self.inst("call void @z_runtime_pump_one()");
             }
             let mark = self.cleanup_mark();
             self.stmt(stmt)?;
@@ -1102,6 +3297,113 @@ impl<'a> Generator<'a> {
                 self.cleanup_run(&mark);
             }
         }
+        Ok(())
+    }
+
+    fn stmts(&mut self, stmts: &[Stmt]) -> Result<(), String> {
+        let mut first = true;
+        for stmt in stmts {
+            if self.terminated {
+                break;
+            }
+            if first {
+                first = false;
+            } else if self.in_process {
+                self.inst("call void @z_process_yield()");
+            }
+            let mark = self.cleanup_mark();
+            self.stmt(stmt)?;
+            if !self.terminated {
+                self.cleanup_run(&mark);
+            }
+        }
+        Ok(())
+    }
+
+    fn timing_stmt(
+        &mut self,
+        span: crate::lexer::Span,
+        duration: &Node,
+        absolute: bool,
+        body: &[Stmt],
+        timeout: &[Stmt],
+    ) -> Result<(), String> {
+        let duration = self.expr(duration)?;
+        let duration = self.convert(duration, LlvmType::I64)?.repr;
+        let deadline = if absolute {
+            duration
+        } else {
+            let now = self.temp("now");
+            self.inst(&format!("{} = call i64 @z_runtime_now()", now));
+            let deadline = self.temp("deadline");
+            self.inst(&format!("{} = add i64 {}, {}", deadline, now, duration));
+            deadline
+        };
+        self.inst(&format!("call void @z_deadline_push(i64 {})", deadline));
+        let mark = self.cleanup_mark();
+        let state = self
+            .handler_states
+            .get(&span)
+            .cloned()
+            .ok_or_else(|| "llvm backend: missing timing handler state".to_owned())?;
+        self.inst(&format!(
+            "call void @z_handler_init(ptr {}, ptr {})",
+            state, mark
+        ));
+        let env = self.temp("timing_env");
+        self.inst(&format!("{} = call ptr @z_handler_env(ptr {})", env, state));
+        let setjmp = self.temp("timing_setjmp");
+        self.inst(&format!("{} = call i32 @setjmp(ptr {})", setjmp, env));
+        let failed = self.temp("timing_failed");
+        self.inst(&format!("{} = icmp ne i32 {}, 0", failed, setjmp));
+        let caught = self.new_label("timing_caught");
+        let action = self.new_label("timing_action");
+        let end = self.new_label("timing_end");
+        self.inst(&format!(
+            "br i1 {}, label %{}, label %{}",
+            failed, caught, action
+        ));
+        self.terminated = true;
+
+        self.start_block(&action);
+        self.stmts(body)?;
+        if !self.terminated {
+            self.inst(&format!("call void @z_handler_leave(ptr {})", state));
+            self.inst("call void @z_deadline_pop()");
+            self.cleanup_run(&mark);
+            self.br(&end);
+        }
+
+        self.start_block(&caught);
+        self.inst(&format!("call void @z_handler_leave(ptr {})", state));
+        self.inst("call void @z_deadline_pop()");
+        let exception = self.temp("timing_exception");
+        self.inst(&format!("{} = call ptr @z_exception_current()", exception));
+        let timeout_name = self.string_constant("Z200_TIMEOUT");
+        let comparison = self.temp("timing_exception_cmp");
+        self.inst(&format!(
+            "{} = call i32 @strcmp(ptr {}, ptr {})",
+            comparison, exception, timeout_name
+        ));
+        let is_timeout = self.temp("timing_is_timeout");
+        self.inst(&format!("{} = icmp eq i32 {}, 0", is_timeout, comparison));
+        let run_timeout = self.new_label("timing_timeout");
+        let rethrow = self.new_label("timing_rethrow");
+        self.inst(&format!(
+            "br i1 {}, label %{}, label %{}",
+            is_timeout, run_timeout, rethrow
+        ));
+        self.terminated = true;
+        self.start_block(&rethrow);
+        self.inst(&format!("call void @z_throw(ptr {})", exception));
+        self.inst("unreachable");
+        self.terminated = true;
+        self.start_block(&run_timeout);
+        self.stmts(timeout)?;
+        if !self.terminated {
+            self.br(&end);
+        }
+        self.start_block(&end);
         Ok(())
     }
 
@@ -1355,11 +3657,24 @@ impl<'a> Generator<'a> {
                 if current != expected {
                     return Err("llvm backend: field assignment type mismatch".to_owned());
                 }
-                if expected == LlvmType::Ptr || self.type_owns(expected)? {
+                if let LlvmType::Text { length, .. } = expected {
+                    let value = self.expr(value)?;
+                    self.text_assign(&pointer, length, &value)?;
+                } else if matches!(expected, LlvmType::PowerSet) {
+                    let value = self.expr(value)?;
+                    self.ps_assign(&pointer, &value)?;
+                } else if expected == LlvmType::Association {
+                    let value = self.expr(value)?;
+                    self.assoc_assign(&pointer, &value)?;
+                } else if matches!(expected, LlvmType::Access { .. }) {
+                    let value = self.expr(value)?;
+                    self.access_assign(&pointer, &value)?;
+                } else if expected == LlvmType::Ptr || self.type_owns(expected)? {
                     self.store_owned_value(&pointer, expected, value)?;
                 } else {
                     let value = self.expr(value)?;
                     let value = self.convert(value, expected)?;
+                    let value = self.check_int_type(ty, value)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         expected.text(),
@@ -1388,11 +3703,15 @@ impl<'a> Generator<'a> {
                 }
                 let pointer = self.array_index_pointer(name, indices, array)?;
                 let element_ty = llvm_type(ty, self.modes)?;
-                if element_ty == LlvmType::Ptr || self.type_owns(element_ty)? {
+                if element_ty == LlvmType::PowerSet {
+                    let value = self.expr(value)?;
+                    self.ps_assign(&pointer, &value)?;
+                } else if element_ty == LlvmType::Ptr || self.type_owns(element_ty)? {
                     self.store_owned_value(&pointer, element_ty, value)?;
                 } else {
                     let value = self.expr(value)?;
                     let value = self.convert(value, element_ty)?;
+                    let value = self.check_int_type(ty, value)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         element_ty.text(),
@@ -1416,6 +3735,50 @@ impl<'a> Generator<'a> {
                         );
                     }
                     self.store_array(&local.symbol, local.ty, value)?;
+                    return Ok(());
+                }
+                if let LlvmType::Text { length, .. } = local.ty {
+                    if *op != crate::ast::AssignOp::Assign {
+                        return Err(
+                            "llvm backend: compound text assignment is not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    let value = self.expr(value)?;
+                    self.text_assign(&local.symbol, length, &value)?;
+                    return Ok(());
+                }
+                if matches!(local.ty, LlvmType::PowerSet) {
+                    if *op != crate::ast::AssignOp::Assign {
+                        return Err(
+                            "llvm backend: compound powerset assignment is not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    let value = self.expr(value)?;
+                    self.ps_assign(&local.symbol, &value)?;
+                    return Ok(());
+                }
+                if local.ty == LlvmType::Association {
+                    if *op != crate::ast::AssignOp::Assign {
+                        return Err(
+                            "llvm backend: compound association assignment is not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    let value = self.expr(value)?;
+                    self.assoc_assign(&local.symbol, &value)?;
+                    return Ok(());
+                }
+                if matches!(local.ty, LlvmType::Access { .. }) {
+                    if *op != crate::ast::AssignOp::Assign {
+                        return Err(
+                            "llvm backend: compound access assignment is not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    let value = self.expr(value)?;
+                    self.access_assign(&local.symbol, &value)?;
                     return Ok(());
                 }
                 if let LlvmType::Struct(_) = local.ty {
@@ -1501,6 +3864,7 @@ impl<'a> Generator<'a> {
                     )?;
                 }
                 let value = self.convert(value, local.ty)?;
+                let value = self.check_int_symbol(&local.symbol.clone(), value)?;
                 self.inst(&format!(
                     "store {} {}, ptr {}",
                     local.ty.text(),
@@ -1540,6 +3904,9 @@ impl<'a> Generator<'a> {
                     if ty.is_array() {
                         let value = self.array_value(value, ty)?;
                         self.copy_array_into(&symbol, ty, &value)?;
+                    } else if ty == LlvmType::PowerSet {
+                        let value = self.expr(value)?;
+                        self.ps_assign(&symbol, &value)?;
                     } else if matches!(ty, LlvmType::Struct(_)) && self.type_owns(ty)? {
                         let value = self.expr(value)?;
                         let value = self.convert(value, ty)?;
@@ -1548,6 +3915,10 @@ impl<'a> Generator<'a> {
                     } else {
                         let value = self.expr(value)?;
                         let value = self.convert(value, ty)?;
+                        let value = match self.result_kind {
+                            Some(kind) => self.check_int_kind(value, kind)?,
+                            None => value,
+                        };
                         if ty == LlvmType::Ptr {
                             self.string_assign(&symbol, &value.repr);
                         } else {
@@ -1572,6 +3943,9 @@ impl<'a> Generator<'a> {
                 if ty.is_array() {
                     let value = self.array_value(value, ty)?;
                     self.copy_array_into(&symbol, ty, &value)?;
+                } else if ty == LlvmType::PowerSet {
+                    let value = self.expr(value)?;
+                    self.ps_assign(&symbol, &value)?;
                 } else if matches!(ty, LlvmType::Struct(_)) && self.type_owns(ty)? {
                     let value = self.expr(value)?;
                     let value = self.convert(value, ty)?;
@@ -1580,6 +3954,10 @@ impl<'a> Generator<'a> {
                 } else {
                     let value = self.expr(value)?;
                     let value = self.convert(value, ty)?;
+                    let value = match self.result_kind {
+                        Some(kind) => self.check_int_kind(value, kind)?,
+                        None => value,
+                    };
                     self.inst(&format!(
                         "store {} {}, ptr {}",
                         ty.text(),
@@ -1673,6 +4051,522 @@ impl<'a> Generator<'a> {
                 self.scopes.pop();
             }
             Stmt::Empty { .. } => {}
+            Stmt::Timing {
+                duration,
+                absolute,
+                body,
+                timeout,
+                span,
+            } => self.timing_stmt(*span, duration, *absolute, body, timeout)?,
+            Stmt::Cycle { duration, body, .. } => {
+                let duration = self.expr(duration)?;
+                let duration = self.convert(duration, LlvmType::I64)?.repr;
+                let start = self.new_label("cycle_start");
+                let end = self.new_label("cycle_end");
+                let mark = self.cleanup_mark();
+                self.break_labels.push((end.clone(), mark.clone()));
+                if !self.terminated {
+                    self.br(&start);
+                }
+                self.start_block(&start);
+                self.stmts(body)?;
+                if !self.terminated {
+                    self.inst(&format!("call void @z_sleep_ms(i64 {})", duration));
+                    self.cleanup_run(&mark);
+                    self.br(&start);
+                }
+                self.break_labels.pop();
+                self.start_block(&end);
+            }
+            Stmt::Send {
+                signal,
+                values,
+                target,
+                priority,
+                ..
+            } => {
+                let count = values.len();
+                let array = self.temp("send_values");
+                if count == 0 {
+                    self.inst(&format!("{} = alloca i64", array));
+                } else {
+                    self.inst(&format!("{} = alloca [{} x i64]", array, count));
+                    for (index, value) in values.iter().enumerate() {
+                        let value = self.expr(value)?;
+                        let value = self.convert(value, LlvmType::I64)?;
+                        let slot = self.temp("send_value_slot");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x i64], ptr {}, i64 0, i64 {}",
+                            slot, count, array, index
+                        ));
+                        self.inst(&format!("store i64 {}, ptr {}", value.repr, slot));
+                    }
+                }
+                let data = self.temp("send_values_data");
+                self.inst(&format!(
+                    "{} = getelementptr [{} x i64], ptr {}, i64 0, i64 0",
+                    data,
+                    count.max(1),
+                    array
+                ));
+                let priority = match priority {
+                    Some(priority) => {
+                        let value = self.expr(priority)?;
+                        self.convert(value, LlvmType::I64)?.repr
+                    }
+                    None => "0".to_owned(),
+                };
+                if let Some(symbol) = self.signals.get(&(self.module, signal.clone())).cloned() {
+                    let target_pointer = match target {
+                        Some(target) => {
+                            let value = self.expr(target)?;
+                            if value.ty != LlvmType::Ref {
+                                return Err(
+                                    "llvm backend: SEND target must be an INSTANCE".to_owned()
+                                );
+                            }
+                            value.repr
+                        }
+                        None => "null".to_owned(),
+                    };
+                    self.inst(&format!(
+                        "call void @z_signal_send(ptr {}, ptr {}, i64 {}, ptr {}, i64 {})",
+                        symbol, data, count, target_pointer, priority
+                    ));
+                } else if let Some(symbol) =
+                    self.buffers.get(&(self.module, signal.clone())).cloned()
+                {
+                    self.inst(&format!(
+                        "call void @z_buffer_send(ptr {}, ptr {}, i64 {}, i64 {})",
+                        symbol, data, count, priority
+                    ));
+                } else {
+                    return Err(format!(
+                        "llvm backend: signal/buffer send `{signal}` is not supported yet"
+                    ));
+                }
+            }
+            Stmt::ReceiveCase {
+                set,
+                alternatives,
+                else_actions,
+                ..
+            } => {
+                let count = alternatives.len();
+                let entries = self.temp("receive_entries");
+                if count == 0 {
+                    self.inst(&format!("{} = alloca %ZReceiveEntry", entries));
+                } else {
+                    self.inst(&format!(
+                        "{} = alloca [{} x %ZReceiveEntry]",
+                        entries, count
+                    ));
+                    for (index, alternative) in alternatives.iter().enumerate() {
+                        let (kind, symbol) = if let Some(symbol) = self
+                            .signals
+                            .get(&(self.module, alternative.signal.clone()))
+                            .cloned()
+                        {
+                            (0i32, symbol)
+                        } else if let Some(symbol) = self
+                            .buffers
+                            .get(&(self.module, alternative.signal.clone()))
+                            .cloned()
+                        {
+                            (1i32, symbol)
+                        } else {
+                            return Err(format!(
+                                "llvm backend: unknown signal or buffer `{}`",
+                                alternative.signal
+                            ));
+                        };
+                        let slot = self.temp("receive_entry");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x %ZReceiveEntry], ptr {}, i64 0, i64 {}",
+                            slot, count, entries, index
+                        ));
+                        let kind_slot = self.temp("receive_entry_kind");
+                        self.inst(&format!(
+                            "{} = getelementptr %ZReceiveEntry, ptr {}, i32 0, i32 0",
+                            kind_slot, slot
+                        ));
+                        self.inst(&format!("store i32 {}, ptr {}", kind, kind_slot));
+                        let location_slot = self.temp("receive_entry_location");
+                        self.inst(&format!(
+                            "{} = getelementptr %ZReceiveEntry, ptr {}, i32 0, i32 1",
+                            location_slot, slot
+                        ));
+                        self.inst(&format!("store ptr {}, ptr {}", symbol, location_slot));
+                    }
+                }
+                let data = self.temp("receive_entries_data");
+                self.inst(&format!(
+                    "{} = getelementptr [{} x %ZReceiveEntry], ptr {}, i64 0, i64 0",
+                    data,
+                    count.max(1),
+                    entries
+                ));
+                let max_values = alternatives
+                    .iter()
+                    .map(|alternative| alternative.bindings.len())
+                    .max()
+                    .unwrap_or(0);
+                let values = self.temp("receive_values");
+                self.inst(&format!(
+                    "{} = alloca [{} x i64]",
+                    values,
+                    max_values.max(1)
+                ));
+                let block = if else_actions.is_some() { 0 } else { 1 };
+                let selected = self.temp("receive_selected");
+                self.inst(&format!(
+                    "{} = call i32 @z_receive_mixed(ptr {}, i64 {}, ptr {}, i64 {}, i32 {})",
+                    selected, data, count, values, max_values, block
+                ));
+                if let Some(set) = set {
+                    let location = self.target_pointer(set)?;
+                    let sender = self.temp("receive_sender");
+                    self.inst(&format!("{} = call ptr @z_last_sender()", sender));
+                    self.inst(&format!("store ptr {}, ptr {}", sender, location));
+                }
+                let end = self.new_label("receive_end");
+                if else_actions.is_none() {
+                    let timeout = self.new_label("receive_timeout");
+                    let ready = self.new_label("receive_ready");
+                    let expired = self.temp("receive_expired");
+                    self.inst(&format!("{} = icmp slt i32 {}, 0", expired, selected));
+                    self.inst(&format!(
+                        "br i1 {}, label %{}, label %{}",
+                        expired, timeout, ready
+                    ));
+                    self.terminated = true;
+                    self.start_block(&timeout);
+                    let name = self.string_constant("Z200_TIMEOUT");
+                    self.inst(&format!("call void @z_throw(ptr {})", name));
+                    self.inst("unreachable");
+                    self.terminated = true;
+                    self.start_block(&ready);
+                }
+                let mut dispatch = false;
+                if else_actions.is_some() {
+                    let else_label = self.new_label("receive_else");
+                    let no_message = self.temp("receive_empty");
+                    self.inst(&format!("{} = icmp slt i32 {}, 0", no_message, selected));
+                    let ready = self.new_label("receive_ready");
+                    self.inst(&format!(
+                        "br i1 {}, label %{}, label %{}",
+                        no_message, else_label, ready
+                    ));
+                    self.terminated = true;
+                    self.start_block(&else_label);
+                    self.stmts(else_actions.as_ref().expect("else actions"))?;
+                    if !self.terminated {
+                        self.br(&end);
+                    }
+                    self.start_block(&ready);
+                    dispatch = true;
+                }
+                let _ = dispatch;
+                for (index, alternative) in alternatives.iter().enumerate() {
+                    let next = self.new_label("receive_next");
+                    let body = self.new_label("receive_body");
+                    let condition = self.temp("receive_match");
+                    self.inst(&format!(
+                        "{} = icmp eq i32 {}, {}",
+                        condition, selected, index
+                    ));
+                    self.inst(&format!(
+                        "br i1 {}, label %{}, label %{}",
+                        condition, body, next
+                    ));
+                    self.terminated = true;
+                    self.start_block(&body);
+                    let binding_types = if let Some(types) = self
+                        .signal_types
+                        .get(&(self.module, alternative.signal.clone()))
+                    {
+                        types.clone()
+                    } else {
+                        self.buffer_types
+                            .get(&(self.module, alternative.signal.clone()))
+                            .cloned()
+                            .ok_or_else(|| {
+                                format!(
+                                    "llvm backend: unknown signal or buffer `{}`",
+                                    alternative.signal
+                                )
+                            })?
+                    };
+                    self.scopes.push(HashMap::new());
+                    for (position, binding) in alternative.bindings.iter().enumerate() {
+                        let ty = binding_types
+                            .get(position)
+                            .copied()
+                            .map(|ty| llvm_type(&ty, self.modes))
+                            .transpose()?
+                            .ok_or_else(|| {
+                                "llvm backend: signal binding mode mismatch".to_owned()
+                            })?;
+                        let slot = self.temp("receive_value_slot");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x i64], ptr {}, i64 0, i64 {}",
+                            slot,
+                            max_values.max(1),
+                            values,
+                            position
+                        ));
+                        let loaded = self.temp("receive_value");
+                        self.inst(&format!("{} = load i64, ptr {}", loaded, slot));
+                        let local = self.temp(&format!("{}_addr", ident(binding)));
+                        self.inst(&format!("{} = alloca {}", local, ty.text()));
+                        match ty {
+                            LlvmType::Ptr => {
+                                return Err(
+                                    "llvm backend: string-valued signal bindings are not supported yet"
+                                        .to_owned(),
+                                );
+                            }
+                            _ => {
+                                let value = self.convert(
+                                    Value {
+                                        repr: loaded,
+                                        ty: LlvmType::I64,
+                                    },
+                                    ty,
+                                )?;
+                                self.inst(&format!(
+                                    "store {} {}, ptr {}",
+                                    ty.text(),
+                                    value.repr,
+                                    local
+                                ));
+                            }
+                        }
+                        self.scopes
+                            .last_mut()
+                            .expect("scope")
+                            .insert(binding.clone(), Local { symbol: local, ty });
+                    }
+                    self.stmts(&alternative.actions)?;
+                    self.scopes.pop();
+                    if !self.terminated {
+                        self.br(&end);
+                    }
+                    self.start_block(&next);
+                }
+                self.br(&end);
+                self.start_block(&end);
+            }
+            Stmt::Delay {
+                event, priority, ..
+            } => {
+                let location = self.location(event)?;
+                let priority = match priority {
+                    Some(priority) => {
+                        let value = self.expr(priority)?;
+                        self.convert(value, LlvmType::I64)?.repr
+                    }
+                    None => "0".to_owned(),
+                };
+                let held_lock = self.method_lock.clone();
+                if let Some((lock, object, components)) = &held_lock {
+                    self.commit_moreta_components(
+                        self.self_mode.expect("method mode"),
+                        object,
+                        components,
+                    )?;
+                    self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
+                }
+                let timed_out = self.temp("delay_timeout");
+                self.inst(&format!(
+                    "{} = call i32 @z_event_wait(ptr {}, i64 {})",
+                    timed_out, location.symbol, priority
+                ));
+                if let Some((lock, object, components)) = &held_lock {
+                    self.inst(&format!("call void @z_lock_enter(ptr {})", lock));
+                    self.reload_moreta_components(
+                        self.self_mode.expect("method mode"),
+                        object,
+                        components,
+                    )?;
+                }
+                let ok = self.new_label("delay_ok");
+                let fail = self.new_label("delay_timeout_throw");
+                let condition = self.temp("delay_expired");
+                self.inst(&format!("{} = icmp ne i32 {}, 0", condition, timed_out));
+                self.inst(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    condition, fail, ok
+                ));
+                self.terminated = true;
+                self.start_block(&fail);
+                let name = self.string_constant("Z200_TIMEOUT");
+                self.inst(&format!("call void @z_throw(ptr {})", name));
+                self.inst("unreachable");
+                self.terminated = true;
+                self.start_block(&ok);
+            }
+            Stmt::Continue { event, .. } => {
+                let location = self.location(event)?;
+                self.inst(&format!(
+                    "call void @z_event_continue(ptr {})",
+                    location.symbol
+                ));
+            }
+            Stmt::DelayCase {
+                alternatives,
+                priority,
+                ..
+            } => {
+                let priority = match priority {
+                    Some(priority) => {
+                        let value = self.expr(priority)?;
+                        self.convert(value, LlvmType::I64)?.repr
+                    }
+                    None => "0".to_owned(),
+                };
+                let mut entries = Vec::new();
+                for (index, alternative) in alternatives.iter().enumerate() {
+                    for event in &alternative.events {
+                        let location = self.location(event)?;
+                        entries.push((location.symbol, index));
+                    }
+                }
+                let count = entries.len();
+                let array = self.temp("delay_events");
+                if count == 0 {
+                    self.inst(&format!("{} = alloca ptr", array));
+                } else {
+                    self.inst(&format!("{} = alloca [{} x ptr]", array, count));
+                    for (position, (pointer, _)) in entries.iter().enumerate() {
+                        let slot = self.temp("delay_event_slot");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x ptr], ptr {}, i64 0, i64 {}",
+                            slot, count, array, position
+                        ));
+                        self.inst(&format!("store ptr {}, ptr {}", pointer, slot));
+                    }
+                }
+                let data = self.temp("delay_events_data");
+                self.inst(&format!(
+                    "{} = getelementptr [{} x ptr], ptr {}, i64 0, i64 0",
+                    data,
+                    count.max(1),
+                    array
+                ));
+                let selected = self.temp("delay_selected");
+                self.inst(&format!(
+                    "{} = call i32 @z_delay_case(ptr {}, i64 {}, i64 {})",
+                    selected, data, count, priority
+                ));
+                let timeout = self.new_label("delay_case_timeout");
+                let timed_out = self.temp("delay_case_timed_out");
+                self.inst(&format!("{} = icmp slt i32 {}, 0", timed_out, selected));
+                let ready = self.new_label("delay_case_ready");
+                self.inst(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    timed_out, timeout, ready
+                ));
+                self.terminated = true;
+                self.start_block(&timeout);
+                let name = self.string_constant("Z200_TIMEOUT");
+                self.inst(&format!("call void @z_throw(ptr {})", name));
+                self.inst("unreachable");
+                self.terminated = true;
+                self.start_block(&ready);
+                let end = self.new_label("delay_case_end");
+                for (index, alternative) in alternatives.iter().enumerate() {
+                    let next = self.new_label("delay_case_next");
+                    let body = self.new_label("delay_case_body");
+                    let condition = self.temp("delay_case_match");
+                    self.inst(&format!(
+                        "{} = icmp eq i32 {}, {}",
+                        condition, selected, index
+                    ));
+                    self.inst(&format!(
+                        "br i1 {}, label %{}, label %{}",
+                        condition, body, next
+                    ));
+                    self.terminated = true;
+                    self.start_block(&body);
+                    self.stmts(&alternative.actions)?;
+                    if !self.terminated {
+                        self.br(&end);
+                    }
+                    self.start_block(&next);
+                }
+                self.br(&end);
+                self.start_block(&end);
+            }
+            Stmt::Start {
+                process,
+                args,
+                passing,
+                ..
+            } => {
+                let sig = self
+                    .processes
+                    .get(&(self.module, process.clone()))
+                    .cloned()
+                    .ok_or_else(|| format!("llvm backend: unknown process `{process}`"))?;
+                if args.len() != sig.params.len() {
+                    return Err("llvm backend: process argument count mismatch".to_owned());
+                }
+                if passing.iter().any(|mode| *mode != Passing::In) {
+                    return Err(
+                        "llvm backend: OUT/INOUT process parameters are not supported yet"
+                            .to_owned(),
+                    );
+                }
+                let env = self.temp("process_env");
+                self.inst(&format!("{} = alloca {}", env, sig.env_type));
+                for (index, (arg, ty)) in args.iter().zip(&sig.params).enumerate() {
+                    let field = self.temp("process_env_field");
+                    self.inst(&format!(
+                        "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
+                        field, sig.env_type, env, index
+                    ));
+                    let value = self.expr(arg)?;
+                    let value = self.convert(value, *ty)?;
+                    self.inst(&format!(
+                        "store {} {}, ptr {}",
+                        ty.text(),
+                        value.repr,
+                        field
+                    ));
+                }
+                let size_ptr = self.temp("process_env_size_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr [1 x {}], ptr null, i64 1",
+                    size_ptr, sig.env_type
+                ));
+                let size = self.temp("process_env_size");
+                self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
+                let started = self.temp("process");
+                self.inst(&format!(
+                    "{} = call ptr @z_process_start(ptr {}, ptr {}, i64 {})",
+                    started, sig.symbol, env, size
+                ));
+            }
+            Stmt::Stop { .. } => {
+                if self.in_process {
+                    self.inst("call void @z_process_stop()");
+                    self.inst("unreachable");
+                    self.terminated = true;
+                } else {
+                    self.br(&self.return_label.clone());
+                }
+            }
+            Stmt::Cause { name, .. } => {
+                let name = self.string_constant(name);
+                self.inst(&format!("call void @z_throw(ptr {})", name));
+                self.inst("unreachable");
+                self.terminated = true;
+            }
+            Stmt::Handled { action, span } => {
+                let key = handler_key(action, *span);
+                self.handled(key, std::slice::from_ref(action.as_ref()))?;
+            }
             other => {
                 return Err(format!(
                     "llvm backend: statement `{}` is not supported yet",
@@ -2028,6 +4922,19 @@ impl<'a> Generator<'a> {
         }
     }
 
+    fn imported_global(&self, name: &str) -> Option<Local> {
+        let import = self.check.imports.get(&(self.module, name.to_owned()))?;
+        if !matches!(import.kind, ImportedKind::Var(_)) {
+            return None;
+        }
+        self.globals
+            .get(&(import.module, import.name.clone()))
+            .map(|global| Local {
+                symbol: global.symbol.clone(),
+                ty: global.ty,
+            })
+    }
+
     fn location(&self, name: &str) -> Result<Local, String> {
         self.find_local(name)
             .or_else(|| {
@@ -2038,6 +4945,7 @@ impl<'a> Generator<'a> {
                         ty: global.ty,
                     })
             })
+            .or_else(|| self.imported_global(name))
             .ok_or_else(|| format!("llvm backend: unknown location `{name}`"))
     }
 
@@ -2089,6 +4997,28 @@ impl<'a> Generator<'a> {
                 let ty = llvm_type(ty, self.modes)?;
                 self.field_pointer_from(checked, ty, field)
             }
+            ir::Expr::SelfField {
+                component, path, ..
+            } => {
+                let symbol = self
+                    .self_symbol
+                    .clone()
+                    .ok_or_else(|| "llvm backend: SELF outside a method".to_owned())?;
+                let mode = self
+                    .self_mode
+                    .ok_or_else(|| "llvm backend: SELF outside a method".to_owned())?;
+                let (mut pointer, mut ty) = if let Some(local) = self.find_local(component) {
+                    (local.symbol, local.ty)
+                } else {
+                    self.field_pointer_from(symbol, LlvmType::Moreta(mode), component)?
+                };
+                for field in path {
+                    let (next, next_ty) = self.field_pointer_from(pointer, ty, field)?;
+                    pointer = next;
+                    ty = next_ty;
+                }
+                self.field_pointer_from(pointer, ty, field)
+            }
             _ => Err("llvm backend: field base is not supported yet".to_owned()),
         }
     }
@@ -2099,28 +5029,52 @@ impl<'a> Generator<'a> {
         ty: LlvmType,
         field: &str,
     ) -> Result<(String, LlvmType), String> {
-        let LlvmType::Struct(id) = ty else {
-            return Err("llvm backend: field selection requires a structure".to_owned());
-        };
-        let mode = self.modes.get(id);
-        let Some((index, info)) = mode
-            .fields
-            .iter()
-            .enumerate()
-            .find(|(_, info)| info.name == field)
-        else {
-            return Err(format!(
-                "llvm backend: unknown field `{field}` in `{}`",
-                mode.name
-            ));
-        };
-        let field_ty = llvm_type(&info.ty, self.modes)?;
-        let result = self.temp("field_ptr");
-        self.inst(&format!(
-            "{} = getelementptr %struct.{}, ptr {}, i32 0, i32 {}",
-            result, id.0, pointer, index
-        ));
-        Ok((result, field_ty))
+        match ty {
+            LlvmType::Struct(id) => {
+                let mode = self.modes.get(id);
+                let Some((index, info)) = mode
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, info)| info.name == field)
+                else {
+                    return Err(format!(
+                        "llvm backend: unknown field `{field}` in `{}`",
+                        mode.name
+                    ));
+                };
+                let field_ty = llvm_type(&info.ty, self.modes)?;
+                let result = self.temp("field_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr %struct.{}, ptr {}, i32 0, i32 {}",
+                    result, id.0, pointer, index
+                ));
+                Ok((result, field_ty))
+            }
+            LlvmType::Moreta(id) => {
+                let components = moreta_var_components(id, self.modes);
+                let Some((index, (_, ty))) = components
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (name, _))| name == field)
+                else {
+                    return Err(format!(
+                        "llvm backend: unknown component `{field}` in `{}`",
+                        self.modes.get_moreta(id).name
+                    ));
+                };
+                let field_ty = llvm_type(ty, self.modes)?;
+                let result = self.temp("moreta_field_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
+                    result, id.0, pointer, index
+                ));
+                Ok((result, field_ty))
+            }
+            _ => {
+                Err("llvm backend: field selection requires a structure or module mode".to_owned())
+            }
+        }
     }
 
     fn materialize_slice(
@@ -2296,6 +5250,19 @@ impl<'a> Generator<'a> {
                     ));
                 }
             }
+            (ArrayElement::PowerSet, _) => {
+                for index in 0..len {
+                    let slot = self.temp("ps_slice_slot");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x %ZPowerSet], ptr {}, i64 0, i64 {}",
+                        slot, len, array, index
+                    ));
+                    self.inst(&format!(
+                        "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                        slot
+                    ));
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -2393,6 +5360,51 @@ impl<'a> Generator<'a> {
         let (element, len) = expected
             .array_parts()
             .ok_or_else(|| "llvm backend: expected an array value".to_owned())?;
+        if let ir::Expr::LabelledArrayLiteral { entries, array, .. } = value {
+            let temp = self.temp("array_value");
+            self.inst(&format!("{} = alloca {}", temp, expected.text()));
+            self.inst(&format!(
+                "store {} zeroinitializer, ptr {}",
+                expected.text(),
+                temp
+            ));
+            for (indices, item) in entries {
+                for index in indices {
+                    let position = index - array.low;
+                    if position < 0 || position >= len as i128 {
+                        return Err(
+                            "llvm backend: labelled array index is out of bounds".to_owned()
+                        );
+                    }
+                    let pointer = self.temp("array_value_ptr");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        pointer,
+                        len,
+                        element.text(),
+                        temp,
+                        position
+                    ));
+                    if element == ArrayElement::Ptr || self.array_element_owns(element)? {
+                        self.store_owned_value(&pointer, element.llvm_type(), item)?;
+                    } else {
+                        let value = self.expr(item)?;
+                        let value = self.convert(value, element.llvm_type())?;
+                        self.inst(&format!(
+                            "store {} {} , ptr {}",
+                            element.text(),
+                            value.repr,
+                            pointer
+                        ));
+                    }
+                }
+            }
+            self.register_array_cleanup(&temp, element, len)?;
+            return Ok(Value {
+                repr: temp,
+                ty: expected,
+            });
+        }
         if let ir::Expr::MultiArrayLiteral { values, .. } | ir::Expr::ArrayLiteral { values, .. } =
             value
         {
@@ -2839,6 +5851,39 @@ impl<'a> Generator<'a> {
             .array_parts()
             .ok_or_else(|| "llvm backend: expected an array target".to_owned())?;
         match value {
+            ir::Expr::LabelledArrayLiteral { entries, array, .. } => {
+                for (indices, value) in entries {
+                    for index in indices {
+                        let position = index - array.low;
+                        if position < 0 || position >= len as i128 {
+                            return Err(
+                                "llvm backend: labelled array index is out of bounds".to_owned()
+                            );
+                        }
+                        let pointer = self.temp("labelled_array_ptr");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                            pointer,
+                            len,
+                            element.text(),
+                            target,
+                            position
+                        ));
+                        if element == ArrayElement::Ptr || self.array_element_owns(element)? {
+                            self.store_owned_value(&pointer, element.llvm_type(), value)?;
+                        } else {
+                            let value = self.expr(value)?;
+                            let value = self.convert(value, element.llvm_type())?;
+                            self.inst(&format!(
+                                "store {} {}, ptr {}",
+                                element.text(),
+                                value.repr,
+                                pointer
+                            ));
+                        }
+                    }
+                }
+            }
             ir::Expr::ArrayLiteral { values, .. } => {
                 for (index, value) in values.iter().enumerate() {
                     let pointer = self.temp("array_init_ptr");
@@ -3027,6 +6072,9 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&inner);
+                if self.in_process {
+                    self.inst("call void @z_process_yield()");
+                }
                 self.scopes.push(HashMap::new());
                 self.stmts(body)?;
                 self.scopes.pop();
@@ -3040,6 +6088,9 @@ impl<'a> Generator<'a> {
                 let inner = self.new_label("loop_body");
                 self.br(&inner);
                 self.start_block(&inner);
+                if self.in_process {
+                    self.inst("call void @z_process_yield()");
+                }
                 self.scopes.push(HashMap::new());
                 self.stmts(body)?;
                 self.scopes.pop();
@@ -3086,6 +6137,9 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&inner);
+                if self.in_process {
+                    self.inst("call void @z_process_yield()");
+                }
                 let previous = self.scopes.last_mut().expect("scope").insert(
                     counter.clone(),
                     Local {
@@ -3183,11 +6237,28 @@ impl<'a> Generator<'a> {
                 }
             }
             ir::Expr::Binary {
-                op, left, right, ..
+                op,
+                left,
+                right,
+                ty,
+                ..
             } => {
                 let left = self.expr(left)?;
                 let right = self.expr(right)?;
-                self.binary_values(*op, left, right)
+                let value = self.binary_values(*op, left, right)?;
+                if matches!(
+                    op,
+                    BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Mul
+                        | BinaryOp::Div
+                        | BinaryOp::Mod
+                        | BinaryOp::Rem
+                        | BinaryOp::Pow
+                ) {
+                    return self.check_int_type(ty, value);
+                }
+                Ok(value)
             }
             ir::Expr::Conversion { arg, .. } => {
                 let value = self.expr(arg)?;
@@ -3295,6 +6366,18 @@ impl<'a> Generator<'a> {
                 if field_ty != expected {
                     return Err("llvm backend: field type mismatch".to_owned());
                 }
+                if matches!(
+                    field_ty,
+                    LlvmType::Text { .. }
+                        | LlvmType::PowerSet
+                        | LlvmType::Association
+                        | LlvmType::Access { .. }
+                ) {
+                    return Ok(Value {
+                        repr: pointer,
+                        ty: field_ty,
+                    });
+                }
                 let tmp = self.temp("field_load");
                 self.inst(&format!(
                     "{} = load {}, ptr {}",
@@ -3319,16 +6402,24 @@ impl<'a> Generator<'a> {
             } => {
                 let pointer = self.array_index_pointer(name, indices, array)?;
                 let element_ty = match array {
-                    Type::Array(array) => llvm_array_element(array.element.ty(), self.modes)?.llvm_type(),
+                    Type::Array(array) => {
+                        llvm_array_element(array.element.ty(), self.modes)?.llvm_type()
+                    }
                     Type::MultiArray(array) => {
                         llvm_array_element(array.element.ty(), self.modes)?.llvm_type()
                     }
                     _ => {
                         return Err(
-                            "llvm backend: index expression requires an array mode".to_owned(),
+                            "llvm backend: index expression requires an array mode".to_owned()
                         )
                     }
                 };
+                if element_ty == LlvmType::PowerSet {
+                    return Ok(Value {
+                        repr: pointer,
+                        ty: element_ty,
+                    });
+                }
                 let tmp = self.temp("array_load");
                 self.inst(&format!(
                     "{} = load {}, ptr {}",
@@ -3369,9 +6460,7 @@ impl<'a> Generator<'a> {
                 };
                 let fields = self.modes.get(id).fields.clone();
                 if values.len() != fields.len() {
-                    return Err(
-                        "llvm backend: structure literal field count mismatch".to_owned()
-                    );
+                    return Err("llvm backend: structure literal field count mismatch".to_owned());
                 }
                 let slot = self.temp("struct_literal");
                 self.inst(&format!("{} = alloca {}", slot, struct_ty.text()));
@@ -3403,10 +6492,18 @@ impl<'a> Generator<'a> {
                     ty: struct_ty,
                 })
             }
-            ir::Expr::ArrayLiteral { .. } => Err(
-                "llvm backend: array literals are only supported in array assignment/initialization yet"
-                    .to_owned(),
-            ),
+            ir::Expr::ArrayLiteral { array, .. } => {
+                let expected = llvm_type(&Type::Array(*array), self.modes)?;
+                self.materialize_array_value(expr, expected)
+            }
+            ir::Expr::MultiArrayLiteral { array, .. } => {
+                let expected = llvm_type(&Type::MultiArray(*array), self.modes)?;
+                self.materialize_array_value(expr, expected)
+            }
+            ir::Expr::LabelledArrayLiteral { array, .. } => {
+                let expected = llvm_type(&Type::Array(*array), self.modes)?;
+                self.materialize_array_value(expr, expected)
+            }
             ir::Expr::Call {
                 name,
                 args,
@@ -3414,6 +6511,1152 @@ impl<'a> Generator<'a> {
                 ..
             } => self.call(name, args, passing),
             ir::Expr::Builtin { builtin, args, .. } => self.builtin(*builtin, args),
+            ir::Expr::TextIndex {
+                get, target, value, ..
+            } => {
+                let location = self.location(target)?;
+                let LlvmType::Text { length, .. } = location.ty else {
+                    return Err("llvm backend: text index requires a TEXT location".to_owned());
+                };
+                if *get {
+                    let index = self.temp("text_index");
+                    self.inst(&format!(
+                        "{} = call i64 @z_text_index_slot(ptr {})",
+                        index, location.symbol
+                    ));
+                    Ok(Value {
+                        repr: index,
+                        ty: LlvmType::I64,
+                    })
+                } else {
+                    let value = value
+                        .as_ref()
+                        .ok_or_else(|| "llvm backend: SETTEXTINDEX requires an index".to_owned())?;
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, LlvmType::I64)?;
+                    self.inst(&format!(
+                        "call void @z_text_set_index(ptr {}, i64 {}, i64 {})",
+                        location.symbol, value.repr, length
+                    ));
+                    Ok(Value {
+                        repr: "0".to_owned(),
+                        ty: LlvmType::I64,
+                    })
+                }
+            }
+            ir::Expr::PowerSetLiteral { entries, .. } => {
+                let slot = self.temp("ps_literal");
+                self.inst(&format!("{} = alloca %ZPowerSet", slot));
+                self.inst(&format!("store %ZPowerSet zeroinitializer, ptr {}", slot));
+                let mut low_values = Vec::with_capacity(entries.len());
+                let mut high_values = Vec::with_capacity(entries.len());
+                for (low, high) in entries {
+                    let low = self.expr(low)?;
+                    let low = self.convert(low, LlvmType::I64)?;
+                    let high = match high {
+                        Some(high) => {
+                            let high = self.expr(high)?;
+                            self.convert(high, LlvmType::I64)?
+                        }
+                        None => low.clone(),
+                    };
+                    low_values.push(low.repr);
+                    high_values.push(high.repr);
+                }
+                let ranges = if entries.is_empty() {
+                    "null".to_owned()
+                } else {
+                    let ranges = self.temp("ps_ranges");
+                    self.inst(&format!(
+                        "{} = alloca [{} x %ZPSRange]",
+                        ranges,
+                        entries.len()
+                    ));
+                    for (index, (low, high)) in low_values.iter().zip(&high_values).enumerate() {
+                        let pointer = self.temp("ps_range");
+                        self.inst(&format!(
+                            "{} = getelementptr [{} x %ZPSRange], ptr {}, i64 0, i64 {}",
+                            pointer,
+                            entries.len(),
+                            ranges,
+                            index
+                        ));
+                        let low_slot = self.temp("ps_range_low");
+                        self.inst(&format!(
+                            "{} = getelementptr %ZPSRange, ptr {}, i32 0, i32 0",
+                            low_slot, pointer
+                        ));
+                        self.inst(&format!("store i64 {}, ptr {}", low, low_slot));
+                        let high_slot = self.temp("ps_range_high");
+                        self.inst(&format!(
+                            "{} = getelementptr %ZPSRange, ptr {}, i32 0, i32 1",
+                            high_slot, pointer
+                        ));
+                        self.inst(&format!("store i64 {}, ptr {}", high, high_slot));
+                    }
+                    ranges
+                };
+                let value = self.temp("ps_value");
+                self.inst(&format!(
+                    "{} = call %ZPowerSet @z_ps_literal(i64 {}, ptr {})",
+                    value,
+                    entries.len(),
+                    ranges
+                ));
+                self.inst(&format!("store %ZPowerSet {}, ptr {}", value, slot));
+                self.inst(&format!(
+                    "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                    slot
+                ));
+                Ok(Value {
+                    repr: slot,
+                    ty: LlvmType::PowerSet,
+                })
+            }
+            ir::Expr::BaseCall {
+                mode,
+                name,
+                args,
+                passing,
+                ..
+            } => {
+                let Type::Moreta(base_id) = mode else {
+                    return Err("llvm backend: base call requires a module mode".to_owned());
+                };
+                let symbol = format!("@moreta_{}_{}", base_id.0, ident(name));
+                let self_pointer = self
+                    .self_symbol
+                    .clone()
+                    .ok_or_else(|| "llvm backend: base call outside a method".to_owned())?;
+                let base_sig = self
+                    .modes
+                    .moreta_proc(*base_id, name)
+                    .map(|(signature, _)| signature);
+                let Some(base_sig) = base_sig else {
+                    return Err(format!(
+                        "llvm backend: unknown base-mode procedure `{name}`"
+                    ));
+                };
+                let mut lowered = vec![format!("ptr {}", self_pointer)];
+                for ((arg, param_ty), passing) in args.iter().zip(&base_sig.params).zip(passing) {
+                    let ty = llvm_type(param_ty, self.modes)?;
+                    if *passing != Passing::In {
+                        let pointer = self.expr_location_pointer(arg)?;
+                        lowered.push(format!("ptr {}", pointer));
+                        continue;
+                    }
+                    if matches!(ty, LlvmType::PowerSet) {
+                        let value = self.expr(arg)?;
+                        lowered.push(format!("ptr {}", value.repr));
+                        continue;
+                    }
+                    if matches!(ty, LlvmType::Struct(_)) && self.type_owns(ty)? {
+                        let value = self.expr(arg)?;
+                        let value = self.convert(value, ty)?;
+                        let slot = self.struct_value_pointer(value, ty)?;
+                        lowered.push(format!("ptr {}", slot));
+                        continue;
+                    }
+                    let value = self.expr(arg)?;
+                    let value = self.convert(value, ty)?;
+                    lowered.push(format!("{} {}", ty.text(), value.repr));
+                }
+                match base_sig.result {
+                    Some(result) => {
+                        let result_ty = llvm_type(&result, self.modes)?;
+                        let tmp = self.temp("base_call");
+                        self.inst(&format!(
+                            "{} = call {} {}({})",
+                            tmp,
+                            result_ty.text(),
+                            symbol,
+                            lowered.join(", ")
+                        ));
+                        self.refresh_self_components()?;
+                        if result_ty == LlvmType::Ptr {
+                            Ok(self.own_string(tmp))
+                        } else {
+                            Ok(Value {
+                                repr: tmp,
+                                ty: result_ty,
+                            })
+                        }
+                    }
+                    None => {
+                        self.inst(&format!("call void {}({})", symbol, lowered.join(", ")));
+                        self.refresh_self_components()?;
+                        Ok(Value {
+                            repr: "0".to_owned(),
+                            ty: LlvmType::I64,
+                        })
+                    }
+                }
+            }
+            ir::Expr::MethodCall {
+                object,
+                deref,
+                proc_span,
+                args,
+                passing,
+                ..
+            } => {
+                let (object_pointer, object_ty) = if object == "<self>" {
+                    let symbol = self
+                        .self_symbol
+                        .clone()
+                        .ok_or_else(|| "llvm backend: SELF outside a method".to_owned())?;
+                    let mode = self
+                        .self_mode
+                        .ok_or_else(|| "llvm backend: SELF outside a method".to_owned())?;
+                    (symbol, LlvmType::Moreta(mode))
+                } else if object == "<deref>" {
+                    let base = deref
+                        .as_ref()
+                        .ok_or_else(|| "llvm backend: method dereference is missing".to_owned())?;
+                    let reference = self.expr(base)?;
+                    if reference.ty != LlvmType::Ref {
+                        return Err("llvm backend: method call through a non-reference".to_owned());
+                    }
+                    let checked = self.temp("method_ref");
+                    self.inst(&format!(
+                        "{} = call ptr @z_check_ref(ptr {})",
+                        checked, reference.repr
+                    ));
+                    let ty = base
+                        .ty()
+                        .as_ref()
+                        .and_then(Self::ref_target_type)
+                        .ok_or_else(|| {
+                            "llvm backend: unsupported method reference target".to_owned()
+                        })?;
+                    (checked, ty)
+                } else {
+                    if deref.is_some() {
+                        return Err(
+                            "llvm backend: method calls through references are not supported yet"
+                                .to_owned(),
+                        );
+                    }
+                    let location = self.location(object)?;
+                    (location.symbol, location.ty)
+                };
+                let LlvmType::Moreta(mode_id) = object_ty else {
+                    return Err(
+                        "llvm backend: method call requires a module-mode object".to_owned()
+                    );
+                };
+                if self.modes.get_moreta(mode_id).kind == crate::ast::MoretaKind::Task {
+                    let task_name = self
+                        .modes
+                        .get_moreta(mode_id)
+                        .components
+                        .iter()
+                        .find_map(|component| match component {
+                            crate::modes::MoretaComponent::Proc { name, span, .. }
+                                if span == proc_span =>
+                            {
+                                Some(name.clone())
+                            }
+                            _ => None,
+                        })
+                        .ok_or_else(|| "llvm backend: missing task method component".to_owned())?;
+                    let Some(sig) = self.task_calls.get(&(mode_id, task_name.clone())).cloned()
+                    else {
+                        return Err(format!("llvm backend: unknown task method `{task_name}`"));
+                    };
+                    if sig.params.len() != args.len() {
+                        return Err("llvm backend: task argument count mismatch".to_owned());
+                    }
+                    let env = self.temp("task_env");
+                    self.inst(&format!("{} = alloca {}", env, sig.env_type));
+                    let self_slot = self.temp("task_self_slot");
+                    self.inst(&format!(
+                        "{} = getelementptr {}, ptr {}, i32 0, i32 0",
+                        self_slot, sig.env_type, env
+                    ));
+                    self.inst(&format!("store ptr {}, ptr {}", object_pointer, self_slot));
+                    for (index, (arg, ty)) in args.iter().zip(&sig.params).enumerate() {
+                        let field = self.temp("task_arg_field");
+                        self.inst(&format!(
+                            "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
+                            field,
+                            sig.env_type,
+                            env,
+                            index + 1
+                        ));
+                        let value = self.expr(arg)?;
+                        let value = self.convert(value, *ty)?;
+                        self.inst(&format!(
+                            "store {} {}, ptr {}",
+                            ty.text(),
+                            value.repr,
+                            field
+                        ));
+                    }
+                    let size_ptr = self.temp("task_env_size_ptr");
+                    self.inst(&format!(
+                        "{} = getelementptr [1 x {}], ptr null, i64 1",
+                        size_ptr, sig.env_type
+                    ));
+                    let size = self.temp("task_env_size");
+                    self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
+                    let started = self.temp("task_process");
+                    self.inst(&format!(
+                        "{} = call ptr @z_process_start(ptr {}, ptr {}, i64 {})",
+                        started, sig.symbol, env, size
+                    ));
+                    return Ok(Value {
+                        repr: "0".to_owned(),
+                        ty: LlvmType::I64,
+                    });
+                }
+                let sig = self
+                    .moreta_sigs
+                    .get(proc_span)
+                    .cloned()
+                    .ok_or_else(|| "llvm backend: missing method signature".to_owned())?;
+                let symbol = self
+                    .moreta_methods
+                    .get(proc_span)
+                    .cloned()
+                    .ok_or_else(|| "llvm backend: missing method symbol".to_owned())?;
+                let result_slot = match sig.result {
+                    Some(result @ LlvmType::Array(element, len)) => {
+                        let slot = self.temp("array_result");
+                        self.inst(&format!("{} = alloca {}", slot, result.text()));
+                        self.inst(&format!(
+                            "store {} zeroinitializer, ptr {}",
+                            result.text(),
+                            slot
+                        ));
+                        self.register_array_cleanup(&slot, element, len)?;
+                        Some((slot, result))
+                    }
+                    Some(result @ LlvmType::PowerSet) => {
+                        let slot = self.temp("ps_result");
+                        self.inst(&format!("{} = alloca {}", slot, result.text()));
+                        self.inst(&format!(
+                            "store {} zeroinitializer, ptr {}",
+                            result.text(),
+                            slot
+                        ));
+                        self.inst(&format!(
+                            "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                            slot
+                        ));
+                        Some((slot, result))
+                    }
+                    Some(result @ LlvmType::Struct(id)) if self.type_owns(result)? => {
+                        let slot = self.temp("struct_result");
+                        self.inst(&format!("{} = alloca {}", slot, result.text()));
+                        self.inst(&format!(
+                            "store {} zeroinitializer, ptr {}",
+                            result.text(),
+                            slot
+                        ));
+                        self.inst(&format!(
+                            "call void @z_cleanup_push(ptr @z200_drop_struct_{}, ptr {})",
+                            id.0, slot
+                        ));
+                        Some((slot, result))
+                    }
+                    _ => None,
+                };
+                if let LlvmType::Moreta(mode) = object_ty {
+                    self.check_moreta_invariants(&object_pointer, mode)?;
+                }
+                let region_lock: Option<String> = None;
+                let mut lowered = Vec::new();
+                lowered.push(format!("ptr {}", object_pointer));
+                if let Some((slot, _)) = &result_slot {
+                    lowered.push(format!("ptr {}", slot));
+                }
+                for ((arg, ty), passing) in args.iter().zip(&sig.params).zip(passing) {
+                    if let Some((element, len)) = ty.array_parts() {
+                        let value = self.array_value(arg, *ty)?;
+                        let data = match value.ty {
+                            LlvmType::Array(source_element, source_len) => {
+                                if source_element != element || source_len != len {
+                                    return Err(
+                                        "llvm backend: array argument mode mismatch".to_owned()
+                                    );
+                                }
+                                value.repr
+                            }
+                            LlvmType::Slice(source_element) => {
+                                if source_element != element {
+                                    return Err(
+                                        "llvm backend: array argument mode mismatch".to_owned()
+                                    );
+                                }
+                                let expected = len.to_string();
+                                self.slice_check_len(&value.repr, &expected)
+                            }
+                            _ => return Err("llvm backend: array argument expected".to_owned()),
+                        };
+                        lowered.push(format!("ptr {}", data));
+                        continue;
+                    }
+                    if *passing != Passing::In {
+                        let pointer = self.expr_location_pointer(arg)?;
+                        lowered.push(format!("ptr {}", pointer));
+                        continue;
+                    }
+                    if matches!(ty, LlvmType::PowerSet) {
+                        let value = self.expr(arg)?;
+                        lowered.push(format!("ptr {}", value.repr));
+                        continue;
+                    }
+                    if matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)? {
+                        let value = self.expr(arg)?;
+                        let value = self.convert(value, *ty)?;
+                        let slot = self.struct_value_pointer(value, *ty)?;
+                        lowered.push(format!("ptr {}", slot));
+                        continue;
+                    }
+                    let value = self.expr(arg)?;
+                    let value = self.convert(value, *ty)?;
+                    lowered.push(format!("{} {}", ty.text(), value.repr));
+                }
+                match sig.result {
+                    Some(result) if result_slot.is_some() => {
+                        self.inst(&format!("call void {}({})", symbol, lowered.join(", ")));
+                        if let LlvmType::Moreta(mode) = object_ty {
+                            self.check_moreta_invariants(&object_pointer, mode)?;
+                        }
+                        if object == "<self>" {
+                            self.refresh_self_components()?;
+                        }
+                        if let Some(lock) = &region_lock {
+                            self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
+                        }
+                        let (slot, _) = result_slot.clone().expect("result slot");
+                        if result.is_array() || result == LlvmType::PowerSet {
+                            Ok(Value {
+                                repr: slot,
+                                ty: result,
+                            })
+                        } else {
+                            let value = self.temp("struct_result_value");
+                            self.inst(&format!("{} = load {}, ptr {}", value, result.text(), slot));
+                            Ok(Value {
+                                repr: value,
+                                ty: result,
+                            })
+                        }
+                    }
+                    Some(result) => {
+                        let tmp = self.temp("call");
+                        self.inst(&format!(
+                            "{} = call {} {}({})",
+                            tmp,
+                            result.text(),
+                            symbol,
+                            lowered.join(", ")
+                        ));
+                        if let LlvmType::Moreta(mode) = object_ty {
+                            self.check_moreta_invariants(&object_pointer, mode)?;
+                        }
+                        if object == "<self>" {
+                            self.refresh_self_components()?;
+                        }
+                        if let Some(lock) = &region_lock {
+                            self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
+                        }
+                        if result == LlvmType::Ptr {
+                            Ok(self.own_string(tmp))
+                        } else {
+                            let value_ty = match result {
+                                LlvmType::Range { .. } => LlvmType::I64,
+                                ty => ty,
+                            };
+                            Ok(Value {
+                                repr: tmp,
+                                ty: value_ty,
+                            })
+                        }
+                    }
+                    None => {
+                        self.inst(&format!("call void {}({})", symbol, lowered.join(", ")));
+                        if let LlvmType::Moreta(mode) = object_ty {
+                            self.check_moreta_invariants(&object_pointer, mode)?;
+                        }
+                        if object == "<self>" {
+                            self.refresh_self_components()?;
+                        }
+                        if let Some(lock) = &region_lock {
+                            self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
+                        }
+                        Ok(Value {
+                            repr: "0".to_owned(),
+                            ty: LlvmType::I64,
+                        })
+                    }
+                }
+            }
+            ir::Expr::This { .. } => {
+                let current = self.temp("this_process");
+                self.inst(&format!("{} = call ptr @z_process_current()", current));
+                Ok(Value {
+                    repr: current,
+                    ty: LlvmType::Ref,
+                })
+            }
+            ir::Expr::Allocate {
+                mode,
+                value,
+                constructor_args,
+                ..
+            } => {
+                if let Type::Moreta(id) = mode {
+                    let size_ptr = self.temp("object_size_ptr");
+                    self.inst(&format!(
+                        "{} = getelementptr [1 x %moreta.{}], ptr null, i64 1",
+                        size_ptr, id.0
+                    ));
+                    let size = self.temp("object_size");
+                    self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
+                    let object = self.temp("object");
+                    self.inst(&format!(
+                        "{} = call ptr @calloc(i64 1, i64 {})",
+                        object, size
+                    ));
+                    self.initialize_moreta(&object, *id)?;
+                    if let Some(args) = constructor_args {
+                        if !args.is_empty() {
+                            self.call_moreta_constructor_ir(&object, *id, args)?;
+                        }
+                    }
+                    self.check_moreta_invariants(&object, *id)?;
+                    return Ok(Value {
+                        repr: object,
+                        ty: LlvmType::Ref,
+                    });
+                }
+                let target = llvm_type(mode, self.modes)?;
+                let size_ptr = self.temp("alloc_size_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr [1 x {}], ptr null, i64 1",
+                    size_ptr,
+                    target.text()
+                ));
+                let size = self.temp("alloc_size");
+                self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
+                let object = self.temp("allocated");
+                self.inst(&format!(
+                    "{} = call ptr @calloc(i64 1, i64 {})",
+                    object, size
+                ));
+                if let Some(value) = value {
+                    match target {
+                        LlvmType::Ptr => {
+                            let value = self.expr(value)?;
+                            self.string_assign(&object, &value.repr);
+                        }
+                        LlvmType::Text { length, .. } => {
+                            let value = self.expr(value)?;
+                            self.text_assign(&object, length, &value)?;
+                        }
+                        LlvmType::PowerSet => {
+                            let value = self.expr(value)?;
+                            self.ps_assign(&object, &value)?;
+                        }
+                        LlvmType::Struct(_) if self.type_owns(target)? => {
+                            self.store_owned_value(&object, target, value)?;
+                        }
+                        _ => {
+                            let value = self.expr(value)?;
+                            let value = self.convert(value, target)?;
+                            let value = self.check_int_kind(
+                                value,
+                                match mode {
+                                    Type::Int(kind) => *kind,
+                                    _ => crate::types::IntKind::Long,
+                                },
+                            )?;
+                            self.inst(&format!(
+                                "store {} {}, ptr {}",
+                                target.text(),
+                                value.repr,
+                                object
+                            ));
+                        }
+                    }
+                }
+                Ok(Value {
+                    repr: object,
+                    ty: LlvmType::Ref,
+                })
+            }
+            ir::Expr::SelfField {
+                component, path, ..
+            } => {
+                let symbol = self
+                    .self_symbol
+                    .clone()
+                    .ok_or_else(|| "llvm backend: SELF field outside a method".to_owned())?;
+                let mode = self
+                    .self_mode
+                    .ok_or_else(|| "llvm backend: SELF field outside a method".to_owned())?;
+                let (mut pointer, mut ty) = if let Some(local) = self.find_local(component) {
+                    (local.symbol, local.ty)
+                } else {
+                    self.field_pointer_from(symbol, LlvmType::Moreta(mode), component)?
+                };
+                for field in path {
+                    let (next, next_ty) = self.field_pointer_from(pointer, ty, field)?;
+                    pointer = next;
+                    ty = next_ty;
+                }
+                if matches!(
+                    ty,
+                    LlvmType::Text { .. }
+                        | LlvmType::PowerSet
+                        | LlvmType::Association
+                        | LlvmType::Access { .. }
+                        | LlvmType::Moreta(_)
+                ) {
+                    return Ok(Value { repr: pointer, ty });
+                }
+                let tmp = self.temp("self_field_load");
+                self.inst(&format!("{} = load {}, ptr {}", tmp, ty.text(), pointer));
+                Ok(Value { repr: tmp, ty })
+            }
+            ir::Expr::Association {
+                op,
+                first,
+                first_ref,
+                second,
+                index,
+                usage,
+                where_expr,
+                value,
+                ..
+            } => {
+                use crate::builtins::AssociationOp;
+                let (target, target_ty) = self.association_target(first, first_ref)?;
+                let wants_text = matches!(target_ty, LlvmType::Text { .. });
+                let (low, high, indexed) = match target_ty {
+                    LlvmType::Access { low, high, indexed } => (low, high, indexed),
+                    LlvmType::Text {
+                        low, high, indexed, ..
+                    } => (low, high, indexed),
+                    _ => (0, 0, false),
+                };
+                let index_value = if let Some(index) = index {
+                    let value = self.expr(index)?;
+                    self.convert(value, LlvmType::I64)?.repr
+                } else {
+                    "0".to_owned()
+                };
+                let has_index = if index.is_some() { 1 } else { 0 };
+                match op {
+                    AssociationOp::Associate => {
+                        let path = value
+                            .as_ref()
+                            .ok_or_else(|| "llvm backend: ASSOCIATE requires a path".to_owned())?;
+                        let path = self.expr(path)?;
+                        self.inst(&format!(
+                            "call void @z_associate(ptr {}, ptr {})",
+                            target, path.repr
+                        ));
+                    }
+                    AssociationOp::Dissociate => {
+                        self.inst(&format!("call void @z_dissociate(ptr {})", target));
+                    }
+                    AssociationOp::Create => {
+                        self.inst(&format!("call void @z_create_association(ptr {})", target));
+                    }
+                    AssociationOp::Delete => {
+                        self.inst(&format!("call void @z_delete_association(ptr {})", target));
+                    }
+                    AssociationOp::IsAssociated => {
+                        let result = self.temp("assoc_associated");
+                        self.inst(&format!(
+                            "{} = call i32 @z_association_is_associated(ptr {})",
+                            result, target
+                        ));
+                        let value = self.temp("assoc_bool");
+                        self.inst(&format!("{} = icmp ne i32 {}, 0", value, result));
+                        return Ok(Value {
+                            repr: value,
+                            ty: LlvmType::I1,
+                        });
+                    }
+                    AssociationOp::Existing
+                    | AssociationOp::Readable
+                    | AssociationOp::Writeable
+                    | AssociationOp::Indexable
+                    | AssociationOp::Sequencible
+                    | AssociationOp::Variable => {
+                        let attribute = match op {
+                            AssociationOp::Existing => 0,
+                            AssociationOp::Readable => 1,
+                            AssociationOp::Writeable => 2,
+                            AssociationOp::Indexable => 3,
+                            AssociationOp::Sequencible => 4,
+                            AssociationOp::Variable => 5,
+                            _ => unreachable!(),
+                        };
+                        let result = self.temp("assoc_attribute");
+                        self.inst(&format!(
+                            "{} = call i32 @z_association_attribute(ptr {}, i32 {})",
+                            result, target, attribute
+                        ));
+                        let value = self.temp("assoc_bool");
+                        self.inst(&format!("{} = icmp ne i32 {}, 0", value, result));
+                        return Ok(Value {
+                            repr: value,
+                            ty: LlvmType::I1,
+                        });
+                    }
+                    AssociationOp::GetAssociation => {
+                        let result = self.temp("assoc_ref");
+                        self.inst(&format!(
+                            "{} = call ptr @z_get_association(ptr {})",
+                            result, target
+                        ));
+                        return Ok(Value {
+                            repr: result,
+                            ty: LlvmType::Ref,
+                        });
+                    }
+                    AssociationOp::GetUsage => {
+                        let result = self.temp("access_usage");
+                        let function = if wants_text {
+                            "z_text_usage"
+                        } else {
+                            "z_access_usage"
+                        };
+                        self.inst(&format!(
+                            "{} = call i64 @{}(ptr {})",
+                            result, function, target
+                        ));
+                        return Ok(Value {
+                            repr: result,
+                            ty: LlvmType::I64,
+                        });
+                    }
+                    AssociationOp::OutOfFile => {
+                        let result = self.temp("access_out_of_file");
+                        let function = if wants_text {
+                            "z_text_out_of_file"
+                        } else {
+                            "z_access_out_of_file"
+                        };
+                        self.inst(&format!(
+                            "{} = call i32 @{}(ptr {})",
+                            result, function, target
+                        ));
+                        let value = self.temp("access_bool");
+                        self.inst(&format!("{} = icmp ne i32 {}, 0", value, result));
+                        return Ok(Value {
+                            repr: value,
+                            ty: LlvmType::I1,
+                        });
+                    }
+                    AssociationOp::Connect => {
+                        let association = second.as_ref().ok_or_else(|| {
+                            "llvm backend: CONNECT requires an association".to_owned()
+                        })?;
+                        let association = self.location(association)?;
+                        let usage = match usage {
+                            Some(usage) => {
+                                let value = self.expr(usage)?;
+                                self.convert(value, LlvmType::I64)?.repr
+                            }
+                            None => "2".to_owned(),
+                        };
+                        let where_value = match where_expr {
+                            Some(where_expr) => {
+                                let value = self.expr(where_expr)?;
+                                self.convert(value, LlvmType::I64)?.repr
+                            }
+                            None => "0".to_owned(),
+                        };
+                        let function = if wants_text {
+                            "z_connect_text"
+                        } else {
+                            "z_connect_access"
+                        };
+                        self.inst(&format!(
+                            "call void @{}(ptr {}, ptr {}, i32 {}, i32 {}, i32 {}, i32 {}, i64 {}, i64 {}, i64 {})",
+                            function,
+                            target,
+                            association.symbol,
+                            usage,
+                            where_value,
+                            if indexed { 1 } else { 0 },
+                            has_index,
+                            index_value,
+                            low,
+                            high
+                        ));
+                    }
+                    AssociationOp::Disconnect => {
+                        let function = if wants_text {
+                            "z_disconnect_text"
+                        } else {
+                            "z_disconnect_access"
+                        };
+                        self.inst(&format!("call void @{}(ptr {})", function, target));
+                    }
+                    AssociationOp::ReadRecord => {
+                        let result = self.temp("record");
+                        self.inst(&format!(
+                            "{} = call ptr @z_read_record(ptr {}, i32 {}, i64 {}, i64 {}, i64 {})",
+                            result, target, has_index, index_value, low, high
+                        ));
+                        if let Some(destination) = second {
+                            let destination = self.location(destination)?;
+                            self.string_assign(&destination.symbol, &result);
+                        }
+                    }
+                    AssociationOp::WriteRecord => {
+                        let record = value.as_ref().ok_or_else(|| {
+                            "llvm backend: WRITERECORD requires a record".to_owned()
+                        })?;
+                        let record = self.expr(record)?;
+                        self.inst(&format!(
+                            "call void @z_write_record(ptr {}, i32 {}, i64 {}, ptr {}, i64 {}, i64 {})",
+                            target, has_index, index_value, record.repr, low, high
+                        ));
+                    }
+                    AssociationOp::Modify => {}
+                }
+                Ok(Value {
+                    repr: "0".to_owned(),
+                    ty: LlvmType::I64,
+                })
+            }
+            ir::Expr::TextSub {
+                op,
+                target,
+                source,
+                source_ref,
+                ..
+            } => {
+                use crate::builtins::TextSubOp;
+                let location = self.location(target)?;
+                let LlvmType::Text { .. } = location.ty else {
+                    return Err(
+                        "llvm backend: text sub-location requires a TEXT location".to_owned()
+                    );
+                };
+                let source_pointer = |this: &mut Self| -> Result<String, String> {
+                    if let Some(source) = source_ref {
+                        return Ok(this.expr(source)?.repr);
+                    }
+                    let name = source.as_ref().ok_or_else(|| {
+                        "llvm backend: text sub-location source is missing".to_owned()
+                    })?;
+                    Ok(this.location(name)?.symbol)
+                };
+                match op {
+                    TextSubOp::GetAccess => {
+                        let result = self.temp("text_access");
+                        self.inst(&format!(
+                            "{} = call ptr @z_text_get_access(ptr {})",
+                            result, location.symbol
+                        ));
+                        Ok(Value {
+                            repr: result,
+                            ty: LlvmType::Ref,
+                        })
+                    }
+                    TextSubOp::SetAccess => {
+                        let source = source_pointer(self)?;
+                        self.inst(&format!(
+                            "call void @z_text_set_access(ptr {}, ptr {})",
+                            location.symbol, source
+                        ));
+                        Ok(Value {
+                            repr: "0".to_owned(),
+                            ty: LlvmType::I64,
+                        })
+                    }
+                    TextSubOp::GetRecord => {
+                        let result = self.temp("text_record");
+                        self.inst(&format!(
+                            "{} = call ptr @z_text_get_record(ptr {})",
+                            result, location.symbol
+                        ));
+                        Ok(Value {
+                            repr: result,
+                            ty: LlvmType::Ref,
+                        })
+                    }
+                    TextSubOp::SetRecord => {
+                        let source = source_pointer(self)?;
+                        self.inst(&format!(
+                            "call void @z_text_set_record(ptr {}, ptr {})",
+                            location.symbol, source
+                        ));
+                        Ok(Value {
+                            repr: "0".to_owned(),
+                            ty: LlvmType::I64,
+                        })
+                    }
+                }
+            }
+            ir::Expr::TextIo {
+                kind,
+                target,
+                index,
+                ops,
+                io,
+                ..
+            } => {
+                if *kind == crate::builtins::TextIo::Read {
+                    return self.text_io_read(target, index, ops, io);
+                }
+                let location = self.location(target)?;
+                let (text_ptr, length, low, high, string_target) =
+                    match location.ty {
+                        LlvmType::Text {
+                            length, low, high, ..
+                        } => (location.symbol.clone(), length, low, high, None),
+                        LlvmType::Ptr => {
+                            let text = self.temp("text_string");
+                            self.inst(&format!("{} = alloca %ZText", text));
+                            self.inst(&format!("store %ZText zeroinitializer, ptr {}", text));
+                            let current = self.temp("text_string_value");
+                            self.inst(&format!("{} = load ptr, ptr {}", current, location.symbol));
+                            let value = self.temp("text_string_init");
+                            self.inst(&format!(
+                                "{} = call %ZText @z_text_from_string(ptr {})",
+                                value, current
+                            ));
+                            self.inst(&format!("store %ZText {}, ptr {}", value, text));
+                            (
+                                text,
+                                9223372036854775807,
+                                0,
+                                0,
+                                Some(location.symbol.clone()),
+                            )
+                        }
+                        _ => return Err(
+                            "llvm backend: text transfer target must be a TEXT or CHARS location"
+                                .to_owned(),
+                        ),
+                    };
+                let has_index = if index.is_some() { 1 } else { 0 };
+                let index_value = if let Some(index) = index {
+                    let value = self.expr(index)?;
+                    self.convert(value, LlvmType::I64)?.repr
+                } else {
+                    "0".to_owned()
+                };
+                self.inst(&format!(
+                    "call void @z_text_begin_write(ptr {}, i32 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    text_ptr, has_index, index_value, low, high, length
+                ));
+                let mut io_index = 0usize;
+                for operation in ops {
+                    use crate::builtins::{ClauseWidth, ConversionCode, FormatOp};
+                    match operation {
+                        FormatOp::Text(text) => {
+                            let text = self.string_constant(text);
+                            self.inst(&format!(
+                                "call void @z_text_write(ptr {}, ptr {}, i64 {})",
+                                text_ptr, text, length
+                            ));
+                        }
+                        FormatOp::Convert(conversion) => {
+                            let width = match conversion.width {
+                                ClauseWidth::Fixed(width) => width.to_string(),
+                                ClauseWidth::Variable => {
+                                    let node = match io.get(io_index) {
+                                        Some(ir::TextIoArg::Value(node)) => node.clone(),
+                                        _ => {
+                                            return Err(
+                                                "llvm backend: text transfer is missing a variable width argument"
+                                                    .to_owned(),
+                                            )
+                                        }
+                                    };
+                                    io_index += 1;
+                                    let value = self.expr(&node)?;
+                                    let value = self.convert(value, LlvmType::I64)?;
+                                    value.repr
+                                }
+                            };
+                            let node = match io.get(io_index) {
+                                Some(ir::TextIoArg::Value(node)) => node.clone(),
+                                _ => {
+                                    return Err(
+                                        "llvm backend: text transfer is missing an io argument"
+                                            .to_owned(),
+                                    )
+                                }
+                            };
+                            io_index += 1;
+                            let value = self.expr(&node)?;
+                            let left = if conversion.left { 1 } else { 0 };
+                            let overflow = if conversion.overflow { 1 } else { 0 };
+                            let pad = conversion.pad as u32;
+                            let base = match conversion.code {
+                                ConversionCode::Binary => 2,
+                                ConversionCode::Octal => 8,
+                                ConversionCode::Hex => 16,
+                                ConversionCode::Default | ConversionCode::Scientific => 10,
+                            };
+                            let fractional = conversion
+                                .fractional_width
+                                .map(|value| value as i32)
+                                .unwrap_or(-1);
+                            let exponent = conversion
+                                .exponent_width
+                                .map(|value| value as i32)
+                                .unwrap_or(-1);
+                            let scientific =
+                                if matches!(conversion.code, ConversionCode::Scientific) {
+                                    1
+                                } else {
+                                    0
+                                };
+                            match value.ty {
+                                LlvmType::I64 | LlvmType::Range { .. } => {
+                                    self.inst(&format!(
+                                        "call void @z_text_write_int_format(ptr {}, i64 {}, i64 {}, i32 {}, i64 {}, i32 {}, i32 {}, i32 {})",
+                                        text_ptr,
+                                        value.repr,
+                                        length,
+                                        base,
+                                        width,
+                                        left,
+                                        pad,
+                                        overflow
+                                    ));
+                                }
+                                LlvmType::I1 => {
+                                    let widened = self.temp("text_bool");
+                                    self.inst(&format!(
+                                        "{} = zext i1 {} to i32",
+                                        widened, value.repr
+                                    ));
+                                    self.inst(&format!(
+                                        "call void @z_text_write_bool_format(ptr {}, i32 {}, i64 {}, i64 {}, i32 {}, i32 {}, i32 {})",
+                                        text_ptr,
+                                        widened,
+                                        length,
+                                        width,
+                                        left,
+                                        pad,
+                                        overflow
+                                    ));
+                                }
+                                LlvmType::I32 => {
+                                    self.inst(&format!(
+                                        "call void @z_text_write_char_format(ptr {}, i32 {}, i64 {}, i64 {}, i32 {}, i32 {}, i32 {})",
+                                        text_ptr,
+                                        value.repr,
+                                        length,
+                                        width,
+                                        left,
+                                        pad,
+                                        overflow
+                                    ));
+                                }
+                                LlvmType::Ptr => {
+                                    self.inst(&format!(
+                                        "call void @z_text_write_string_format(ptr {}, ptr {}, i64 {}, i64 {}, i32 {}, i32 {}, i32 {})",
+                                        text_ptr,
+                                        value.repr,
+                                        length,
+                                        width,
+                                        left,
+                                        pad,
+                                        overflow
+                                    ));
+                                }
+                                LlvmType::Double => {
+                                    self.inst(&format!(
+                                        "call void @z_text_write_float_format(ptr {}, double {}, i64 {}, i32 {}, i64 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {})",
+                                        text_ptr,
+                                        value.repr,
+                                        length,
+                                        scientific,
+                                        width,
+                                        left,
+                                        pad,
+                                        overflow,
+                                        fractional,
+                                        exponent
+                                    ));
+                                }
+                                other => {
+                                    return Err(format!(
+                                        "llvm backend: cannot write {} with a text conversion",
+                                        other.text()
+                                    ))
+                                }
+                            }
+                        }
+                        FormatOp::Edit(editing) => {
+                            let width = match editing.width {
+                                ClauseWidth::Fixed(width) => width.to_string(),
+                                ClauseWidth::Variable => {
+                                    let node = match io.get(io_index) {
+                                        Some(ir::TextIoArg::Value(node)) => node.clone(),
+                                        _ => {
+                                            return Err(
+                                                "llvm backend: text transfer is missing a variable width argument"
+                                                    .to_owned(),
+                                            )
+                                        }
+                                    };
+                                    io_index += 1;
+                                    let value = self.expr(&node)?;
+                                    self.convert(value, LlvmType::I64)?.repr
+                                }
+                            };
+                            let code = match editing.code {
+                                crate::builtins::EditingCode::Space => 0,
+                                crate::builtins::EditingCode::SkipRight => 1,
+                                crate::builtins::EditingCode::SkipLeft => 2,
+                                crate::builtins::EditingCode::Tab => 3,
+                            };
+                            self.inst(&format!(
+                                "call void @z_text_edit_write(ptr {}, i32 {}, i64 {}, i64 {})",
+                                text_ptr, code, width, length
+                            ));
+                        }
+                        FormatOp::Io(control) => {
+                            let code = match control {
+                                crate::builtins::IoControl::NextRecord => 0,
+                                crate::builtins::IoControl::NextPage => 1,
+                                crate::builtins::IoControl::CurrentLine => 2,
+                                crate::builtins::IoControl::Prompt => 3,
+                                crate::builtins::IoControl::Emit => 4,
+                                crate::builtins::IoControl::EndPage => 5,
+                            };
+                            self.inst(&format!(
+                                "call void @z_text_io_write(ptr {}, i32 {}, i64 {})",
+                                text_ptr, code, length
+                            ));
+                        }
+                    }
+                }
+                self.inst(&format!("call void @z_text_end_write(ptr {})", text_ptr));
+                if let Some(slot) = string_target {
+                    let view = self.temp("text_string_view");
+                    self.inst(&format!(
+                        "{} = call ptr @z_text_view(ptr {})",
+                        view, text_ptr
+                    ));
+                    self.inst(&format!(
+                        "call void @z_string_assign(ptr {}, ptr {})",
+                        slot, view
+                    ));
+                    self.inst(&format!("call void @z_text_drop(ptr {})", text_ptr));
+                }
+                Ok(Value {
+                    repr: "0".to_owned(),
+                    ty: LlvmType::I64,
+                })
+            }
             other => Err(format!(
                 "llvm backend: expression `{}` is not supported yet",
                 expression_name(other)
@@ -3615,6 +7858,14 @@ impl<'a> Generator<'a> {
             ArrayElement::Struct(id) => {
                 return self.compare_struct_at(&left_pointer, &right_pointer, id);
             }
+            ArrayElement::PowerSet => {
+                let comparison = self.temp("cmp_ps");
+                self.inst(&format!(
+                    "{} = call i32 @z_ps_equal_slot(ptr {}, ptr {})",
+                    comparison, left_pointer, right_pointer
+                ));
+                self.inst(&format!("{} = icmp ne i32 {}, 0", result, comparison));
+            }
             _ => {
                 let ty = element.llvm_type();
                 let left_value = self.temp("cmp_scalar_left");
@@ -3741,6 +7992,129 @@ impl<'a> Generator<'a> {
         })
     }
 
+    fn ps_binary(&mut self, op: BinaryOp, left: Value, right: Value) -> Result<Value, String> {
+        if left.ty != LlvmType::PowerSet || right.ty != LlvmType::PowerSet {
+            return Err(format!(
+                "llvm backend: cannot combine {} with {}",
+                left.ty.text(),
+                right.ty.text()
+            ));
+        }
+        let result = self.temp("ps_result");
+        match op {
+            BinaryOp::Eq
+            | BinaryOp::Ne
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge => {
+                let function = match op {
+                    BinaryOp::Eq | BinaryOp::Ne => "z_ps_equal_slot",
+                    BinaryOp::Lt => "z_ps_lt_slot",
+                    BinaryOp::Le => "z_ps_le_slot",
+                    BinaryOp::Gt => "z_ps_gt_slot",
+                    BinaryOp::Ge => "z_ps_ge_slot",
+                    _ => unreachable!(),
+                };
+                self.inst(&format!(
+                    "{} = call i32 @{}(ptr {}, ptr {})",
+                    result, function, left.repr, right.repr
+                ));
+                let compared = self.temp("ps_compare");
+                self.inst(&format!("{} = icmp ne i32 {}, 0", compared, result));
+                if op == BinaryOp::Ne {
+                    let inverted = self.temp("ps_not_equal");
+                    self.inst(&format!("{} = xor i1 {}, true", inverted, compared));
+                    return Ok(Value {
+                        repr: inverted,
+                        ty: LlvmType::I1,
+                    });
+                }
+                Ok(Value {
+                    repr: compared,
+                    ty: LlvmType::I1,
+                })
+            }
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                let function = match op {
+                    BinaryOp::Add => "z_ps_union_slot",
+                    BinaryOp::Sub => "z_ps_difference_slot",
+                    BinaryOp::Mul => "z_ps_intersection_slot",
+                    _ => unreachable!(),
+                };
+                self.inst(&format!(
+                    "{} = call %ZPowerSet @{}(ptr {}, ptr {})",
+                    result, function, left.repr, right.repr
+                ));
+                let slot = self.temp("ps_owned");
+                self.inst(&format!("{} = alloca %ZPowerSet", slot));
+                self.inst(&format!("store %ZPowerSet {}, ptr {}", result, slot));
+                self.inst(&format!(
+                    "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                    slot
+                ));
+                Ok(Value {
+                    repr: slot,
+                    ty: LlvmType::PowerSet,
+                })
+            }
+            _ => Err(format!(
+                "llvm backend: operator `{:?}` is not supported for powersets",
+                op
+            )),
+        }
+    }
+
+    fn text_equality(&mut self, op: BinaryOp, left: Value, right: Value) -> Result<Value, String> {
+        if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            return Err(
+                "llvm backend: only equality comparison is supported for text locations".to_owned(),
+            );
+        }
+        let compared = self.temp("text_cmp");
+        match (left.ty, right.ty) {
+            (LlvmType::Text { .. }, LlvmType::Text { .. }) => {
+                self.inst(&format!(
+                    "{} = call i32 @z_text_equal_text(ptr {}, ptr {})",
+                    compared, left.repr, right.repr
+                ));
+            }
+            (LlvmType::Text { .. }, LlvmType::Ptr) => {
+                self.inst(&format!(
+                    "{} = call i32 @z_text_equal_string(ptr {}, ptr {})",
+                    compared, left.repr, right.repr
+                ));
+            }
+            (LlvmType::Ptr, LlvmType::Text { .. }) => {
+                self.inst(&format!(
+                    "{} = call i32 @z_text_equal_string(ptr {}, ptr {})",
+                    compared, right.repr, left.repr
+                ));
+            }
+            (left, right) => {
+                return Err(format!(
+                    "llvm backend: cannot compare {} with {}",
+                    left.text(),
+                    right.text()
+                ))
+            }
+        }
+        let equal = self.temp("text_equal");
+        self.inst(&format!("{} = icmp ne i32 {}, 0", equal, compared));
+        if op == BinaryOp::Ne {
+            let inverted = self.temp("text_not_equal");
+            self.inst(&format!("{} = xor i1 {}, true", inverted, equal));
+            return Ok(Value {
+                repr: inverted,
+                ty: LlvmType::I1,
+            });
+        }
+        Ok(Value {
+            repr: equal,
+            ty: LlvmType::I1,
+        })
+    }
+
     fn binary_values(&mut self, op: BinaryOp, left: Value, right: Value) -> Result<Value, String> {
         if let LlvmType::Struct(id) = left.ty {
             if left.ty != right.ty {
@@ -3769,6 +8143,50 @@ impl<'a> Generator<'a> {
         }
         if left.ty.array_element().is_some() || right.ty.array_element().is_some() {
             return self.array_equality(op, left, right);
+        }
+        if op == BinaryOp::In && right.ty == LlvmType::PowerSet {
+            let member = match left.ty {
+                LlvmType::I64 | LlvmType::Range { .. } => left,
+                LlvmType::I1 => {
+                    let widened = self.temp("ps_member_bool");
+                    self.inst(&format!("{} = zext i1 {} to i64", widened, left.repr));
+                    Value {
+                        repr: widened,
+                        ty: LlvmType::I64,
+                    }
+                }
+                LlvmType::I32 => {
+                    let widened = self.temp("ps_member_char");
+                    self.inst(&format!("{} = sext i32 {} to i64", widened, left.repr));
+                    Value {
+                        repr: widened,
+                        ty: LlvmType::I64,
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "llvm backend: `{}` cannot be a powerset member",
+                        other.text()
+                    ))
+                }
+            };
+            let contained = self.temp("ps_contains");
+            self.inst(&format!(
+                "{} = call i32 @z_ps_contains_slot(ptr {}, i64 {})",
+                contained, right.repr, member.repr
+            ));
+            let result = self.temp("ps_in");
+            self.inst(&format!("{} = icmp ne i32 {}, 0", result, contained));
+            return Ok(Value {
+                repr: result,
+                ty: LlvmType::I1,
+            });
+        }
+        if left.ty == LlvmType::PowerSet || right.ty == LlvmType::PowerSet {
+            return self.ps_binary(op, left, right);
+        }
+        if matches!(left.ty, LlvmType::Text { .. }) || matches!(right.ty, LlvmType::Text { .. }) {
+            return self.text_equality(op, left, right);
         }
         let ty = left.ty;
         if ty != right.ty {
@@ -3897,12 +8315,12 @@ impl<'a> Generator<'a> {
             | BinaryOp::Gt
             | BinaryOp::Ge => {
                 let predicate = match (ty, op) {
-                    (LlvmType::I64, BinaryOp::Eq) | (LlvmType::I1, BinaryOp::Eq) => "eq",
-                    (LlvmType::I64, BinaryOp::Ne) | (LlvmType::I1, BinaryOp::Ne) => "ne",
-                    (LlvmType::I64, BinaryOp::Lt) => "slt",
-                    (LlvmType::I64, BinaryOp::Le) => "sle",
-                    (LlvmType::I64, BinaryOp::Gt) => "sgt",
-                    (LlvmType::I64, BinaryOp::Ge) => "sge",
+                    (LlvmType::I64 | LlvmType::I32 | LlvmType::I1, BinaryOp::Eq) => "eq",
+                    (LlvmType::I64 | LlvmType::I32 | LlvmType::I1, BinaryOp::Ne) => "ne",
+                    (LlvmType::I64 | LlvmType::I32, BinaryOp::Lt) => "slt",
+                    (LlvmType::I64 | LlvmType::I32, BinaryOp::Le) => "sle",
+                    (LlvmType::I64 | LlvmType::I32, BinaryOp::Gt) => "sgt",
+                    (LlvmType::I64 | LlvmType::I32, BinaryOp::Ge) => "sge",
                     (LlvmType::Double, BinaryOp::Eq) => "oeq",
                     (LlvmType::Double, BinaryOp::Ne) => "une",
                     (LlvmType::Double, BinaryOp::Lt) => "olt",
@@ -3943,6 +8361,20 @@ impl<'a> Generator<'a> {
             return Err("llvm backend: procedure argument count mismatch".to_owned());
         }
         let result_slot = match sig.result {
+            Some(result @ LlvmType::PowerSet) => {
+                let slot = self.temp("ps_result");
+                self.inst(&format!("{} = alloca {}", slot, result.text()));
+                self.inst(&format!(
+                    "store {} zeroinitializer, ptr {}",
+                    result.text(),
+                    slot
+                ));
+                self.inst(&format!(
+                    "call void @z_cleanup_push(ptr @z_ps_drop_slot, ptr {})",
+                    slot
+                ));
+                Some((slot, result))
+            }
             Some(result @ LlvmType::Array(element, len)) => {
                 let slot = self.temp("array_result");
                 self.inst(&format!("{} = alloca {}", slot, result.text()));
@@ -4012,6 +8444,14 @@ impl<'a> Generator<'a> {
                 lowered.push(format!("ptr {}", pointer));
                 continue;
             }
+            if matches!(ty, LlvmType::PowerSet) {
+                let value = self.expr(arg)?;
+                if value.ty != LlvmType::PowerSet {
+                    return Err("llvm backend: powerset argument mode mismatch".to_owned());
+                }
+                lowered.push(format!("ptr {}", value.repr));
+                continue;
+            }
             if matches!(ty, LlvmType::Struct(_)) && self.type_owns(*ty)? {
                 let value = self.expr(arg)?;
                 let value = self.convert(value, *ty)?;
@@ -4027,7 +8467,7 @@ impl<'a> Generator<'a> {
             Some(result) if result_slot.is_some() => {
                 self.inst(&format!("call void {}({})", sig.symbol, lowered.join(", ")));
                 let (slot, _) = result_slot.clone().expect("result slot");
-                if result.is_array() {
+                if result.is_array() || result == LlvmType::PowerSet {
                     Ok(Value {
                         repr: slot,
                         ty: result,
@@ -4098,6 +8538,46 @@ impl<'a> Generator<'a> {
                                 fmt, value.repr
                             ));
                         }
+                        LlvmType::PowerSet => {
+                            return Err(
+                                "llvm backend: powersets cannot be written with WRITE/WRITELINE"
+                                    .to_owned(),
+                            )
+                        }
+                        LlvmType::Buffer => {
+                            return Err(
+                                "llvm backend: buffers cannot be written with WRITE/WRITELINE"
+                                    .to_owned(),
+                            )
+                        }
+                        LlvmType::Association | LlvmType::Access { .. } => {
+                            return Err(
+                                "llvm backend: associations cannot be written with WRITE/WRITELINE"
+                                    .to_owned(),
+                            )
+                        }
+                        LlvmType::Moreta(_) | LlvmType::Event => {
+                            return Err(
+                                "llvm backend: this location cannot be written with WRITE/WRITELINE"
+                                    .to_owned(),
+                            )
+                        }
+                        LlvmType::Text { .. } => {
+                            let view = self.temp("text_view");
+                            self.inst(&format!(
+                                "{} = call ptr @z_text_view(ptr {})",
+                                view, value.repr
+                            ));
+                            if newline {
+                                self.inst(&format!("call i32 @puts(ptr {})", view));
+                            } else {
+                                let fmt = self.string_constant("%s");
+                                self.inst(&format!(
+                                    "call i32 (ptr, ...) @printf(ptr {}, ptr {})",
+                                    fmt, view
+                                ));
+                            }
+                        }
                         LlvmType::I64 | LlvmType::Range { .. } => {
                             let fmt = self.string_constant(if newline { "%lld\n" } else { "%lld" });
                             self.inst(&format!(
@@ -4147,6 +8627,90 @@ impl<'a> Generator<'a> {
                     ty: LlvmType::I64,
                 })
             }
+            Builtin::Duration(unit) => {
+                let value = args
+                    .first()
+                    .ok_or_else(|| "llvm backend: duration requires an argument".to_owned())?;
+                let value = self.expr(value)?;
+                let value = self.convert(value, LlvmType::I64)?;
+                let multiplier = match unit {
+                    crate::builtins::DurationUnit::Milliseconds => 1,
+                    crate::builtins::DurationUnit::Seconds => 1_000,
+                    crate::builtins::DurationUnit::Minutes => 60_000,
+                    crate::builtins::DurationUnit::Hours => 3_600_000,
+                    crate::builtins::DurationUnit::Days => 86_400_000,
+                };
+                let result = self.temp("duration");
+                self.inst(&format!(
+                    "{} = mul i64 {}, {}",
+                    result, value.repr, multiplier
+                ));
+                Ok(Value {
+                    repr: result,
+                    ty: LlvmType::I64,
+                })
+            }
+            Builtin::AbsoluteTime => {
+                if args.is_empty() {
+                    let value = self.temp("abstime");
+                    self.inst(&format!("{} = call i64 @z_runtime_now()", value));
+                    return Ok(Value {
+                        repr: value,
+                        ty: LlvmType::I64,
+                    });
+                }
+                if args.len() != 6 {
+                    return Err("llvm backend: ABSTIME expects zero or six arguments".to_owned());
+                }
+                let mut lowered = Vec::new();
+                for arg in args {
+                    let value = self.expr(arg)?;
+                    let value = self.convert(value, LlvmType::I64)?;
+                    lowered.push(value.repr);
+                }
+                let value = self.temp("abstime");
+                self.inst(&format!(
+                    "{} = call i64 @z_abs_time(i64 {}, i64 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    value, lowered[0], lowered[1], lowered[2], lowered[3], lowered[4], lowered[5]
+                ));
+                Ok(Value {
+                    repr: value,
+                    ty: LlvmType::I64,
+                })
+            }
+            Builtin::Terminate => {
+                let arg = args
+                    .first()
+                    .ok_or_else(|| "llvm backend: TERMINATE requires an argument".to_owned())?;
+                let pointer = self.expr(arg)?;
+                if pointer.ty != LlvmType::Ref {
+                    return Err("llvm backend: TERMINATE requires a reference".to_owned());
+                }
+                let pointee = arg.ty().as_ref().and_then(Self::ref_target_type);
+                match pointee {
+                    Some(LlvmType::Moreta(id)) => {
+                        let name = format!("@z200_dest_moreta_{}", id.0);
+                        self.inst(&format!("call void {}(ptr {})", name, pointer.repr));
+                    }
+                    Some(LlvmType::Ptr) => {
+                        let value = self.temp("terminate_string");
+                        self.inst(&format!("{} = load ptr, ptr {}", value, pointer.repr));
+                        self.inst(&format!("call void @z_string_drop(ptr {})", value));
+                    }
+                    Some(LlvmType::Struct(id)) if self.type_owns(LlvmType::Struct(id))? => {
+                        self.inst(&format!(
+                            "call void @z200_drop_struct_{}(ptr {})",
+                            id.0, pointer.repr
+                        ));
+                    }
+                    _ => {}
+                }
+                self.inst(&format!("call void @free(ptr {})", pointer.repr));
+                Ok(Value {
+                    repr: "0".to_owned(),
+                    ty: LlvmType::I64,
+                })
+            }
             Builtin::ReadLine => {
                 if !args.is_empty() {
                     return Err("llvm backend: READLINE takes no arguments".to_owned());
@@ -4172,7 +8736,8 @@ impl<'a> Generator<'a> {
                 })
         });
         if let Some(local) = local {
-            if local.ty.is_array() {
+            if local.ty.is_array() || matches!(local.ty, LlvmType::Text { .. } | LlvmType::PowerSet)
+            {
                 return Ok(Value {
                     repr: local.symbol,
                     ty: local.ty,
@@ -4236,6 +8801,7 @@ impl<'a> Generator<'a> {
                         ty: global.ty,
                     })
             })
+            .or_else(|| self.imported_global(name))
             .ok_or_else(|| format!("llvm backend: unknown assignment target `{name}`"))
     }
 
@@ -4280,6 +8846,12 @@ impl<'a> Generator<'a> {
         }
         let tmp = self.temp("convert");
         match (value.ty, ty) {
+            (LlvmType::Text { .. }, LlvmType::Ptr) => {
+                self.inst(&format!(
+                    "{} = call ptr @z_text_view(ptr {})",
+                    tmp, value.repr
+                ));
+            }
             (LlvmType::I1, LlvmType::I64) => {
                 self.inst(&format!("{} = zext i1 {} to i64", tmp, value.repr));
             }
@@ -4314,7 +8886,12 @@ impl<'a> Generator<'a> {
 
     fn type_owns(&self, ty: LlvmType) -> Result<bool, String> {
         match ty {
-            LlvmType::Ptr => Ok(true),
+            LlvmType::Ptr
+            | LlvmType::Text { .. }
+            | LlvmType::PowerSet
+            | LlvmType::Association
+            | LlvmType::Access { .. }
+            | LlvmType::Moreta(_) => Ok(true),
             LlvmType::Struct(id) => {
                 for field in &self.modes.get(id).fields {
                     let field_ty = llvm_type(&field.ty, self.modes)?;
@@ -4416,6 +8993,12 @@ impl<'a> Generator<'a> {
                 self.string_assign(target, &value);
             }
             ArrayElement::Struct(id) => self.copy_struct(target, source, LlvmType::Struct(id))?,
+            ArrayElement::PowerSet => {
+                self.inst(&format!(
+                    "call void @z_ps_assign_slot(ptr {}, ptr {})",
+                    target, source
+                ));
+            }
             _ => {
                 let ty = element.llvm_type();
                 let value = self.temp("copy_scalar");
@@ -4440,6 +9023,7 @@ impl<'a> Generator<'a> {
                 let source = self.struct_value_pointer(value, ty)?;
                 self.copy_struct(target, &source, ty)?;
             }
+            LlvmType::PowerSet => self.ps_assign(target, &value)?,
             _ => {
                 self.inst(&format!(
                     "store {} {}, ptr {}",
@@ -4466,6 +9050,392 @@ impl<'a> Generator<'a> {
         self.inst(&format!(
             "call void @z_cleanup_push(ptr @z_string_drop_slot, ptr {slot})"
         ));
+    }
+
+    fn text_io_read(
+        &mut self,
+        target: &str,
+        index: &Option<Node>,
+        ops: &[crate::builtins::FormatOp],
+        io: &[ir::TextIoArg],
+    ) -> Result<Value, String> {
+        let location = self.location(target)?;
+        let (text_ptr, length, low, high, string_target) = match location.ty {
+            LlvmType::Text {
+                length, low, high, ..
+            } => (location.symbol.clone(), length, low, high, None),
+            LlvmType::Ptr => {
+                let text = self.temp("text_string");
+                self.inst(&format!("{} = alloca %ZText", text));
+                self.inst(&format!("store %ZText zeroinitializer, ptr {}", text));
+                let current = self.temp("text_string_value");
+                self.inst(&format!("{} = load ptr, ptr {}", current, location.symbol));
+                let value = self.temp("text_string_init");
+                self.inst(&format!(
+                    "{} = call %ZText @z_text_from_string(ptr {})",
+                    value, current
+                ));
+                self.inst(&format!("store %ZText {}, ptr {}", value, text));
+                (text, usize::MAX, 0, 0, Some(location.symbol.clone()))
+            }
+            _ => {
+                return Err(
+                    "llvm backend: text transfer target must be a TEXT or CHARS location"
+                        .to_owned(),
+                )
+            }
+        };
+        let has_index = if index.is_some() { 1 } else { 0 };
+        let index_value = if let Some(index) = index {
+            let value = self.expr(index)?;
+            self.convert(value, LlvmType::I64)?.repr
+        } else {
+            "0".to_owned()
+        };
+        let guard = self.temp("text_read_guard");
+        self.inst(&format!(
+            "{} = call i32 @z_text_begin_read(ptr {}, i32 {}, i64 {}, i64 {}, i64 {}, i64 {})",
+            guard, text_ptr, has_index, index_value, low, high, length
+        ));
+        let eof = self.temp("text_read_eof");
+        self.inst(&format!("{} = icmp eq i32 {}, 0", eof, guard));
+        let body = self.new_label("text_read_body");
+        let end = self.new_label("text_read_end");
+        self.inst(&format!("br i1 {}, label %{}, label %{}", eof, end, body));
+        self.terminated = true;
+        self.start_block(&body);
+
+        let mut io_index = 0usize;
+        for operation in ops {
+            use crate::builtins::{ClauseWidth, ConversionCode, FormatOp};
+            match operation {
+                FormatOp::Text(text) => {
+                    let text = self.string_constant(text);
+                    self.inst(&format!(
+                        "call void @z_text_read_literal(ptr {}, ptr {}, i64 {})",
+                        text_ptr, text, length
+                    ));
+                }
+                FormatOp::Convert(conversion) => {
+                    let width = match conversion.width {
+                        ClauseWidth::Fixed(width) => width.to_string(),
+                        ClauseWidth::Variable => {
+                            let node = match io.get(io_index) {
+                                Some(ir::TextIoArg::Value(node)) => node.clone(),
+                                _ => {
+                                    return Err(
+                                        "llvm backend: text transfer is missing a variable width argument"
+                                            .to_owned(),
+                                    )
+                                }
+                            };
+                            io_index += 1;
+                            let value = self.expr(&node)?;
+                            self.convert(value, LlvmType::I64)?.repr
+                        }
+                    };
+                    let name = match io.get(io_index) {
+                        Some(ir::TextIoArg::Location(name)) => name.clone(),
+                        _ => {
+                            return Err(
+                                "llvm backend: text transfer is missing an io location".to_owned()
+                            )
+                        }
+                    };
+                    io_index += 1;
+                    let local = self.location(&name)?;
+                    let left = if conversion.left { 1 } else { 0 };
+                    let pad = conversion.pad as u32;
+                    let base = match conversion.code {
+                        ConversionCode::Binary => 2,
+                        ConversionCode::Octal => 8,
+                        ConversionCode::Hex => 16,
+                        ConversionCode::Default | ConversionCode::Scientific => 10,
+                    };
+                    let read = self.temp("text_read");
+                    match local.ty {
+                        LlvmType::I64 | LlvmType::Range { .. } => {
+                            self.inst(&format!(
+                                "{} = call i64 @z_text_read_int_format(ptr {}, i64 {}, i32 {}, i64 {}, i32 {}, i32 {})",
+                                read, text_ptr, length, base, width, left, pad
+                            ));
+                            let value = self.convert(
+                                Value {
+                                    repr: read,
+                                    ty: LlvmType::I64,
+                                },
+                                local.ty,
+                            )?;
+                            self.inst(&format!(
+                                "store {} {}, ptr {}",
+                                local.ty.text(),
+                                value.repr,
+                                local.symbol
+                            ));
+                        }
+                        LlvmType::I1 => {
+                            let raw = self.temp("text_read_bool");
+                            self.inst(&format!(
+                                "{} = call i32 @z_text_read_bool_format(ptr {}, i64 {}, i64 {}, i32 {}, i32 {})",
+                                raw, text_ptr, length, width, left, pad
+                            ));
+                            self.inst(&format!("{} = trunc i32 {} to i1", read, raw));
+                            self.inst(&format!("store i1 {}, ptr {}", read, local.symbol));
+                        }
+                        LlvmType::I32 => {
+                            self.inst(&format!(
+                                "{} = call i64 @z_text_read_char_format(ptr {}, i64 {}, i64 {}, i32 {}, i32 {})",
+                                read, text_ptr, length, width, left, pad
+                            ));
+                            let value = self.convert(
+                                Value {
+                                    repr: read,
+                                    ty: LlvmType::I64,
+                                },
+                                LlvmType::I32,
+                            )?;
+                            self.inst(&format!("store i32 {}, ptr {}", value.repr, local.symbol));
+                        }
+                        LlvmType::Ptr => {
+                            self.inst(&format!(
+                                "{} = call ptr @z_text_read_string_format(ptr {}, i64 {}, i64 {})",
+                                read, text_ptr, length, width
+                            ));
+                            self.string_assign(&local.symbol, &read);
+                        }
+                        LlvmType::Double => {
+                            self.inst(&format!(
+                                "{} = call double @z_text_read_float_format(ptr {}, i64 {}, i64 {}, i32 {}, i32 {})",
+                                read, text_ptr, length, width, left, pad
+                            ));
+                            self.inst(&format!("store double {}, ptr {}", read, local.symbol));
+                        }
+                        other => {
+                            return Err(format!(
+                                "llvm backend: cannot read a text conversion into {}",
+                                other.text()
+                            ))
+                        }
+                    }
+                }
+                FormatOp::Edit(editing) => {
+                    let width = match editing.width {
+                        ClauseWidth::Fixed(width) => width.to_string(),
+                        ClauseWidth::Variable => {
+                            let node = match io.get(io_index) {
+                                Some(ir::TextIoArg::Value(node)) => node.clone(),
+                                _ => {
+                                    return Err(
+                                        "llvm backend: text transfer is missing a variable width argument"
+                                            .to_owned(),
+                                    )
+                                }
+                            };
+                            io_index += 1;
+                            let value = self.expr(&node)?;
+                            self.convert(value, LlvmType::I64)?.repr
+                        }
+                    };
+                    let code = match editing.code {
+                        crate::builtins::EditingCode::Space => 0,
+                        crate::builtins::EditingCode::SkipRight => 1,
+                        crate::builtins::EditingCode::SkipLeft => 2,
+                        crate::builtins::EditingCode::Tab => 3,
+                    };
+                    self.inst(&format!(
+                        "call void @z_text_edit_read(ptr {}, i32 {}, i64 {}, i64 {})",
+                        text_ptr, code, width, length
+                    ));
+                }
+                FormatOp::Io(control) => {
+                    let code = match control {
+                        crate::builtins::IoControl::NextRecord => 0,
+                        crate::builtins::IoControl::NextPage => 1,
+                        crate::builtins::IoControl::CurrentLine => 2,
+                        crate::builtins::IoControl::Prompt => 3,
+                        crate::builtins::IoControl::Emit => 4,
+                        crate::builtins::IoControl::EndPage => 5,
+                    };
+                    self.inst(&format!(
+                        "call void @z_text_io_read(ptr {}, i32 {}, i64 {})",
+                        text_ptr, code, length
+                    ));
+                }
+            }
+        }
+        self.br(&end);
+        self.start_block(&end);
+        self.inst(&format!("call void @z_text_reset_index(ptr {})", text_ptr));
+        if string_target.is_some() {
+            self.inst(&format!("call void @z_text_drop(ptr {})", text_ptr));
+        }
+        Ok(Value {
+            repr: "0".to_owned(),
+            ty: LlvmType::I64,
+        })
+    }
+
+    fn int_kind_bounds(&self, kind: crate::types::IntKind) -> Option<(i64, i64)> {
+        let (low, high) = crate::types::int_bounds(kind, self.profile)?;
+        if low < i64::MIN as i128 || high > i64::MAX as i128 {
+            return None;
+        }
+        Some((low as i64, high as i64))
+    }
+
+    fn check_int_kind(
+        &mut self,
+        value: Value,
+        kind: crate::types::IntKind,
+    ) -> Result<Value, String> {
+        if value.ty != LlvmType::I64 {
+            return Ok(value);
+        }
+        let Some((low, high)) = self.int_kind_bounds(kind) else {
+            return Ok(value);
+        };
+        let checked = self.temp("int_check");
+        self.inst(&format!(
+            "{} = call i64 @z_check_int(i64 {}, i64 {}, i64 {})",
+            checked, value.repr, low, high
+        ));
+        Ok(Value {
+            repr: checked,
+            ty: LlvmType::I64,
+        })
+    }
+
+    fn check_int_symbol(&mut self, symbol: &str, value: Value) -> Result<Value, String> {
+        if let Some(kind) = self.int_kinds.get(symbol).copied() {
+            return self.check_int_kind(value, kind);
+        }
+        if let Some((low, high)) = self.range_bounds.get(symbol).copied() {
+            if value.ty == LlvmType::I64 {
+                let checked = self.temp("range_check");
+                self.inst(&format!(
+                    "{} = call i64 @z_check_range(i64 {}, i64 {}, i64 {})",
+                    checked, value.repr, low, high
+                ));
+                return Ok(Value {
+                    repr: checked,
+                    ty: LlvmType::I64,
+                });
+            }
+        }
+        Ok(value)
+    }
+
+    fn check_int_type(&mut self, ty: &Type, value: Value) -> Result<Value, String> {
+        if let Type::Int(kind) = ty {
+            return self.check_int_kind(value, *kind);
+        }
+        if matches!(ty, Type::IntLiteral | Type::Range { .. }) {
+            return self.check_int_kind(value, crate::types::IntKind::Long);
+        }
+        Ok(value)
+    }
+
+    fn ref_target_type(ty: &Type) -> Option<LlvmType> {
+        use crate::types::RefTarget;
+        match ty {
+            Type::Ref(RefTarget::Text {
+                length,
+                wide: false,
+            }) => Some(LlvmType::Text {
+                length: *length,
+                indexed: false,
+                low: 0,
+                high: 0,
+            }),
+            Type::Ref(RefTarget::Access(access)) => Some(LlvmType::Access {
+                indexed: access.indexed,
+                low: access.index.map(|index| index.low).unwrap_or(0),
+                high: access.index.map(|index| index.high).unwrap_or(0),
+            }),
+            Type::Ref(RefTarget::Association) => Some(LlvmType::Association),
+            Type::Ref(RefTarget::Moreta(id)) => Some(LlvmType::Moreta(*id)),
+            _ => None,
+        }
+    }
+
+    fn association_target(
+        &mut self,
+        first: &str,
+        first_ref: &Option<Node>,
+    ) -> Result<(String, LlvmType), String> {
+        if let Some(base) = first_ref {
+            let value = self.expr(base)?;
+            let ty = base
+                .ty()
+                .as_ref()
+                .and_then(Self::ref_target_type)
+                .ok_or_else(|| {
+                    "llvm backend: unsupported association reference target".to_owned()
+                })?;
+            return Ok((value.repr, ty));
+        }
+        let location = self.location(first)?;
+        Ok((location.symbol, location.ty))
+    }
+
+    fn assoc_assign(&mut self, target: &str, value: &Value) -> Result<(), String> {
+        if value.ty != LlvmType::Association {
+            return Err("llvm backend: association assignment mode mismatch".to_owned());
+        }
+        self.inst(&format!(
+            "call void @z_association_assign_slot(ptr {}, ptr {})",
+            target, value.repr
+        ));
+        Ok(())
+    }
+
+    fn access_assign(&mut self, target: &str, value: &Value) -> Result<(), String> {
+        if !matches!(value.ty, LlvmType::Access { .. }) {
+            return Err("llvm backend: access assignment mode mismatch".to_owned());
+        }
+        self.inst(&format!(
+            "call void @z_access_assign_slot(ptr {}, ptr {})",
+            target, value.repr
+        ));
+        Ok(())
+    }
+
+    fn ps_assign(&mut self, target: &str, value: &Value) -> Result<(), String> {
+        if value.ty != LlvmType::PowerSet {
+            return Err(format!(
+                "llvm backend: cannot assign {} to a powerset",
+                value.ty.text()
+            ));
+        }
+        self.inst(&format!(
+            "call void @z_ps_assign_slot(ptr {}, ptr {})",
+            target, value.repr
+        ));
+        Ok(())
+    }
+
+    fn text_assign(&mut self, target: &str, length: usize, value: &Value) -> Result<(), String> {
+        match value.ty {
+            LlvmType::Text { .. } => {
+                self.inst(&format!(
+                    "call void @z_text_assign_slot(ptr {}, ptr {})",
+                    target, value.repr
+                ));
+            }
+            LlvmType::Ptr => {
+                self.inst(&format!(
+                    "call void @z_text_assign(ptr {}, ptr {}, i64 {})",
+                    target, value.repr, length
+                ));
+            }
+            other => {
+                return Err(format!(
+                    "llvm backend: cannot assign {} to a TEXT location",
+                    other.text()
+                ))
+            }
+        }
+        Ok(())
     }
 
     fn string_assign(&mut self, target: &str, value: &str) {
@@ -4550,8 +9520,15 @@ fn zero(ty: LlvmType) -> String {
         LlvmType::Ref => "null".to_owned(),
         LlvmType::Range { .. } => "0".to_owned(),
         LlvmType::Slice(_) => "zeroinitializer".to_owned(),
-        LlvmType::Struct(_) => "zeroinitializer".to_owned(),
+        LlvmType::Struct(_)
+        | LlvmType::Text { .. }
+        | LlvmType::PowerSet
+        | LlvmType::Association
+        | LlvmType::Access { .. }
+        | LlvmType::Moreta(_)
+        | LlvmType::Event => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
+        LlvmType::Buffer => "zeroinitializer".to_owned(),
     }
 }
 

@@ -1,4 +1,7 @@
+#define _POSIX_C_SOURCE 200809L
 #include "z200rt.h"
+#include <ucontext.h>
+#include <time.h>
 
 static ZRcEntry *z_rc_entries = NULL;
 
@@ -150,6 +153,24 @@ void z_handler_set(ZHandler *handler) {
     z_handlers = handler;
 }
 
+size_t z_handler_size(void) {
+    return sizeof(ZHandler);
+}
+
+void z_handler_init(ZHandler *handler, ZCleanup *cleanup) {
+    handler->cleanup = cleanup;
+    handler->prev = z_handlers;
+    z_handlers = handler;
+}
+
+void z_handler_leave(ZHandler *handler) {
+    z_handlers = handler->prev;
+}
+
+void *z_handler_env(ZHandler *handler) {
+    return &handler->env;
+}
+
 void z_throw(const char *name) {
     z_exception_name = name;
     if (z_handlers != NULL) {
@@ -168,6 +189,1198 @@ void z_fail(const char *code, const char *message) {
     }
     fprintf(stderr, "%s: %s\n", code, message);
     exit(1);
+}
+
+typedef struct ZProcess {
+    ucontext_t context;
+    void *stack;
+    void (*entry)(void *);
+    void *env;
+    ZHandler *handlers;
+    ZCleanup *cleanups;
+    ZCleanup *cleanup_base;
+    int64_t deadlines[64];
+    int deadline_depth;
+    int done;
+    struct ZProcess *next;
+} ZProcess;
+
+typedef struct ZTimer {
+    int64_t deadline;
+    struct ZWaitGroup *group;
+    struct ZTimer *next;
+} ZTimer;
+
+typedef struct ZWaitGroup {
+    ZProcess *process;
+    int32_t index;
+    int done;
+    int timed_out;
+    int64_t deadline;
+    ZTimer *timer;
+    int64_t *values;
+    int64_t max_values;
+    int64_t value_count;
+    ZProcess *sender;
+} ZWaitGroup;
+
+typedef struct ZSignalWaiter {
+    ZWaitGroup *group;
+    int32_t index;
+    int32_t has_target;
+    ZProcess *target;
+    struct ZSignalWaiter *next;
+} ZSignalWaiter;
+
+struct ZBufferMessage {
+    int64_t *values;
+    int64_t count;
+    int64_t priority;
+    uint64_t sequence;
+    ZProcess *sender;
+    struct ZBufferMessage *next;
+};
+
+typedef struct ZLockWaiter {
+    ZProcess *process;
+    struct ZLockWaiter *next;
+} ZLockWaiter;
+
+typedef struct ZLockEntry {
+    void *object;
+    ZLock lock;
+    struct ZLockEntry *next;
+} ZLockEntry;
+
+static ZLockEntry *z_lock_entries = NULL;
+
+struct ZBufferWaiter {
+    ZWaitGroup *group;
+    int32_t index;
+    int32_t is_sender;
+    int64_t priority;
+    int64_t *values;
+    int64_t value_count;
+    struct ZBufferWaiter *next;
+};
+
+struct ZSignalMessage {
+    int64_t *values;
+    int64_t count;
+    int64_t priority;
+    uint64_t sequence;
+    ZProcess *sender;
+    int32_t has_target;
+    ZProcess *target;
+    ZSignalMessage *next;
+};
+
+struct ZEventWaiter {
+    ZWaitGroup *group;
+    int32_t index;
+    int64_t priority;
+    uint64_t sequence;
+    struct ZEventWaiter *next;
+};
+
+static ucontext_t z_scheduler_context;
+static ZProcess *z_current_process = NULL;
+static int z_blocked_processes = 0;
+static int z_blocked_receivers = 0;
+static int64_t z_max_process_steps = 0;
+static int64_t z_process_steps = 0;
+static int z_step_limit_reached = 0;
+static ZProcess *z_ready_head = NULL;
+static ZProcess *z_ready_tail = NULL;
+
+static ZHandler *z_main_handlers = NULL;
+static ZCleanup *z_main_cleanups = NULL;
+static int z_runtime_initialized = 0;
+
+static size_t z_process_stack_size(void) {
+    const char *value = getenv("Z200C_PROCESS_STACK");
+    if (value != NULL) {
+        long parsed = strtol(value, NULL, 10);
+        if (parsed >= 16384) {
+            return (size_t)parsed;
+        }
+    }
+    return 256 * 1024;
+}
+
+static void z_ready_push(ZProcess *process) {
+    process->next = NULL;
+    if (z_ready_tail == NULL) {
+        z_ready_head = process;
+        z_ready_tail = process;
+    } else {
+        z_ready_tail->next = process;
+        z_ready_tail = process;
+    }
+}
+
+static ZProcess *z_ready_pop(void) {
+    ZProcess *process = z_ready_head;
+    if (process == NULL) {
+        return NULL;
+    }
+    z_ready_head = process->next;
+    if (z_ready_head == NULL) {
+        z_ready_tail = NULL;
+    }
+    process->next = NULL;
+    return process;
+}
+
+static void z_process_trampoline(unsigned int low, unsigned int high) {
+    uintptr_t address = ((uintptr_t)high << 32) | (uintptr_t)low;
+    ZProcess *process = (ZProcess *)address;
+    process->cleanup_base = z_cleanups;
+    process->entry(process->env);
+    process->done = 1;
+    process->handlers = z_handlers;
+    process->cleanups = z_cleanups;
+    swapcontext(&process->context, &z_scheduler_context);
+}
+
+static uint64_t z_waiter_sequence = 0;
+static void z_wait_process(void);
+static ZTimer *z_timers = NULL;
+static int64_t z_deadline_stack[64];
+static int z_deadline_depth = 0;
+static int64_t z_main_deadlines[64];
+static int z_main_deadline_depth = 0;
+static int z_main_woken = 0;
+static ZProcess *z_last_sender_process = NULL;
+
+static int z_virtual_time = 0;
+static int64_t z_virtual_now_ms = 0;
+
+static int64_t z_real_now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int64_t z_now_ms(void) {
+    if (z_virtual_time) {
+        return z_virtual_now_ms;
+    }
+    return z_real_now_ms();
+}
+
+int64_t z_runtime_now(void) {
+    return z_now_ms();
+}
+
+void z_deadline_push(int64_t deadline_ms) {
+    if (z_deadline_depth < 64) {
+        z_deadline_stack[z_deadline_depth++] = deadline_ms;
+    }
+}
+
+void z_deadline_pop(void) {
+    if (z_deadline_depth > 0) {
+        z_deadline_depth--;
+    }
+}
+
+static int64_t z_current_deadline(void) {
+    if (z_deadline_depth == 0) {
+        return INT64_MAX;
+    }
+    return z_deadline_stack[z_deadline_depth - 1];
+}
+
+static void z_timer_register(ZWaitGroup *group, int64_t deadline) {
+    if (deadline == INT64_MAX) {
+        return;
+    }
+    ZTimer *timer = (ZTimer *)malloc(sizeof(ZTimer));
+    if (timer == NULL) {
+        z_fail("STORAGE", "out of memory registering a timer");
+    }
+    timer->deadline = deadline;
+    timer->group = group;
+    timer->next = z_timers;
+    z_timers = timer;
+    group->deadline = deadline;
+    group->timer = timer;
+}
+
+static void z_timer_cancel(ZWaitGroup *group) {
+    ZTimer **cursor = &z_timers;
+    while (*cursor != NULL) {
+        ZTimer *timer = *cursor;
+        if (timer == group->timer) {
+            *cursor = timer->next;
+            free(timer);
+            group->timer = NULL;
+            return;
+        }
+        cursor = &timer->next;
+    }
+    group->timer = NULL;
+}
+
+static int z_timer_next(int64_t *deadline) {
+    ZTimer *timer = z_timers;
+    int found = 0;
+    int64_t best = INT64_MAX;
+    while (timer != NULL) {
+        if (!timer->group->done && timer->deadline < best) {
+            best = timer->deadline;
+            found = 1;
+        }
+        timer = timer->next;
+    }
+    if (found && deadline != NULL) {
+        *deadline = best;
+    }
+    return found;
+}
+
+static void z_timer_expire(int64_t now) {
+    ZTimer **cursor = &z_timers;
+    while (*cursor != NULL) {
+        ZTimer *timer = *cursor;
+        if (timer->deadline <= now) {
+            *cursor = timer->next;
+            ZWaitGroup *group = timer->group;
+            free(timer);
+            group->timer = NULL;
+            if (!group->done) {
+                group->done = 1;
+                group->timed_out = 1;
+                group->index = -1;
+                if (group->process != NULL) {
+                    z_ready_push(group->process);
+                } else {
+                    z_main_woken = 1;
+                }
+            }
+            continue;
+        }
+        cursor = &timer->next;
+    }
+}
+
+static void z_advance_timers(void) {
+    int64_t deadline;
+    if (!z_timer_next(&deadline)) {
+        return;
+    }
+    if (z_virtual_time) {
+        if (deadline > z_virtual_now_ms) {
+            z_virtual_now_ms = deadline;
+        }
+    } else {
+        int64_t now = z_now_ms();
+        if (deadline > now) {
+            struct timespec sleep_for;
+            sleep_for.tv_sec = (time_t)((deadline - now) / 1000);
+            sleep_for.tv_nsec = (long)(((deadline - now) % 1000) * 1000000);
+            nanosleep(&sleep_for, NULL);
+        }
+    }
+    z_timer_expire(z_now_ms());
+}
+
+void z_sleep_ms(int64_t milliseconds) {
+    ZProcess *process = z_current_process;
+    if (milliseconds <= 0) {
+        return;
+    }
+    ZWaitGroup group;
+    group.process = process;
+    group.index = 0;
+    group.done = 0;
+    group.timed_out = 0;
+    group.deadline = INT64_MAX;
+    group.timer = NULL;
+    z_timer_register(&group, z_now_ms() + milliseconds);
+    if (process == NULL) {
+        while (!group.done) {
+            z_runtime_pump();
+            if (group.done) {
+                break;
+            }
+            z_timer_expire(z_now_ms());
+            if (!group.done) {
+                struct timespec sleep_for = {0, 1000000};
+                nanosleep(&sleep_for, NULL);
+            }
+        }
+    } else {
+        while (!group.done) {
+            z_wait_process();
+        }
+    }
+    z_timer_cancel(&group);
+}
+
+int64_t z_abs_time(int64_t year, int64_t month, int64_t day, int64_t hour, int64_t minute, int64_t second) {
+    int64_t y = year - (month <= 2 ? 1 : 0);
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    int64_t yoe = y - era * 400;
+    int64_t m = month + (month > 2 ? -3 : 9);
+    int64_t doy = (153 * m + 2) / 5 + day - 1;
+    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days = era * 146097 + doe - 719468;
+    return (days * 86400 + hour * 3600 + minute * 60 + second) * 1000;
+}
+
+static void z_event_wait_begin(ZEvent *event, ZWaitGroup *group, int32_t index, int64_t priority) {
+    ZEventWaiter *waiter = (ZEventWaiter *)calloc(1, sizeof(ZEventWaiter));
+    if (waiter == NULL) {
+        z_fail("STORAGE", "out of memory waiting on an event");
+    }
+    waiter->group = group;
+    waiter->index = index;
+    waiter->priority = priority;
+    waiter->sequence = z_waiter_sequence++;
+    if (event->length > 0 && event->count >= event->length) {
+        z_fail("DELAYFAIL", "event length exceeded");
+    }
+    waiter->next = event->waiters;
+    event->waiters = waiter;
+    event->count++;
+}
+
+static void z_event_wait_remove(ZEvent *event, ZWaitGroup *group) {
+    ZEventWaiter **cursor = &event->waiters;
+    while (*cursor != NULL) {
+        ZEventWaiter *waiter = *cursor;
+        if (waiter->group == group) {
+            *cursor = waiter->next;
+            if (event->count > 0) {
+                event->count--;
+            }
+            free(waiter);
+            return;
+        }
+        cursor = &waiter->next;
+    }
+}
+
+static void z_event_wake_one(ZEvent *event) {
+    ZEventWaiter *best = NULL;
+    ZEventWaiter **cursor = &event->waiters;
+    while (*cursor != NULL) {
+        ZEventWaiter *waiter = *cursor;
+        if (waiter->group->done) {
+            cursor = &waiter->next;
+            continue;
+        }
+        if (best == NULL || waiter->priority > best->priority
+            || (waiter->priority == best->priority && waiter->sequence < best->sequence)) {
+            best = waiter;
+        }
+        cursor = &waiter->next;
+    }
+    if (best == NULL) {
+        return;
+    }
+    ZWaitGroup *group = best->group;
+    if (group->done) {
+        return;
+    }
+    group->done = 1;
+    group->index = best->index;
+    if (group->process != NULL) {
+        z_ready_push(group->process);
+    }
+}
+
+void z_event_continue(ZEvent *event) {
+    z_event_wake_one(event);
+}
+
+static void z_wait_process(void) {
+    ZProcess *process = z_current_process;
+    if (process == NULL) {
+        return;
+    }
+    process->handlers = z_handlers;
+    process->cleanups = z_cleanups;
+    process->deadline_depth = z_deadline_depth;
+    memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
+    z_blocked_processes++;
+    swapcontext(&process->context, &z_scheduler_context);
+    z_blocked_processes--;
+    z_handlers = process->handlers;
+    z_cleanups = process->cleanups;
+    z_deadline_depth = process->deadline_depth;
+    memcpy(z_deadline_stack, process->deadlines, sizeof(process->deadlines));
+}
+
+void z_event_init(ZEvent *event, int64_t length) {
+    event->waiters = NULL;
+    event->length = length;
+    event->count = 0;
+}
+
+int32_t z_event_wait(ZEvent *event, int64_t priority) {
+    ZProcess *process = z_current_process;
+    ZWaitGroup group;
+    group.process = process;
+    group.index = 0;
+    group.done = 0;
+    group.timed_out = 0;
+    group.deadline = z_current_deadline();
+    group.timer = NULL;
+    z_timer_register(&group, group.deadline);
+    z_event_wait_begin(event, &group, 0, priority);
+    if (process == NULL) {
+        while (!group.done) {
+            z_runtime_pump();
+            z_timer_expire(z_now_ms());
+            if (!group.done) {
+                struct timespec sleep_for = {0, 1000000};
+                nanosleep(&sleep_for, NULL);
+            }
+        }
+    } else {
+        while (!group.done) {
+            z_wait_process();
+        }
+    }
+    z_event_wait_remove(event, &group);
+    z_timer_cancel(&group);
+    return group.timed_out ? 1 : 0;
+}
+
+int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority) {
+    ZProcess *process = z_current_process;
+    if (process == NULL || count <= 0) {
+        return -1;
+    }
+    ZWaitGroup group;
+    group.process = process;
+    group.index = -1;
+    group.done = 0;
+    group.timed_out = 0;
+    group.deadline = z_current_deadline();
+    group.timer = NULL;
+    z_timer_register(&group, group.deadline);
+    for (int64_t index = 0; index < count; index++) {
+        ZEvent *event = events[index];
+        z_event_wait_begin(event, &group, (int32_t)index, priority);
+    }
+    while (!group.done) {
+        z_wait_process();
+    }
+    for (int64_t index = 0; index < count; index++) {
+        z_event_wait_remove(events[index], &group);
+    }
+    z_timer_cancel(&group);
+    return group.timed_out ? -1 : group.index;
+}
+
+static void z_signal_copy_values(ZWaitGroup *group, const int64_t *values, int64_t count) {
+    int64_t limit = count < group->max_values ? count : group->max_values;
+    for (int64_t index = 0; index < limit; index++) {
+        group->values[index] = values[index];
+    }
+    group->value_count = limit;
+}
+
+void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProcess *target, int64_t priority) {
+    z_last_sender_process = z_current_process;
+    ZSignalWaiter *best = NULL;
+    ZSignalWaiter *cursor = signal->waiters;
+    while (cursor != NULL) {
+        if (!cursor->group->done
+            && (target == NULL || cursor->group->process == target)
+            && (!cursor->has_target || cursor->target == target)) {
+            if (best == NULL || cursor->index < best->index) {
+                best = cursor;
+            }
+        }
+        cursor = cursor->next;
+    }
+    if (best != NULL) {
+        best->group->done = 1;
+        best->group->index = best->index;
+        best->group->sender = z_current_process;
+        z_last_sender_process = z_current_process;
+        z_signal_copy_values(best->group, values, count);
+        if (best->group->process != NULL) {
+            z_ready_push(best->group->process);
+        } else {
+            z_main_woken = 1;
+        }
+        return;
+    }
+    ZSignalMessage *message = (ZSignalMessage *)calloc(1, sizeof(ZSignalMessage));
+    if (message == NULL) {
+        z_fail("STORAGE", "out of memory queuing a signal");
+    }
+    if (count > 0) {
+        message->values = (int64_t *)malloc(sizeof(int64_t) * (size_t)count);
+        if (message->values == NULL) {
+            z_fail("STORAGE", "out of memory copying signal values");
+        }
+        memcpy(message->values, values, sizeof(int64_t) * (size_t)count);
+    }
+    message->count = count;
+    message->priority = priority;
+    message->sequence = z_waiter_sequence++;
+    message->sender = z_current_process;
+    message->has_target = target != NULL;
+    message->target = target;
+    ZSignalMessage **insert = &signal->pending;
+    while (*insert != NULL
+        && ((*insert)->priority > message->priority
+            || ((*insert)->priority == message->priority
+                && (*insert)->sequence < message->sequence))) {
+        insert = &(*insert)->next;
+    }
+    message->next = *insert;
+    *insert = message;
+}
+
+static void z_signal_remove_waiter(ZSignal *signal, ZWaitGroup *group) {
+    ZSignalWaiter **cursor = &signal->waiters;
+    while (*cursor != NULL) {
+        ZSignalWaiter *waiter = *cursor;
+        if (waiter->group == group) {
+            *cursor = waiter->next;
+            free(waiter);
+            return;
+        }
+        cursor = &waiter->next;
+    }
+}
+
+int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max_values, int block) {
+    ZProcess *process = z_current_process;
+    for (int64_t index = 0; index < count; index++) {
+        ZSignal *signal = signals[index];
+        ZSignalMessage **cursor = &signal->pending;
+        while (*cursor != NULL) {
+            ZSignalMessage *message = *cursor;
+            if (!message->has_target || message->target == process) {
+                *cursor = message->next;
+                int64_t limit = message->count < max_values ? message->count : max_values;
+                for (int64_t value = 0; value < limit; value++) {
+                    values[value] = message->values[value];
+                }
+                free(message->values);
+                free(message);
+                return (int32_t)index;
+            }
+            cursor = &message->next;
+        }
+    }
+    if (!block) {
+        return -1;
+    }
+    ZWaitGroup group;
+    group.process = process;
+    group.index = -1;
+    group.done = 0;
+    group.timed_out = 0;
+    group.deadline = z_current_deadline();
+    group.timer = NULL;
+    group.values = values;
+    group.max_values = max_values;
+    group.value_count = 0;
+    z_timer_register(&group, group.deadline);
+    for (int64_t index = 0; index < count; index++) {
+        ZSignalWaiter *waiter = (ZSignalWaiter *)calloc(1, sizeof(ZSignalWaiter));
+        if (waiter == NULL) {
+            z_fail("STORAGE", "out of memory waiting for a signal");
+        }
+        waiter->group = &group;
+        waiter->index = (int32_t)index;
+        waiter->has_target = 0;
+        waiter->target = NULL;
+        waiter->next = signals[index]->waiters;
+        signals[index]->waiters = waiter;
+    }
+    if (process == NULL) {
+        while (!group.done) {
+            z_runtime_pump();
+            z_timer_expire(z_now_ms());
+            if (!group.done) {
+                struct timespec sleep_for = {0, 1000000};
+                nanosleep(&sleep_for, NULL);
+            }
+        }
+    } else {
+        z_blocked_receivers++;
+        while (!group.done) {
+            z_wait_process();
+        }
+        z_blocked_receivers--;
+    }
+    for (int64_t index = 0; index < count; index++) {
+        z_signal_remove_waiter(signals[index], &group);
+    }
+    z_timer_cancel(&group);
+    return group.timed_out ? -1 : group.index;
+}
+
+static void z_buffer_enqueue(ZBuffer *buffer, int64_t *values, int64_t count, int64_t priority, ZProcess *sender) {
+    ZBufferMessage *message = (ZBufferMessage *)calloc(1, sizeof(ZBufferMessage));
+    if (message == NULL) {
+        z_fail("STORAGE", "out of memory buffering a message");
+    }
+    message->values = values;
+    message->count = count;
+    message->priority = priority;
+    message->sequence = z_waiter_sequence++;
+    message->sender = sender;
+    message->next = NULL;
+    ZBufferMessage **cursor = &buffer->head;
+    ZBufferMessage *previous = NULL;
+    while (*cursor != NULL
+        && ((*cursor)->priority > message->priority
+            || ((*cursor)->priority == message->priority
+                && (*cursor)->sequence < message->sequence))) {
+        previous = *cursor;
+        cursor = &(*cursor)->next;
+    }
+    message->next = *cursor;
+    *cursor = message;
+    if (*cursor == message && message->next == NULL) {
+        buffer->tail = message;
+    }
+    if (previous == NULL) {
+        buffer->head = message;
+    }
+    buffer->count++;
+}
+
+static void z_buffer_remove_receiver(ZBuffer *buffer, ZWaitGroup *group) {
+    ZBufferWaiter **cursor = &buffer->receivers;
+    while (*cursor != NULL) {
+        ZBufferWaiter *waiter = *cursor;
+        if (waiter->group == group) {
+            *cursor = waiter->next;
+            free(waiter);
+            return;
+        }
+        cursor = &waiter->next;
+    }
+}
+
+static void z_buffer_remove_sender(ZBuffer *buffer, ZWaitGroup *group) {
+    ZBufferWaiter **cursor = &buffer->senders;
+    while (*cursor != NULL) {
+        ZBufferWaiter *waiter = *cursor;
+        if (waiter->group == group) {
+            *cursor = waiter->next;
+            free(waiter);
+            return;
+        }
+        cursor = &waiter->next;
+    }
+}
+
+static void z_buffer_promote_sender(ZBuffer *buffer) {
+    ZBufferWaiter *sender = buffer->senders;
+    if (sender == NULL) {
+        return;
+    }
+    buffer->senders = sender->next;
+    z_buffer_enqueue(buffer, sender->values, sender->value_count, sender->priority, sender->group->process);
+    sender->values = NULL;
+    sender->group->done = 1;
+    sender->group->index = (int32_t)buffer->count;
+    if (sender->group->process != NULL) {
+        z_ready_push(sender->group->process);
+    } else {
+        z_main_woken = 1;
+    }
+    free(sender);
+}
+
+void z_buffer_init(ZBuffer *buffer, int64_t capacity) {
+    buffer->head = NULL;
+    buffer->tail = NULL;
+    buffer->capacity = capacity > 0 ? capacity : 1;
+    buffer->count = 0;
+    buffer->receivers = NULL;
+    buffer->senders = NULL;
+}
+
+void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_t priority) {
+    z_last_sender_process = z_current_process;
+    ZBufferWaiter *receiver = buffer->receivers;
+    if (receiver != NULL) {
+        buffer->receivers = receiver->next;
+        receiver->group->done = 1;
+        receiver->group->index = receiver->index;
+        receiver->group->sender = z_current_process;
+        z_last_sender_process = z_current_process;
+        z_signal_copy_values(receiver->group, values, count);
+        if (receiver->group->process != NULL) {
+            z_ready_push(receiver->group->process);
+        } else {
+            z_main_woken = 1;
+        }
+        free(receiver);
+        return;
+    }
+    int64_t *copy = NULL;
+    if (count > 0) {
+        copy = (int64_t *)malloc(sizeof(int64_t) * (size_t)count);
+        if (copy == NULL) {
+            z_fail("STORAGE", "out of memory copying buffer values");
+        }
+        memcpy(copy, values, sizeof(int64_t) * (size_t)count);
+    }
+    if (buffer->count < buffer->capacity) {
+        z_buffer_enqueue(buffer, copy, count, priority, z_current_process);
+        return;
+    }
+    ZWaitGroup group;
+    group.process = z_current_process;
+    group.index = -1;
+    group.done = 0;
+    group.timed_out = 0;
+    group.deadline = z_current_deadline();
+    group.timer = NULL;
+    group.values = NULL;
+    group.max_values = 0;
+    group.value_count = 0;
+    ZBufferWaiter *waiter = (ZBufferWaiter *)calloc(1, sizeof(ZBufferWaiter));
+    if (waiter == NULL) {
+        z_fail("STORAGE", "out of memory waiting to send");
+    }
+    waiter->group = &group;
+    waiter->index = 0;
+    waiter->is_sender = 1;
+    waiter->priority = priority;
+    waiter->values = copy;
+    waiter->value_count = count;
+    waiter->next = buffer->senders;
+    buffer->senders = waiter;
+    if (group.process == NULL) {
+        while (!group.done) {
+            z_runtime_pump();
+            if (!group.done) {
+                struct timespec sleep_for = {0, 1000000};
+                nanosleep(&sleep_for, NULL);
+            }
+        }
+    } else {
+        while (!group.done) {
+            z_wait_process();
+        }
+    }
+    z_buffer_remove_sender(buffer, &group);
+}
+
+static int32_t z_buffer_take(ZBuffer *buffer, int64_t *values, int64_t max_values) {
+    ZBufferMessage *message = buffer->head;
+    if (message == NULL) {
+        return 0;
+    }
+    buffer->head = message->next;
+    if (buffer->head == NULL) {
+        buffer->tail = NULL;
+    }
+    buffer->count--;
+    int64_t limit = message->count < max_values ? message->count : max_values;
+    for (int64_t index = 0; index < limit; index++) {
+        values[index] = message->values[index];
+    }
+    z_last_sender_process = message->sender;
+    free(message->values);
+    free(message);
+    z_buffer_promote_sender(buffer);
+    return 1;
+}
+
+int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *values, int64_t max_values, int32_t block) {
+    ZProcess *process = z_current_process;
+    for (int64_t index = 0; index < count; index++) {
+        if (entries[index].kind == 0) {
+            ZSignal *signal = (ZSignal *)entries[index].location;
+            ZSignalMessage **cursor = &signal->pending;
+            while (*cursor != NULL) {
+                ZSignalMessage *message = *cursor;
+                if (!message->has_target || message->target == process) {
+                    *cursor = message->next;
+                    z_last_sender_process = message->sender;
+                    int64_t limit = message->count < max_values ? message->count : max_values;
+                    for (int64_t value = 0; value < limit; value++) {
+                        values[value] = message->values[value];
+                    }
+                    free(message->values);
+                    free(message);
+                    return (int32_t)index;
+                }
+                cursor = &message->next;
+            }
+        } else {
+            ZBuffer *buffer = (ZBuffer *)entries[index].location;
+            if (z_buffer_take(buffer, values, max_values)) {
+                return (int32_t)index;
+            }
+        }
+    }
+    if (!block) {
+        return -1;
+    }
+    ZWaitGroup group;
+    group.process = process;
+    group.index = -1;
+    group.done = 0;
+    group.timed_out = 0;
+    group.deadline = z_current_deadline();
+    group.timer = NULL;
+    group.values = values;
+    group.max_values = max_values;
+    group.value_count = 0;
+    group.sender = NULL;
+    z_timer_register(&group, group.deadline);
+    for (int64_t index = 0; index < count; index++) {
+        if (entries[index].kind == 0) {
+            ZSignal *signal = (ZSignal *)entries[index].location;
+            ZSignalWaiter *waiter = (ZSignalWaiter *)calloc(1, sizeof(ZSignalWaiter));
+            waiter->group = &group;
+            waiter->index = (int32_t)index;
+            waiter->has_target = 0;
+            waiter->target = NULL;
+            waiter->next = signal->waiters;
+            signal->waiters = waiter;
+        } else {
+            ZBuffer *buffer = (ZBuffer *)entries[index].location;
+            ZBufferWaiter *waiter = (ZBufferWaiter *)calloc(1, sizeof(ZBufferWaiter));
+            waiter->group = &group;
+            waiter->index = (int32_t)index;
+            waiter->is_sender = 0;
+            waiter->next = buffer->receivers;
+            buffer->receivers = waiter;
+        }
+    }
+    if (process == NULL) {
+        while (!group.done) {
+            z_runtime_pump();
+            z_timer_expire(z_now_ms());
+            if (!group.done) {
+                struct timespec sleep_for = {0, 1000000};
+                nanosleep(&sleep_for, NULL);
+            }
+        }
+    } else {
+        z_blocked_receivers++;
+        while (!group.done) {
+            z_wait_process();
+        }
+        z_blocked_receivers--;
+    }
+    for (int64_t index = 0; index < count; index++) {
+        if (entries[index].kind == 0) {
+            z_signal_remove_waiter((ZSignal *)entries[index].location, &group);
+        } else {
+            z_buffer_remove_receiver((ZBuffer *)entries[index].location, &group);
+        }
+    }
+    z_timer_cancel(&group);
+    if (group.sender != NULL) {
+        z_last_sender_process = group.sender;
+    }
+    return group.timed_out ? -1 : group.index;
+}
+
+ZProcess *z_last_sender(void) {
+    return z_last_sender_process;
+}
+
+ZProcess *z_process_current(void) {
+    return z_current_process;
+}
+
+ZLock *z_region_lock(void *object) {
+    ZLockEntry *entry = z_lock_entries;
+    while (entry != NULL) {
+        if (entry->object == object) {
+            return &entry->lock;
+        }
+        entry = entry->next;
+    }
+    entry = (ZLockEntry *)calloc(1, sizeof(ZLockEntry));
+    if (entry == NULL) {
+        z_fail("STORAGE", "out of memory creating a region lock");
+    }
+    entry->object = object;
+    entry->next = z_lock_entries;
+    z_lock_entries = entry;
+    return &entry->lock;
+}
+
+void z_lock_enter(ZLock *lock) {
+    ZProcess *process = z_current_process;
+    if (process == NULL) {
+        return;
+    }
+    if (lock->owner == process) {
+        lock->depth++;
+        return;
+    }
+    if (lock->owner == NULL) {
+        lock->owner = process;
+        lock->depth = 1;
+        return;
+    }
+    ZLockWaiter *waiter = (ZLockWaiter *)calloc(1, sizeof(ZLockWaiter));
+    if (waiter == NULL) {
+        z_fail("STORAGE", "out of memory waiting for a region lock");
+    }
+    waiter->process = process;
+    if (lock->tail == NULL) {
+        lock->head = waiter;
+        lock->tail = waiter;
+    } else {
+        lock->tail->next = waiter;
+        lock->tail = waiter;
+    }
+    while (lock->owner != process) {
+        z_wait_process();
+    }
+    lock->depth = 1;
+}
+
+void z_lock_leave(ZLock *lock) {
+    ZProcess *process = z_current_process;
+    if (lock->owner != process) {
+        return;
+    }
+    if (lock->depth > 1) {
+        lock->depth--;
+        return;
+    }
+    lock->depth = 0;
+    ZLockWaiter *waiter = lock->head;
+    if (waiter == NULL) {
+        lock->owner = NULL;
+        return;
+    }
+    lock->head = waiter->next;
+    if (lock->head == NULL) {
+        lock->tail = NULL;
+    }
+    lock->owner = waiter->process;
+    z_ready_push(waiter->process);
+    free(waiter);
+}
+
+void z_runtime_init(void) {
+    if (z_runtime_initialized) {
+        return;
+    }
+    z_runtime_initialized = 1;
+    z_virtual_time = getenv("Z200C_VIRTUAL_TIME") != NULL;
+    z_virtual_now_ms = z_real_now_ms();
+    z_max_process_steps = 0;
+    z_process_steps = 0;
+    z_step_limit_reached = 0;
+    const char *step_limit = getenv("Z200C_MAX_PROCESS_STEPS");
+    if (step_limit != NULL) {
+        long parsed = strtol(step_limit, NULL, 10);
+        if (parsed > 0) {
+            z_max_process_steps = parsed;
+        }
+    }
+    z_main_handlers = z_handlers;
+    z_main_cleanups = z_cleanups;
+    z_main_deadline_depth = z_deadline_depth;
+    memcpy(z_main_deadlines, z_deadline_stack, sizeof(z_main_deadlines));
+    z_current_process = NULL;
+}
+
+ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_size) {
+    ZProcess *process = (ZProcess *)calloc(1, sizeof(ZProcess));
+    if (process == NULL) {
+        z_fail("STORAGE", "out of memory creating a process");
+    }
+    process->stack = malloc(z_process_stack_size());
+    if (process->stack == NULL) {
+        z_fail("STORAGE", "out of memory creating a process stack");
+    }
+    if (env_size > 0 && env != NULL) {
+        process->env = malloc((size_t)env_size);
+        if (process->env == NULL) {
+            z_fail("STORAGE", "out of memory copying process arguments");
+        }
+        memcpy(process->env, env, (size_t)env_size);
+    }
+    process->entry = entry;
+    process->handlers = NULL;
+    process->cleanups = NULL;
+    process->done = 0;
+    getcontext(&process->context);
+    process->context.uc_stack.ss_sp = process->stack;
+    process->context.uc_stack.ss_size = z_process_stack_size();
+    process->context.uc_link = &z_scheduler_context;
+    uintptr_t address = (uintptr_t)process;
+    makecontext(
+        &process->context,
+        (void (*)(void))z_process_trampoline,
+        2,
+        (unsigned int)(address & 0xffffffffu),
+        (unsigned int)((address >> 32) & 0xffffffffu)
+    );
+    z_ready_push(process);
+    if (!z_runtime_initialized) {
+        z_runtime_init();
+    }
+    return process;
+}
+
+void z_process_yield(void) {
+    ZProcess *process = z_current_process;
+    if (process == NULL) {
+        return;
+    }
+    process->handlers = z_handlers;
+    process->cleanups = z_cleanups;
+    process->deadline_depth = z_deadline_depth;
+    memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
+    z_ready_push(process);
+    swapcontext(&process->context, &z_scheduler_context);
+    z_handlers = process->handlers;
+    z_cleanups = process->cleanups;
+    z_deadline_depth = process->deadline_depth;
+    memcpy(z_deadline_stack, process->deadlines, sizeof(process->deadlines));
+}
+
+void z_process_stop(void) {
+    ZProcess *process = z_current_process;
+    if (process == NULL) {
+        return;
+    }
+    process->done = 1;
+    process->handlers = z_handlers;
+    process->cleanups = z_cleanups;
+    swapcontext(&process->context, &z_scheduler_context);
+    abort();
+}
+
+ZInstance z_process_this(void) {
+    ZInstance instance;
+    instance.process = z_current_process;
+    return instance;
+}
+
+static void z_drain_ready(void) {
+    ZProcess *process;
+    for (;;) {
+        int64_t next_deadline;
+        if (z_max_process_steps > 0 && z_process_steps >= z_max_process_steps) {
+            z_step_limit_reached = 1;
+            break;
+        }
+        if (z_ready_head == NULL) {
+            if (z_timer_next(&next_deadline)) {
+                z_advance_timers();
+                continue;
+            }
+            break;
+        }
+        process = z_ready_pop();
+        if (process == NULL) {
+            break;
+        }
+        z_current_process = process;
+        z_handlers = process->handlers;
+        z_cleanups = process->cleanups;
+        z_deadline_depth = process->deadline_depth;
+        memcpy(z_deadline_stack, process->deadlines, sizeof(process->deadlines));
+        swapcontext(&z_scheduler_context, &process->context);
+        process->handlers = z_handlers;
+        process->cleanups = z_cleanups;
+        process->deadline_depth = z_deadline_depth;
+        memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
+        z_process_steps++;
+        z_current_process = NULL;
+        z_handlers = z_main_handlers;
+        z_cleanups = z_main_cleanups;
+        z_deadline_depth = z_main_deadline_depth;
+        memcpy(z_deadline_stack, z_main_deadlines, sizeof(z_main_deadlines));
+        if (process->done) {
+            if (process->cleanups != process->cleanup_base) {
+                z_cleanups = process->cleanups;
+                z_cleanup_run(process->cleanup_base);
+            }
+            z_handlers = z_main_handlers;
+            z_cleanups = z_main_cleanups;
+            free(process->env);
+            free(process->stack);
+            free(process);
+        }
+    }
+}
+
+void z_runtime_pump(void) {
+    if (!z_runtime_initialized) {
+        return;
+    }
+    z_drain_ready();
+}
+
+void z_runtime_pump_one(void) {
+    if (!z_runtime_initialized) {
+        return;
+    }
+    if (z_max_process_steps > 0 && z_process_steps >= z_max_process_steps) {
+        z_step_limit_reached = 1;
+        return;
+    }
+    ZProcess *process = z_ready_pop();
+    if (process == NULL) {
+        if (z_timer_next(&(int64_t){0})) {
+            z_advance_timers();
+        }
+        return;
+    }
+    z_current_process = process;
+    z_handlers = process->handlers;
+    z_cleanups = process->cleanups;
+    z_deadline_depth = process->deadline_depth;
+    memcpy(z_deadline_stack, process->deadlines, sizeof(process->deadlines));
+    swapcontext(&z_scheduler_context, &process->context);
+    process->handlers = z_handlers;
+    process->cleanups = z_cleanups;
+    process->deadline_depth = z_deadline_depth;
+    memcpy(process->deadlines, z_deadline_stack, sizeof(process->deadlines));
+    z_process_steps++;
+    z_current_process = NULL;
+    z_handlers = z_main_handlers;
+    z_cleanups = z_main_cleanups;
+    z_deadline_depth = z_main_deadline_depth;
+    memcpy(z_deadline_stack, z_main_deadlines, sizeof(z_main_deadlines));
+    if (process->done) {
+        if (process->cleanups != process->cleanup_base) {
+            z_cleanups = process->cleanups;
+            z_cleanup_run(process->cleanup_base);
+        }
+        z_handlers = z_main_handlers;
+        z_cleanups = z_main_cleanups;
+        free(process->env);
+        free(process->stack);
+        free(process);
+    }
+}
+
+void z_runtime_shutdown(void) {
+    if (!z_runtime_initialized) {
+        return;
+    }
+    z_drain_ready();
+    if (z_blocked_receivers > 0 && !z_step_limit_reached) {
+        z_fail("DEADLOCK", "deadlock: no process can continue");
+    }
+    z_ready_head = NULL;
+    z_ready_tail = NULL;
+    z_main_handlers = NULL;
+    z_main_cleanups = NULL;
+    z_runtime_initialized = 0;
 }
 
 int64_t z_check_index(int64_t index, int64_t low, int64_t high) {
@@ -411,6 +1624,50 @@ ZPowerSet z_ps_difference(ZPowerSet left, ZPowerSet right) {
     return set;
 }
 
+void z_ps_assign_slot(ZPowerSet *target, const ZPowerSet *value) {
+    z_ps_assign(target, *value);
+}
+
+void z_ps_drop_slot(void *value) {
+    z_ps_drop((ZPowerSet *)value);
+}
+
+int z_ps_equal_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_equal(*left, *right);
+}
+
+int z_ps_contains_slot(const ZPowerSet *set, int64_t value) {
+    return z_ps_contains(*set, value);
+}
+
+int z_ps_le_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_le(*left, *right);
+}
+
+int z_ps_lt_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_lt(*left, *right);
+}
+
+int z_ps_ge_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_ge(*left, *right);
+}
+
+int z_ps_gt_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_gt(*left, *right);
+}
+
+ZPowerSet z_ps_union_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_union(*left, *right);
+}
+
+ZPowerSet z_ps_intersection_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_intersection(*left, *right);
+}
+
+ZPowerSet z_ps_difference_slot(const ZPowerSet *left, const ZPowerSet *right) {
+    return z_ps_difference(*left, *right);
+}
+
 int z_ps_array_equal(ZPowerSet *left, ZPowerSet *right, size_t count) {
     for (size_t index = 0; index < count; index++) {
         if (!z_ps_equal(left[index], right[index])) { return 0; }
@@ -506,6 +1763,14 @@ void z_association_assign(ZAssociation *target, ZAssociation value) {
     target->indexable = value.indexable;
 }
 
+void z_association_assign_slot(ZAssociation *target, const ZAssociation *value) {
+    z_association_assign(target, *value);
+}
+
+void z_association_drop_slot(void *value) {
+    z_association_drop((ZAssociation *)value);
+}
+
 void z_association_drop(ZAssociation *value) {
     z_string_drop(value->path);
     value->path = NULL;
@@ -522,6 +1787,14 @@ void z_access_assign(ZAccess *target, ZAccess value) {
     target->position = value.position;
     target->out_of_file = value.out_of_file;
     target->association = value.association;
+}
+
+void z_access_assign_slot(ZAccess *target, const ZAccess *value) {
+    z_access_assign(target, *value);
+}
+
+void z_access_drop_slot(void *value) {
+    z_access_drop((ZAccess *)value);
 }
 
 void z_access_drop(ZAccess *value) {
@@ -1037,7 +2310,10 @@ void z_text_begin_write(
 }
 
 void z_text_end_write(ZText *text) {
-    if (text->access == NULL || !text->access->connected) { return; }
+    if (text->access == NULL || !text->access->connected) {
+        text->index = 0;
+        return;
+    }
     z_file_write_line(text->access->path, text->access->position, z_text_view(text));
     text->access->position++;
 }
@@ -1057,6 +2333,10 @@ void z_text_assign(ZText *text, const char *value, size_t limit) {
     z_rc_release(text->record);
     text->record = copy;
     text->len = len;
+}
+
+void z_text_assign_slot(ZText *target, const ZText *value) {
+    z_text_assign_value(target, *value);
 }
 
 void z_text_assign_value(ZText *target, ZText value) {
@@ -1084,6 +2364,10 @@ void z_text_drop(ZText *value) {
     value->len = 0;
     value->index = 0;
     value->access = NULL;
+}
+
+void z_text_drop_slot(void *value) {
+    z_text_drop((ZText *)value);
 }
 
 void z_text_write(ZText *text, const char *value, size_t limit) {
@@ -1805,6 +3089,10 @@ const char *z_text_read_string_format(
 
 void z_text_reset_index(ZText *text) {
     text->index = 0;
+}
+
+int64_t z_text_index_slot(const ZText *text) {
+    return z_text_get_index(*text);
 }
 
 int64_t z_text_get_index(ZText text) {

@@ -1,5 +1,9 @@
 # Concurrency status
 
+The interpreter is the semantic reference and the only backend that currently
+executes these constructs. The LLVM concurrency plan is in
+[llvm-concurrency.md](llvm-concurrency.md).
+
 `z200c` implements a single-threaded cooperative concurrency runtime.
 
 ## Implemented
@@ -11,6 +15,8 @@
 - Shared module-level locations across process activations.
 - Shared reference-allocation storage, so references and allocated objects created in one
   process remain valid in another.
+- Process names resolve in the active module scope, so duplicate process names in
+  different modules do not shadow one another.
 - Per-process locals, parameters, and interpreter state.
 - Process `ON` handlers.
 - `EVENT` and `EVENT(n)` modes.
@@ -51,6 +57,10 @@ asserts end-to-end delivery invariants.
 
 - The main module body pumps one ready process at action boundaries, so spawned
   processes interleave with main-process actions.
+- Every `DO`/`DO FOR`/`DO FOR EVER` iteration yields once, so single-statement process
+  loops remain cooperative.
+- `Z200C_MAX_PROCESS_STEPS=N` stops the scheduler after roughly N process resumes. It is
+  intended for bounded validation of otherwise infinite concurrency examples.
 - Main-process `DELAY`/timed `DELAY` and `RECEIVE CASE` block by pumping the scheduler
   until a continuation, signal, buffer message, or timeout wakes the main process.
 - Cooperative `DELAY` inside region-mode procedures commits the method-local object

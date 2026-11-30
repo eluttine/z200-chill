@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- LLVM preview backend expanded to nearly the full interpreter language surface:
+  - exceptions and handlers (`CAUSE`, `ON`, `ELSE`, re-raise, runtime checks),
+  - narrow `TEXT(n)` locations: assignment, `WRITETEXT`/`READTEXT`, formatting,
+    indexing, editing/io-control codes, and text associations,
+  - powersets and arrays of powersets,
+  - associations, access modes, record I/O, and text access/record sub-locations,
+  - seized module variables, procedures, and modes across linked packages,
+  - labelled array literals and array literals in expression positions,
+  - runtime width checks for `SHORT_INT`/`INT`/`LONG_INT`,
+  - heap `ALLOCATE`/`GETSTACK`/`TERMINATE` for module modes, structures,
+    scalars, strings, text, and powersets,
+  - module-mode objects: inheritance, component initializers, constructors,
+    destructors, methods with copy-in/copy-out, `SELF`, invariants, nested mode
+    components, base-mode calls, and top-level mode units,
+  - cooperative concurrency: `PROCESS`, nested `START`, `STOP`, `THIS`,
+    `INSTANCE`, `EVENT`, `DELAY`, `DELAY CASE`, `CONTINUE`, timers,
+    `SIGNAL`/`SEND`/`RECEIVE CASE`, `RECEIVE CASE SET`, buffers with
+    capacity/priority ordering, targeted sends, region module/object locks, and
+    task-object calls,
+  - deadlock reporting and deterministic virtual time
+    (`Z200C_VIRTUAL_TIME=1`),
+  - bounded scheduling via `Z200C_MAX_PROCESS_STEPS`.
+- LLVM builds default to `-O2`; `Z200C_LLVM_OPT` overrides it.
+- External region examples (`corrected/all-examples*.ch`) compile under LLVM;
+  finite/bounded variants run successfully.
+- `examples/pipeline` runs under `--llvm`.
+
+### Fixed
+
+- LLVM moreta methods alias array components instead of copying them by value,
+  removing a clang `-O1`/`-O2` optimization hang.
+- Per-process trampolines now carry their own process pointer, fixing queued
+  processes running the wrong entry.
+- Process lookup prefers the active module, so duplicate process names in
+  different modules do not shadow one another.
+- Process loops yield at statement and loop boundaries, preventing scheduler
+  starvation for non-blocking infinite loops.
+- Runtime deadlock detection for blocked signal/buffer receivers.
+- Nested program-level modes resolve in LLVM codegen.
+
+### Known limitations
+
+- The C backend remains the default native backend and intentionally stops before
+  moreta and concurrency.
+- LLVM task objects use async per-call processes rather than a persistent worker.
+- Full main-process termination and region-call timeout supervision are deferred.
+- Wide text (`WTEXT`) and some conformance edge cases remain unsupported.
+- The LLVM backend is a preview; `libz200rt` and the generated ABI are not a
+  stable external interface.
+
 ## 0.2.0
 
 ### Added

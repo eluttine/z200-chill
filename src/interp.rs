@@ -409,7 +409,17 @@ pub fn run_checked(
         interpreter.run_module(module)?;
     }
 
+    let max_process_steps = std::env::var("Z200C_MAX_PROCESS_STEPS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0);
+    let mut process_steps = 0usize;
+    let mut step_limit_reached = false;
     loop {
+        if max_process_steps.is_some_and(|limit| process_steps >= limit) {
+            step_limit_reached = true;
+            break;
+        }
         expire_timed_waiters(&scheduler);
         if scheduler.borrow().ready.is_empty() {
             if let Some(deadline) = next_timed_deadline(&scheduler) {
@@ -424,9 +434,12 @@ pub fn run_checked(
             break;
         };
         resume_process(&scheduler, runnable)?;
+        process_steps += 1;
     }
     CURRENT_YIELDER.with(|slot| slot.set(std::ptr::null()));
-    let deadlocked = {
+    let deadlocked = if step_limit_reached {
+        false
+    } else {
         let scheduler = scheduler.borrow();
         scheduler
             .event_waiters
@@ -4034,6 +4047,7 @@ impl<'a> Interpreter<'a> {
             },
             ir::DoControlIr::While(condition) => {
                 loop {
+                    cooperative_yield();
                     let value = self.eval_ir(condition)?;
                     if !self.as_bool(value, condition.span())? {
                         break;
@@ -4048,6 +4062,7 @@ impl<'a> Interpreter<'a> {
             }
             ir::DoControlIr::ForEver => {
                 loop {
+                    cooperative_yield();
                     match self.exec_block(body, span, frame)? {
                         Flow::Normal => {}
                         Flow::Exit(None) => break,
@@ -4124,6 +4139,7 @@ impl<'a> Interpreter<'a> {
 
                     let mut current = start_value;
                     loop {
+                        cooperative_yield();
                         if !*down && current > end_value {
                             break;
                         }
@@ -7608,12 +7624,8 @@ impl<'a> Interpreter<'a> {
                 return Some(*process_ref);
             }
         }
-        for scope in self.modules.iter().rev() {
-            if let Some(process_ref) = scope.processes.get(name) {
-                return Some(*process_ref);
-            }
-        }
-        None
+        let scope = self.active_module_scope()?;
+        scope.processes.get(name).copied()
     }
 
     fn fork_for_process(&self, module: usize, scope_key: Option<Span>) -> Interpreter<'a> {

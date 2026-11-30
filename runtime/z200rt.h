@@ -242,6 +242,17 @@ ZPowerSet z_ps_union(ZPowerSet left, ZPowerSet right);
 ZPowerSet z_ps_intersection(ZPowerSet left, ZPowerSet right);
 ZPowerSet z_ps_difference(ZPowerSet left, ZPowerSet right);
 int z_ps_array_equal(ZPowerSet *left, ZPowerSet *right, size_t count);
+void z_ps_assign_slot(ZPowerSet *target, const ZPowerSet *value);
+void z_ps_drop_slot(void *value);
+int z_ps_equal_slot(const ZPowerSet *left, const ZPowerSet *right);
+int z_ps_contains_slot(const ZPowerSet *set, int64_t value);
+int z_ps_le_slot(const ZPowerSet *left, const ZPowerSet *right);
+int z_ps_lt_slot(const ZPowerSet *left, const ZPowerSet *right);
+int z_ps_ge_slot(const ZPowerSet *left, const ZPowerSet *right);
+int z_ps_gt_slot(const ZPowerSet *left, const ZPowerSet *right);
+ZPowerSet z_ps_union_slot(const ZPowerSet *left, const ZPowerSet *right);
+ZPowerSet z_ps_intersection_slot(const ZPowerSet *left, const ZPowerSet *right);
+ZPowerSet z_ps_difference_slot(const ZPowerSet *left, const ZPowerSet *right);
 int z_string_array_equal(const char **left, const char **right, size_t count);
 ZSlice z_slice_make(
     void *data,
@@ -274,8 +285,12 @@ int z_slice_equal_powersets(
 );
 void z_association_assign(ZAssociation *target, ZAssociation value);
 void z_association_drop(ZAssociation *value);
+void z_association_assign_slot(ZAssociation *target, const ZAssociation *value);
+void z_association_drop_slot(void *value);
 void z_access_assign(ZAccess *target, ZAccess value);
 void z_access_drop(ZAccess *value);
+void z_access_assign_slot(ZAccess *target, const ZAccess *value);
+void z_access_drop_slot(void *value);
 void z_associate(ZAssociation *association, const char *path);
 void z_create_association(ZAssociation *association);
 void z_delete_association(ZAssociation *association);
@@ -351,7 +366,9 @@ void z_text_begin_write(
 void z_text_end_write(ZText *text);
 void z_text_assign(ZText *text, const char *value, size_t limit);
 void z_text_assign_value(ZText *target, ZText value);
+void z_text_assign_slot(ZText *target, const ZText *value);
 void z_text_drop(ZText *value);
+void z_text_drop_slot(void *value);
 void z_text_write(ZText *text, const char *value, size_t limit);
 void z_text_write_int_format(
     ZText *text,
@@ -443,6 +460,7 @@ const char *z_text_read_string_format(
 );
 void z_text_reset_index(ZText *text);
 int64_t z_text_get_index(ZText text);
+int64_t z_text_index_slot(const ZText *text);
 void z_text_set_index(ZText *text, int64_t index, size_t limit);
 int z_text_equal_text(const ZText *left, const ZText *right);
 int z_text_equal_string(const ZText *left, const char *right);
@@ -453,9 +471,80 @@ int z_slice_equal_text(
     int64_t right_len
 );
 
+typedef struct ZProcess ZProcess;
+typedef struct ZEventWaiter ZEventWaiter;
+typedef struct ZSignalMessage ZSignalMessage;
+typedef struct ZSignal {
+    ZSignalMessage *pending;
+    struct ZSignalWaiter *waiters;
+} ZSignal;
+
+typedef struct ZBufferMessage ZBufferMessage;
+typedef struct ZBufferWaiter ZBufferWaiter;
+typedef struct ZBuffer {
+    ZBufferMessage *head;
+    ZBufferMessage *tail;
+    int64_t capacity;
+    int64_t count;
+    ZBufferWaiter *receivers;
+    ZBufferWaiter *senders;
+} ZBuffer;
+
+typedef struct ZLock {
+    ZProcess *owner;
+    int64_t depth;
+    struct ZLockWaiter *head;
+    struct ZLockWaiter *tail;
+} ZLock;
+
+typedef struct ZReceiveEntry {
+    int32_t kind;
+    void *location;
+} ZReceiveEntry;
+
+typedef struct ZEvent {
+    ZEventWaiter *waiters;
+    int64_t length;
+    int64_t count;
+} ZEvent;
+typedef struct ZInstance { ZProcess *process; } ZInstance;
+
+void z_runtime_init(void);
+void z_runtime_shutdown(void);
+void z_runtime_pump(void);
+void z_runtime_pump_one(void);
+int64_t z_runtime_now(void);
+ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_size);
+void z_process_yield(void);
+void z_process_stop(void);
+ZInstance z_process_this(void);
+void z_event_init(ZEvent *event, int64_t length);
+void z_deadline_push(int64_t deadline_ms);
+void z_deadline_pop(void);
+void z_sleep_ms(int64_t milliseconds);
+int64_t z_abs_time(int64_t year, int64_t month, int64_t day, int64_t hour, int64_t minute, int64_t second);
+int32_t z_event_wait(ZEvent *event, int64_t priority);
+void z_event_continue(ZEvent *event);
+int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority);
+int32_t z_event_timed_out(void);
+void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProcess *target, int64_t priority);
+int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max_values, int block);
+void z_buffer_init(ZBuffer *buffer, int64_t capacity);
+void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_t priority);
+int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *values, int64_t max_values, int32_t block);
+ZProcess *z_last_sender(void);
+ZProcess *z_process_current(void);
+ZLock *z_region_lock(void *object);
+void z_lock_enter(ZLock *lock);
+void z_lock_leave(ZLock *lock);
+
 const char *z_exception_current(void);
 ZHandler *z_handler_current(void);
 void z_handler_set(ZHandler *handler);
+size_t z_handler_size(void);
+void z_handler_init(ZHandler *handler, ZCleanup *cleanup);
+void z_handler_leave(ZHandler *handler);
+void *z_handler_env(ZHandler *handler);
 size_t z_rc_live_count(void);
 
 #endif

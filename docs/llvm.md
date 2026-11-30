@@ -4,9 +4,17 @@
 `target/z200c/<package>-llvm`. The default `z200c compile [path]` still uses the C
 backend.
 
+LLVM compilation defaults to `-O2`; set `Z200C_LLVM_OPT` to override it. A
+previous `-O1`/`-O2` hang came from copying large array components by value in
+moreta methods; method array components are now aliased to the object storage, so
+optimized builds are fast again.
+
 ## Current scope
 
-- scalar integer modes (`SHORT_INT`, `INT`, `LONG_INT`) represented as `i64`
+- scalar integer modes (`SHORT_INT`, `INT`, `LONG_INT`) represented as `i64`,
+  with runtime `OVERFLOW` checks against the configured width on arithmetic
+  results, variable/global/field/array-element storage, initializers, `IN`,
+  `OUT`, and `INOUT` parameters, and procedure results
 - `BOOL` (`i1`), `CHAR` (`i32`), `FLOAT` (`double`), and string literals (`ptr`)
 - module and local variables and initializers
 - integer/float arithmetic, comparisons, boolean operators, unary negation/not
@@ -47,6 +55,10 @@ backend.
   - runtime null-dereference checks,
   - `REF` parameters and results,
   - `REF` fields inside structures,
+  - `ROW M` and untyped `PTR` locations, including `ptr->Mode.field`,
+  - heap `ALLOCATE` / `GETSTACK` for module modes, structures, integers,
+    strings, text, and powersets, with `TERMINATE` cleanup,
+  - `GETSTACK` currently aliases `ALLOCATE`, matching the interpreter,
 - one- and multidimensional arrays:
   - array literals and initializers,
   - indexed reads and writes,
@@ -61,23 +73,117 @@ backend.
 - `DO WHILE`, `DO FOR`, `DO FOR EVER`
 - unlabelled and labelled `EXIT`
 - `BEGIN` blocks and local declarations
-- `WRITE` / `WRITELINE` for string, integer, boolean, character, and float values
+- `WRITE` / `WRITELINE` for string, integer, boolean, character, float, and
+  text-location values
+- narrow `TEXT(n)` locations:
+  - module and local storage, initialization, and cleanup,
+  - assignment from `CHARS`/`CHARS(n) VARYING` values,
+  - text-to-text copy assignment,
+  - `%ZText` fields in structures,
+  - conversion to `CHARS` for `WRITE`/`WRITELINE`,
+  - `WRITETEXT` for `TEXT(n)` and `CHARS` targets, including literal text,
+    integer, binary/octal/hex, boolean, character, string, and float
+    conversions, fixed and variable widths, and padding/overflow flags,
+  - `READTEXT` into integer, boolean, character, string, and float targets,
+    including explicit indices and fixed/variable widths,
+  - text index attributes (`GETTEXTINDEX`/`SETTEXTINDEX`), explicit-index
+    transfers, and indexed `TEXT(n) low:high` modes,
+  - editing codes (`%>`, `%<`, `%T`, `%nS`) and io-control codes for both
+    `WRITETEXT` and `READTEXT`,
+  - `=`/`/=` between text locations, and between text and `CHARS`,
+  - character ordering/equality comparisons,
+  - see [llvm-text.md](llvm-text.md) for the remaining text work
+- `BUFFER[(length)] mode` declarations as opaque storage, so buffer-heavy
+  declaration modules compile; `SEND`/`RECEIVE` and the concurrency model are
+  still unsupported,
+- module linking for statically compiled packages:
+  - module-level globals, procedures, and modes brought in through `SEIZE`,
+  - multi-file `[build] sources`,
+  - package-directory dependency linking,
+- powersets:
+  - `POWERSET` locals, globals, and structure fields with cleanup,
+  - literals including ranges (`[1, 3:5]`, `['A':'C', 'x']`, `[]`),
+  - `IN`, equality, subset/superset comparisons,
+  - `+` (union), `*` (intersection), `-` (difference),
+  - `POWERSET` parameters and results,
+  - arrays of powersets, including whole-array copy, element assignment,
+    equality, and per-element cleanup,
+- concurrency phase 1b:
+  - `PROCESS` definitions and `START`/`STOP`,
+  - cooperative runtime scheduler with per-process stacks,
+  - `EVENT`, `DELAY`, `CONTINUE`, and `DELAY CASE`,
+  - `AFTER`/`AT`/`CYCLE` timers and `TIMEOUT` handlers,
+  - `SIGNAL`, `SEND`, targeted sends, `RECEIVE CASE`/`SET`, scalar payloads, and
+    `ELSE`,
+  - `BUFFER` storage, capacity blocking, FIFO/priority ordering, and mixed
+    signal/buffer receives,
+  - `THIS`/`INSTANCE` process values,
+  - `REGION` module and object mutual exclusion,
+  - `TASK` object method calls as async, lock-serialized processes,
+  - nested `START` from process bodies,
+  - deadlock reporting when blocked processes remain at shutdown,
+  - deterministic virtual time for timer tests (`Z200C_VIRTUAL_TIME=1`),
+  - cooperative yields at process statement/loop boundaries and bounded runs via
+    `Z200C_MAX_PROCESS_STEPS`,
+  - event lengths, priorities, and multi-event waits,
+  - module-body pumping at `START`,
+  - process-local exception handlers and cleanup,
+  - see [llvm-concurrency.md](llvm-concurrency.md),
+- module-mode (moreta) objects, phase 1:
+  - `MODULE BODY` and SPEC/BODY paired modes,
+  - flattened base-first inheritance layouts,
+  - variable components with initializers,
+  - static method calls with copy-in/copy-out,
+  - constructors and destructors for declared objects,
+  - `SELF` field access and sibling calls, with nested-call refresh of the
+    caller's component copy,
+  - nested mode components (`Mode!Component`) and qualified field access,
+  - heap objects: `ALLOCATE(Mode, (args))` and `TERMINATE` with destructor and
+    field cleanup,
+  - base-mode calls (`Base!Method(...)`),
+  - top-level `SYNMODE`/`NEWMODE` module-mode definitions,
+  - nested modes inside top-level modes, including `Mode!Component` references
+    and nested struct fields,
+  - invariants raising `INVFAIL`,
+  - see [llvm-moreta.md](llvm-moreta.md),
+- associations and access modes:
+  - `ASSOCIATION` and `ACCESS [(index)] mode` declarations, assignment, cleanup,
+    and parameters,
+  - `ASSOCIATE`/`DISSOCIATE`, `CREATE`/`DELETE`, `ISASSOCIATED`,
+  - `EXISTING`/`READABLE`/`WRITEABLE`/`INDEXABLE`/`SEQUENCIBLE`/`VARIABLE`,
+  - `CONNECT`/`DISCONNECT` for text and access locations, with usage/where/index,
+  - `GETUSAGE`, `OUTOFFILE`, `GETASSOCIATION`,
+  - `READRECORD`/`WRITERECORD` for sequential and indexed access,
+  - text sub-locations `GETTEXTACCESS`/`SETTEXTACCESS` and
+    `GETTEXTRECORD`/`SETTEXTRECORD`,
+- exceptions and handlers:
+  - `CAUSE` and handled actions (`BEGIN … END ON (...) … END;`),
+  - module-level and procedure-level handlers,
+  - `ELSE` handling and re-raise when no alternative matches,
+  - runtime checks (`ASSERTFAIL`, `OVERFLOW`, `RANGEFAIL`, ...) unwinding to the
+    nearest handler,
+  - propagation from a callee to a caller's handler,
+  - see [llvm-exceptions.md](llvm-exceptions.md) for the `setjmp`/`longjmp` ABI,
 - linkage against `libz200rt.a` for checked integer arithmetic, division/modulo,
-  assertion failures, and runtime diagnostics
+  assertion failures, exception handlers, and runtime diagnostics
 
 The backend lowers typed IR bodies (`ir::lower`) and uses AST declarations for globals,
 procedures, and local declaration structure.
 
 ## Explicitly unsupported for now
 
-- sets and powersets
-- arrays of references and untyped `PTR` field selection
-- text locations and formatting
-- exceptions and handlers
+- sets beyond scalar set values
+- arrays of references
+- wide text (narrow text associations are supported)
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices
-- modules beyond simple global/procedure symbol separation
-- moreta, generics, processes, signals, timing, and concurrency
+- moreta/module objects, dynamic module dispatch, and cross-package grants beyond
+  linked `SEIZE` variables and procedures
+- region/task objects, process stack-overflow diagnostics, and nested `START`
+  from inside a process
+  (design: [llvm-concurrency.md](llvm-concurrency.md))
+- generics
+- `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)
 
 Unsupported constructs return a diagnostic containing the backend name and the
 unsupported construct.
