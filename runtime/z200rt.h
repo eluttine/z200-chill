@@ -231,7 +231,7 @@ int64_t z_check_range(int64_t value, int64_t low, int64_t high);
 void *z_check_ref(const void *pointer);
 typedef struct {
     int64_t len;
-    uint64_t bits;
+    uint64_t w0, w1, w2, w3, w4, w5, w6, w7;
 } ZBits;
 
 ZBits z_bits_literal(int64_t len, const char *text);

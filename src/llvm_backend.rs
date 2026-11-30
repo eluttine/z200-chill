@@ -281,7 +281,7 @@ pub fn generate(
     out.push_str("%ZText = type { ptr, ptr, i64, i64, %ZAccess, ptr }\n");
     out.push_str("%ZPowerSet = type { ptr, i64 }\n");
     out.push_str("%ZAssociation = type { ptr, i32, i32, i32 }\n");
-    out.push_str("%ZBits = type { i64, i64 }\n");
+    out.push_str("%ZBits = type { i64, i64, i64, i64, i64, i64, i64, i64, i64 }\n");
     out.push_str("%ZEvent = type { ptr, i64, i64 }\n");
     out.push_str("%ZSignal = type { ptr, ptr }\n");
     out.push_str("%ZBuffer = type { ptr, ptr, i64, i64, ptr, ptr }\n");
@@ -325,13 +325,25 @@ pub fn generate(
     out.push_str("declare i64 @z_mod(i64, i64)\n");
     out.push_str("declare i64 @z_neg(i64)\n");
     out.push_str("declare %ZBits @z_bits_literal(i64, ptr)\n");
-    out.push_str("declare %ZBits @z_bits_not(%ZBits)\n");
-    out.push_str("declare %ZBits @z_bits_and(%ZBits, %ZBits)\n");
-    out.push_str("declare %ZBits @z_bits_or(%ZBits, %ZBits)\n");
-    out.push_str("declare %ZBits @z_bits_xor(%ZBits, %ZBits)\n");
-    out.push_str("declare %ZBits @z_bits_concat(%ZBits, %ZBits)\n");
-    out.push_str("declare i32 @z_bits_equal(%ZBits, %ZBits)\n");
-    out.push_str("declare i32 @z_bits_compare(%ZBits, %ZBits)\n");
+    out.push_str("declare %ZBits @z_bits_not(ptr byval(%ZBits) align 8)\n");
+    out.push_str(
+        "declare %ZBits @z_bits_and(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str(
+        "declare %ZBits @z_bits_or(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str(
+        "declare %ZBits @z_bits_xor(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str(
+        "declare %ZBits @z_bits_concat(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str(
+        "declare i32 @z_bits_equal(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str(
+        "declare i32 @z_bits_compare(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
     out.push_str("declare i64 @z_pow(i64, i64)\n");
     out.push_str("declare void @z_fail(ptr, ptr)\n");
     out.push_str("declare i64 @z_check_index(i64, i64, i64)\n");
@@ -6451,10 +6463,11 @@ impl<'a> Generator<'a> {
                         })
                     }
                     (UnaryOp::Not, LlvmType::Bits) => {
+                        let slot = self.bits_slot(&operand)?;
                         let tmp = self.temp("bits_not");
                         self.inst(&format!(
-                            "{} = call %ZBits @z_bits_not(%ZBits {})",
-                            tmp, operand.repr
+                            "{} = call %ZBits @z_bits_not(ptr byval(%ZBits) align 8 {})",
+                            tmp, slot
                         ));
                         Ok(Value {
                             repr: tmp,
@@ -8104,10 +8117,16 @@ impl<'a> Generator<'a> {
                     "{} = load %ZBits, ptr {}",
                     right_value, right_pointer
                 ));
+                let left_slot = self.temp("cmp_bits_left_slot");
+                self.inst(&format!("{} = alloca %ZBits", left_slot));
+                self.inst(&format!("store %ZBits {}, ptr {}", left_value, left_slot));
+                let right_slot = self.temp("cmp_bits_right_slot");
+                self.inst(&format!("{} = alloca %ZBits", right_slot));
+                self.inst(&format!("store %ZBits {}, ptr {}", right_value, right_slot));
                 let comparison = self.temp("cmp_bits");
                 self.inst(&format!(
-                    "{} = call i32 @z_bits_equal(%ZBits {}, %ZBits {})",
-                    comparison, left_value, right_value
+                    "{} = call i32 @z_bits_equal(ptr byval(%ZBits) align 8 {}, ptr byval(%ZBits) align 8 {})",
+                    comparison, left_slot, right_slot
                 ));
                 self.inst(&format!("{} = icmp ne i32 {}, 0", result, comparison));
             }
@@ -8447,6 +8466,8 @@ impl<'a> Generator<'a> {
         }
         let tmp = self.temp("bin");
         if ty == LlvmType::Bits {
+            let left_slot = self.bits_slot(&left)?;
+            let right_slot = self.bits_slot(&right)?;
             let function = match op {
                 BinaryOp::And | BinaryOp::AndIf => "z_bits_and",
                 BinaryOp::Or | BinaryOp::OrIf => "z_bits_or",
@@ -8469,8 +8490,8 @@ impl<'a> Generator<'a> {
                         _ => unreachable!(),
                     };
                     self.inst(&format!(
-                        "{} = call i32 @{}(%ZBits {}, %ZBits {})",
-                        comparison, function, left.repr, right.repr
+                        "{} = call i32 @{}(ptr byval(%ZBits) align 8 {}, ptr byval(%ZBits) align 8 {})",
+                        comparison, function, left_slot, right_slot
                     ));
                     let result = self.temp("bits_result");
                     self.inst(&format!(
@@ -8490,8 +8511,8 @@ impl<'a> Generator<'a> {
                 }
             };
             self.inst(&format!(
-                "{} = call %ZBits @{}(%ZBits {}, %ZBits {})",
-                tmp, function, left.repr, right.repr
+                "{} = call %ZBits @{}(ptr byval(%ZBits) align 8 {}, ptr byval(%ZBits) align 8 {})",
+                tmp, function, left_slot, right_slot
             ));
             return Ok(Value {
                 repr: tmp,
@@ -9133,6 +9154,16 @@ impl<'a> Generator<'a> {
             }
         }
         Err(format!("llvm backend: unknown procedure `{name}`"))
+    }
+
+    fn bits_slot(&mut self, value: &Value) -> Result<String, String> {
+        if value.ty != LlvmType::Bits {
+            return Err("llvm backend: expected a bit string value".to_owned());
+        }
+        let slot = self.temp("bits_slot");
+        self.inst(&format!("{} = alloca %ZBits", slot));
+        self.inst(&format!("store %ZBits {}, ptr {}", value.repr, slot));
+        Ok(slot)
     }
 
     fn convert(&mut self, value: Value, ty: LlvmType) -> Result<Value, String> {

@@ -7442,6 +7442,67 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_extended_bit_strings() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-big-bits");
+    let package = "llvmbigbits";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL a BOOLS INIT := B'1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001';
+  DCL b BOOLS INIT := B'0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001';
+  ASSERT a = B'1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001';
+  ASSERT NOT NOT a = a;
+  ASSERT NOT a = B'0111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110';
+  ASSERT (a AND b) = b;
+  ASSERT (a OR b) = a;
+  ASSERT (a XOR b) = B'1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000';
+  ASSERT B'1000000000000000000000000000000000000000000000000000000000000000000000' // B'000000000000000000000000000001' = a;
+  ASSERT b < a;
+  WRITELINE("llvm big bits ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "llvm big bits ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

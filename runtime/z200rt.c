@@ -1460,10 +1460,35 @@ void *z_check_ref(const void *pointer) {
     return (void *)pointer;
 }
 
-#define Z_BITS_MAX 64
+#define Z_BITS_WORDS 8
+#define Z_BITS_MAX (Z_BITS_WORDS * 64)
+
+static void z_bits_load(const ZBits *value, uint64_t words[Z_BITS_WORDS]) {
+    words[0] = value->w0;
+    words[1] = value->w1;
+    words[2] = value->w2;
+    words[3] = value->w3;
+    words[4] = value->w4;
+    words[5] = value->w5;
+    words[6] = value->w6;
+    words[7] = value->w7;
+}
+
+static void z_bits_store(ZBits *value, const uint64_t words[Z_BITS_WORDS]) {
+    value->w0 = words[0];
+    value->w1 = words[1];
+    value->w2 = words[2];
+    value->w3 = words[3];
+    value->w4 = words[4];
+    value->w5 = words[5];
+    value->w6 = words[6];
+    value->w7 = words[7];
+}
 
 static int z_bits_bit(ZBits value, int64_t index) {
-    return (int)((value.bits >> (63 - index)) & 1u);
+    uint64_t words[Z_BITS_WORDS];
+    z_bits_load(&value, words);
+    return (int)((words[index / 64] >> (63 - (index % 64))) & 1u);
 }
 
 static ZBits z_bits_empty(void) {
@@ -1473,12 +1498,15 @@ static ZBits z_bits_empty(void) {
 }
 
 static void z_bits_set(ZBits *value, int64_t index, int bit) {
-    uint64_t mask = (uint64_t)1 << (63 - index);
+    uint64_t words[Z_BITS_WORDS];
+    z_bits_load(value, words);
+    uint64_t mask = (uint64_t)1 << (63 - (index % 64));
     if (bit) {
-        value->bits |= mask;
+        words[index / 64] |= mask;
     } else {
-        value->bits &= ~mask;
+        words[index / 64] &= ~mask;
     }
+    z_bits_store(value, words);
 }
 
 ZBits z_bits_literal(int64_t len, const char *text) {
@@ -1494,10 +1522,19 @@ ZBits z_bits_literal(int64_t len, const char *text) {
 }
 
 ZBits z_bits_not(ZBits value) {
-    value.bits = ~value.bits;
-    if (value.len < Z_BITS_MAX) {
-        value.bits &= ~(uint64_t)0 << (Z_BITS_MAX - value.len);
+    uint64_t words[Z_BITS_WORDS];
+    z_bits_load(&value, words);
+    for (int i = 0; i < Z_BITS_WORDS; i++) {
+        words[i] = ~words[i];
     }
+    int64_t used = (value.len + 63) / 64;
+    for (int i = (int)used; i < Z_BITS_WORDS; i++) {
+        words[i] = 0;
+    }
+    if (used > 0 && value.len % 64 != 0) {
+        words[used - 1] &= ~(uint64_t)0 << (64 - (value.len % 64));
+    }
+    z_bits_store(&value, words);
     return value;
 }
 
@@ -1505,13 +1542,20 @@ static ZBits z_bits_combine(int op, ZBits left, ZBits right) {
     if (left.len != right.len) {
         z_fail("RANGE", "bit strings must have the same length");
     }
-    if (op == 0) {
-        left.bits &= right.bits;
-    } else if (op == 1) {
-        left.bits |= right.bits;
-    } else {
-        left.bits ^= right.bits;
+    uint64_t a[Z_BITS_WORDS];
+    uint64_t b[Z_BITS_WORDS];
+    z_bits_load(&left, a);
+    z_bits_load(&right, b);
+    for (int i = 0; i < Z_BITS_WORDS; i++) {
+        if (op == 0) {
+            a[i] &= b[i];
+        } else if (op == 1) {
+            a[i] |= b[i];
+        } else {
+            a[i] ^= b[i];
+        }
     }
+    z_bits_store(&left, a);
     return left;
 }
 
@@ -1535,7 +1579,11 @@ ZBits z_bits_concat(ZBits left, ZBits right) {
 }
 
 int z_bits_equal(ZBits left, ZBits right) {
-    return left.len == right.len && left.bits == right.bits;
+    return left.len == right.len
+        && left.w0 == right.w0 && left.w1 == right.w1
+        && left.w2 == right.w2 && left.w3 == right.w3
+        && left.w4 == right.w4 && left.w5 == right.w5
+        && left.w6 == right.w6 && left.w7 == right.w7;
 }
 
 int z_bits_compare(ZBits left, ZBits right) {

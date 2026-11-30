@@ -28,7 +28,7 @@ Nested body modules export declarations into the enclosing reach. Integer `**`
 is supported with runtime `OVERFLOW` checks. Struct types referenced only by
 checked method locals or inherited nested modes are now emitted. Handled `BEGIN`
 block declarations are visible to their handler actions. Arrays of references and
-module-mode objects are supported. Bit strings up to 64 bits are supported with
+module-mode objects are supported. Bit strings up to 512 bits are supported with
 `NOT`, `AND`, `OR`, `XOR`, concatenation, and comparisons. `WTEXT` locations
 compile through the UTF-8-backed text runtime; non-ASCII wide-text width and
 index semantics still count bytes. Shutdown now reports deadlocks for blocked
