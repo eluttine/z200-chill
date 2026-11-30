@@ -238,8 +238,9 @@ Task support depends on the process/event runtime and lands after regions.
 6. `z_runtime_shutdown()`,
 7. return the exit status.
 
-`EXIT` from the main process stops the program; process termination semantics
-beyond the interpreter subset stay deferred.
+`EXIT` from the main process stops the program. At shutdown the scheduler drains
+ready and timed processes, then reports a deadlock if any process is still
+blocked on an event, signal, buffer, region, or task lock.
 
 ## Exceptions and cleanup
 

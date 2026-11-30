@@ -31,7 +31,8 @@ block declarations are visible to their handler actions. Arrays of references an
 module-mode objects are supported. Bit strings up to 64 bits are supported with
 `NOT`, `AND`, `OR`, `XOR`, concatenation, and comparisons. `WTEXT` locations
 compile through the UTF-8-backed text runtime; non-ASCII wide-text width and
-index semantics still count bytes. The persistent worker design remains in
+index semantics still count bytes. Shutdown now reports deadlocks for blocked
+event, signal, buffer, region, and task-lock waiters, not only receivers. The persistent worker design remains in
 [llvm-task-workers.md](llvm-task-workers.md). The current 0.3 behavior starts one
 process per task method call; it passes existing tests but is not a real worker
 model and makes task shutdown/`TERMINATE` semantics incomplete.

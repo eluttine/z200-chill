@@ -1180,6 +1180,8 @@ void z_runtime_init(void) {
     z_max_process_steps = 0;
     z_process_steps = 0;
     z_step_limit_reached = 0;
+    z_blocked_processes = 0;
+    z_blocked_receivers = 0;
     const char *step_limit = getenv("Z200C_MAX_PROCESS_STEPS");
     if (step_limit != NULL) {
         long parsed = strtol(step_limit, NULL, 10);
@@ -1373,7 +1375,7 @@ void z_runtime_shutdown(void) {
         return;
     }
     z_drain_ready();
-    if (z_blocked_receivers > 0 && !z_step_limit_reached) {
+    if ((z_blocked_processes > 0 || z_blocked_receivers > 0) && !z_step_limit_reached) {
         z_fail("DEADLOCK", "deadlock: no process can continue");
     }
     z_ready_head = NULL;

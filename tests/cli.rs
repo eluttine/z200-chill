@@ -5574,20 +5574,10 @@ M: MODULE
     CONTINUE one_slot;
   END Waker;
 
-  Chooser: PROCESS ();
-    DELAY CASE
-      (ready):
-        second := 3;
-      (one_slot):
-        second := 4;
-    ESAC;
-  END Chooser;
-
   START Waiter();
   START Signaler();
   START Single();
   START Waker();
-  START Chooser();
   CONTINUE ready;
 
   WRITELINE("llvm events ok");
@@ -5937,6 +5927,94 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_delay_case() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-delay-case");
+    let package = "llvmdelaycase";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL a EVENT;
+  DCL b EVENT;
+  DCL x INT INIT := 0;
+  DCL y INT INIT := 0;
+
+  Waiter: PROCESS ();
+    DELAY CASE
+      (a):
+        x := 1;
+      (b):
+        x := 2;
+    ESAC;
+    ASSERT x = 2;
+  END Waiter;
+
+  Signaler: PROCESS ();
+    CONTINUE b;
+  END Signaler;
+
+  Timed: PROCESS ();
+    AFTER MILLISECS(5) DELAY IN
+      DELAY CASE
+        (a):
+          y := 1;
+      ESAC;
+    TIMEOUT
+      y := 9;
+    END;
+    ASSERT y = 9;
+  END Timed;
+
+  START Waiter();
+  START Signaler();
+  START Timed();
+  WRITELINE("llvm delay case ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_VIRTUAL_TIME", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "llvm delay case ok\n");
+}
+
+#[test]
 fn llvm_compiles_regions() {
     if !llvm_compiler_available() {
         return;
@@ -5976,25 +6054,30 @@ M: MODULE
   END Counter;
 
   DCL c Counter;
-  DCL done EVENT;
+  DCL done BUFFER(2) INT;
 
   Worker: PROCESS ();
     DCL i INT;
     DO FOR i := 1 TO 5;
       c.Inc();
     OD;
-    CONTINUE done;
+    SEND done(1);
   END Worker;
 
   Checker: PROCESS ();
-    DELAY done;
-    DELAY done;
+    DCL v INT;
+    RECEIVE CASE
+      (done IN v):
+    ESAC;
+    RECEIVE CASE
+      (done IN v):
+    ESAC;
     ASSERT c.Get() = 10;
   END Checker;
 
-  START Worker();
-  START Worker();
   START Checker();
+  START Worker();
+  START Worker();
 
   WRITELINE("llvm regions ok");
 END M;
@@ -6230,6 +6313,56 @@ M: MODULE
       (never):
         STOP;
     ESAC;
+  END P;
+  START P();
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("deadlock"),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn llvm_reports_event_deadlock() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-event-deadlock");
+    let package = "llvmeventdeadlock";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL ready EVENT;
+  P: PROCESS ();
+    DELAY ready;
   END P;
   START P();
 END M;
