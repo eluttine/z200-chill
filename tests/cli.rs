@@ -6379,6 +6379,93 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_large_array_components() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-large-array-components");
+    let package = "llvmlargearray";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  SIGNAL fill_done;
+
+  NEWMODE Table = REGION BODY
+    DCL values ARRAY(1:2000) INT;
+    DCL top INT INIT := 0;
+
+    Push: PROC (value INT);
+      top := top + 1;
+      values(top) := value;
+    END Push;
+
+    Get: PROC (index INT) RETURNS (INT);
+      RESULT values(index);
+    END Get;
+  END Table;
+
+  DCL table Table;
+
+  Fill: PROCESS ();
+    DCL i INT;
+    DO FOR i := 1 TO 100;
+      table.Push(i);
+    OD;
+    SEND fill_done;
+  END Fill;
+
+  Checker: PROCESS ();
+    RECEIVE CASE
+      (fill_done):
+        ASSERT table.Get(1) = 1;
+        ASSERT table.Get(100) = 100;
+        ASSERT table.top = 100;
+    ESAC;
+  END Checker;
+
+  START Fill();
+  START Checker();
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
