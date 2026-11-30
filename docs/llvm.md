@@ -68,6 +68,8 @@ optimized builds are fast again.
   - dynamic one-dimensional slices with runtime bounds and length checks,
   - static and dynamic slice assignment targets,
   - equality with arrays and other slices,
+  - arrays of references (`REF`, `ROW`, and untyped `PTR`) and module-mode
+    objects,
   - fixed array parameters, including slices and array literals as arguments,
   - array results through a caller-provided result buffer,
   - runtime bounds checks,
@@ -179,7 +181,6 @@ procedures, and local declaration structure.
 ## Explicitly unsupported for now
 
 - sets beyond scalar set values
-- arrays of references
 - wide text (narrow text associations are supported)
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices

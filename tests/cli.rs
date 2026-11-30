@@ -6929,6 +6929,146 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_compiles_array_reference_elements() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-array-refs");
+    let package = "llvmarrayrefs";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL n INT INIT := 0;
+  DCL refs ARRAY(1:2) REF INT;
+  DCL ptrs ARRAY(1:1) PTR;
+  DCL rows ARRAY(1:1) ROW CHARS(5);
+
+  refs(1) := ->n;
+  refs(1)-> := 4;
+  ASSERT n = 4;
+
+  ptrs(1) := NULL;
+  ASSERT ptrs(1) = NULL;
+
+  rows(1) := ALLOCATE(CHARS(5), "hello");
+  ASSERT rows(1)-> = "hello";
+  WRITELINE("llvm array refs ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "llvm array refs ok\n");
+}
+
+#[test]
+fn llvm_compiles_array_moreta_elements() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-array-moreta");
+    let package = "llvmarraymoreta";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  NEWMODE S = SET(red, blue);
+  NEWMODE P = MODULE BODY
+    DCL value INT INIT := 0;
+  END P;
+
+  DCL sets ARRAY(1:2) S;
+  DCL objs ARRAY(1:2) P;
+  DCL ps ARRAY(1:2) POWERSET INT;
+
+  sets(1) := red;
+  sets(2) := blue;
+  ASSERT sets(1) = red;
+  ASSERT sets(2) /= red;
+
+  objs(1).value := 5;
+  objs(2).value := 7;
+  ASSERT objs(1).value = 5;
+  ASSERT objs(2).value = 7;
+
+  ps(1) := [1, 3];
+  ASSERT 3 IN ps(1);
+  WRITELINE("llvm array moreta ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm array moreta ok\n"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

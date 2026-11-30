@@ -19,6 +19,8 @@ enum ArrayElement {
     Ptr,
     Struct(ModeId),
     PowerSet,
+    Ref,
+    Moreta(crate::types::MoretaId),
 }
 
 impl ArrayElement {
@@ -31,6 +33,8 @@ impl ArrayElement {
             Self::Ptr => "ptr".to_owned(),
             Self::Struct(id) => format!("%struct.{}", id.0),
             Self::PowerSet => "%ZPowerSet".to_owned(),
+            Self::Ref => "ptr".to_owned(),
+            Self::Moreta(id) => format!("%moreta.{}", id.0),
         }
     }
 }
@@ -78,6 +82,8 @@ impl ArrayElement {
             Self::Ptr => LlvmType::Ptr,
             Self::Struct(id) => LlvmType::Struct(id),
             Self::PowerSet => LlvmType::PowerSet,
+            Self::Ref => LlvmType::Ref,
+            Self::Moreta(id) => LlvmType::Moreta(id),
         }
     }
 }
@@ -2010,6 +2016,8 @@ fn llvm_array_element(ty: Type, _modes: &ModeTable) -> Result<ArrayElement, Stri
         }
         Type::Struct(id) => Ok(ArrayElement::Struct(id)),
         Type::PowerSet(_) => Ok(ArrayElement::PowerSet),
+        Type::Ref(_) | Type::Row(_) | Type::Ptr => Ok(ArrayElement::Ref),
+        Type::Moreta(id) => Ok(ArrayElement::Moreta(id)),
         other => Err(format!(
             "llvm backend: array element mode `{}` is not supported yet",
             other.describe()
