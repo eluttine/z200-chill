@@ -30,8 +30,9 @@ checked method locals or inherited nested modes are now emitted. Handled `BEGIN`
 block declarations are visible to their handler actions. Arrays of references and
 module-mode objects are supported. Bit strings up to 512 bits are supported with
 `NOT`, `AND`, `OR`, `XOR`, concatenation, and comparisons. `WTEXT` locations
-compile through the UTF-8-backed text runtime; non-ASCII wide-text width and
-index semantics still count bytes. Shutdown now reports deadlocks for blocked
+compile through the UTF-8-backed text runtime; assignment, writing, padding
+widths, and text indices are UTF-8 code-point aware. Non-ASCII read conversions
+still count bytes. Shutdown now reports deadlocks for blocked
 event, signal, buffer, region, and task-lock waiters, not only receivers. Region
 and task methods alias event/buffer components to object storage, so waits stay
 visible across method calls and `DELAY` handoffs. `DO WHILE`/`DO FOR` yield at

@@ -2310,6 +2310,89 @@ const char *z_text_view(const ZText *text) {
     return record == NULL ? "" : record;
 }
 
+static size_t z_utf8_count(const char *text) {
+    size_t count = 0;
+    for (const unsigned char *cursor = (const unsigned char *)text; *cursor != 0; cursor++) {
+        if ((*cursor & 0xC0) != 0x80) {
+            count++;
+        }
+    }
+    return count;
+}
+
+static size_t z_utf8_offset(const char *text, size_t chars) {
+    const unsigned char *cursor = (const unsigned char *)text;
+    while (*cursor != 0 && chars > 0) {
+        cursor++;
+        while ((*cursor & 0xC0) == 0x80) {
+            cursor++;
+        }
+        chars--;
+    }
+    return (size_t)((const char *)cursor - text);
+}
+
+static size_t z_utf8_decode(const char *text, size_t offset, int *value) {
+    const unsigned char *cursor = (const unsigned char *)text + offset;
+    unsigned char first = cursor[0];
+    if (first < 0x80) {
+        *value = first;
+        return 1;
+    }
+    int length;
+    int result;
+    if ((first & 0xE0) == 0xC0) {
+        length = 2;
+        result = first & 0x1F;
+    } else if ((first & 0xF0) == 0xE0) {
+        length = 3;
+        result = first & 0x0F;
+    } else if ((first & 0xF8) == 0xF0) {
+        length = 4;
+        result = first & 0x07;
+    } else {
+        *value = first;
+        return 1;
+    }
+    for (int i = 1; i < length; i++) {
+        if ((cursor[i] & 0xC0) != 0x80) {
+            *value = first;
+            return 1;
+        }
+        result = (result << 6) | (cursor[i] & 0x3F);
+    }
+    *value = result;
+    return (size_t)length;
+}
+
+static size_t z_utf8_encode(int value, char out[5]) {
+    unsigned int code = (unsigned int)value;
+    if (code < 0x80) {
+        out[0] = (char)code;
+        out[1] = '\0';
+        return 1;
+    }
+    if (code < 0x800) {
+        out[0] = (char)(0xC0 | (code >> 6));
+        out[1] = (char)(0x80 | (code & 0x3F));
+        out[2] = '\0';
+        return 2;
+    }
+    if (code < 0x10000) {
+        out[0] = (char)(0xE0 | (code >> 12));
+        out[1] = (char)(0x80 | ((code >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (code & 0x3F));
+        out[3] = '\0';
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (code >> 18));
+    out[1] = (char)(0x80 | ((code >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((code >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (code & 0x3F));
+    out[4] = '\0';
+    return 4;
+}
+
 const char **z_text_get_record(ZText *text) {
     return text->record_alias != NULL
         ? text->record_alias
@@ -2474,7 +2557,7 @@ void z_text_end_write(ZText *text) {
 
 void z_text_assign(ZText *text, const char *value, size_t limit) {
     size_t len = strlen(value);
-    if (len > limit) {
+    if (z_utf8_count(value) > limit) {
         z_fail("TEXTFAIL", "text record exceeds the text length");
     }
     if (text->record_alias != NULL) {
@@ -2529,28 +2612,41 @@ void z_text_write(ZText *text, const char *value, size_t limit) {
         z_fail("TEXTFAIL", "negative text index");
     }
     const char *old = z_text_view(text);
-    size_t old_len = strlen(old);
-    size_t at = (size_t)text->index;
-    size_t add = strlen(value);
-    size_t end = at + add;
-    if (end > limit) {
+    size_t old_bytes = strlen(old);
+    size_t old_chars = z_utf8_count(old);
+    size_t at_chars = (size_t)text->index;
+    size_t add_bytes = strlen(value);
+    size_t add_chars = z_utf8_count(value);
+    size_t end_chars = at_chars + add_chars;
+    if (end_chars > limit) {
         z_fail("TEXTFAIL", "text record exceeds the text length");
     }
-    size_t len = old_len > end ? old_len : end;
-    if (len > limit) {
+    size_t final_chars = old_chars > end_chars ? old_chars : end_chars;
+    if (final_chars > limit) {
         z_fail("TEXTFAIL", "text record exceeds the text length");
     }
-    char *copy = (char *)malloc(len + 1);
+    size_t prefix_bytes = z_utf8_offset(old, at_chars);
+    size_t pad_chars = at_chars > old_chars ? at_chars - old_chars : 0;
+    size_t suffix_start = z_utf8_offset(old, end_chars);
+    size_t suffix_bytes = old_bytes > suffix_start ? old_bytes - suffix_start : 0;
+    size_t total = prefix_bytes + pad_chars + add_bytes + suffix_bytes;
+    char *copy = (char *)malloc(total + 1);
     if (copy == NULL) { z_fail("STORAGE", "out of memory"); }
-    memset(copy, ' ', len);
-    if (old_len > 0) {
-        memcpy(copy, old, old_len);
+    if (prefix_bytes > 0) {
+        memcpy(copy, old, prefix_bytes);
     }
-    memcpy(copy + at, value, add);
-    copy[len] = '\0';
+    if (pad_chars > 0) {
+        memset(copy + prefix_bytes, ' ', pad_chars);
+    }
+    size_t write_at = prefix_bytes + pad_chars;
+    memcpy(copy + write_at, value, add_bytes);
+    if (suffix_bytes > 0) {
+        memcpy(copy + write_at + add_bytes, old + suffix_start, suffix_bytes);
+    }
+    copy[total] = '\0';
     z_text_assign(text, copy, limit);
     free(copy);
-    text->index = (int64_t)end;
+    text->index = (int64_t)end_chars;
 }
 
 static void z_text_write_int(ZText *text, int64_t value, size_t limit) {
@@ -2564,9 +2660,8 @@ static void z_text_write_bool(ZText *text, int value, size_t limit) {
 }
 
 static void z_text_write_char(ZText *text, int value, size_t limit) {
-    char buffer[2];
-    buffer[0] = (char)value;
-    buffer[1] = '\0';
+    char buffer[5];
+    z_utf8_encode(value, buffer);
     z_text_write(text, buffer, limit);
 }
 
@@ -2583,7 +2678,7 @@ static void z_text_write_padded(
     char pad,
     int overflow
 ) {
-    size_t len = strlen(value);
+    size_t len = z_utf8_count(value);
     if (width < 0) {
         z_fail("TEXTFAIL", "negative variable width");
     }
@@ -2601,26 +2696,31 @@ static void z_text_write_padded(
             z_text_write(text, stars, limit);
             free(stars);
         } else if (left) {
-            char *copy = (char *)malloc(target + 1);
+            size_t bytes = z_utf8_offset(value, target);
+            char *copy = (char *)malloc(bytes + 1);
             if (copy == NULL) { z_fail("STORAGE", "out of memory"); }
-            memcpy(copy, value, target);
-            copy[target] = '\0';
+            memcpy(copy, value, bytes);
+            copy[bytes] = '\0';
             z_text_write(text, copy, limit);
             free(copy);
         } else {
-            z_text_write(text, value + (len - target), limit);
+            size_t start = z_utf8_offset(value, len - target);
+            z_text_write(text, value + start, limit);
         }
         return;
     }
-    char *out = (char *)malloc(target + 1);
+    size_t pad_count = target - len;
+    size_t value_bytes = strlen(value);
+    char *out = (char *)malloc(pad_count + value_bytes + 1);
     if (out == NULL) { z_fail("STORAGE", "out of memory"); }
-    memset(out, pad, target);
     if (left) {
-        memcpy(out, value, len);
+        memcpy(out, value, value_bytes);
+        memset(out + value_bytes, pad, pad_count);
     } else {
-        memcpy(out + (target - len), value, len);
+        memset(out, pad, pad_count);
+        memcpy(out + pad_count, value, value_bytes);
     }
-    out[target] = '\0';
+    out[pad_count + value_bytes] = '\0';
     z_text_write(text, out, limit);
     free(out);
 }
@@ -2682,9 +2782,8 @@ void z_text_write_char_format(
     char pad,
     int overflow
 ) {
-    char buffer[2];
-    buffer[0] = (char)value;
-    buffer[1] = '\0';
+    char buffer[5];
+    z_utf8_encode(value, buffer);
     z_text_write_padded(text, buffer, limit, width, left, pad, overflow);
 }
 

@@ -7,9 +7,9 @@ editing codes, and io-control codes work. The LLVM backend also supports string
 values (`CHARS`, `CHARS(n) VARYING`, `WCHARS`, `WBOUNDED...`) and
 `WRITE`/`WRITELINE`.
 
-`WTEXT` currently shares the UTF-8-backed byte-oriented runtime. ASCII data
-matches the interpreter; non-ASCII width and index operations still count bytes
-rather than code points.
+`WTEXT` shares the UTF-8-backed runtime. Assignment length checks, writing,
+padding widths, and text indices are code-point aware. Non-ASCII read
+conversions and some editing/IO codes still operate on UTF-8 bytes.
 
 ## What must be supported
 
@@ -117,8 +117,8 @@ handler-state approach and survives runtime layout changes.
 
 6. **Wide text**
    - `WTEXT(n)` is mapped to the same `%ZText` runtime representation as narrow
-     text. This is correct for ASCII data. Codepoint-aware width/index semantics
-     for non-ASCII wide text remain future work.
+     text. Assignment, writing, padding widths, and indices are UTF-8 code-point
+     aware; read conversions still use byte offsets.
 
 ## Order of work
 
@@ -140,8 +140,9 @@ handler-state approach and survives runtime layout changes.
 5. Associations. **Implemented** for narrow text: `CONNECT`/`DISCONNECT`,
    `GETUSAGE`, `OUTOFFILE`, `GETTEXTACCESS`/`SETTEXTACCESS`, and
    `GETTEXTRECORD`/`SETTEXTRECORD`.
-6. Wide text. **Implemented** for ASCII via the shared UTF-8 text runtime;
-   codepoint-aware non-ASCII width/index handling remains future work.
+6. Wide text. **Implemented** through the shared UTF-8 text runtime, including
+   code-point-aware assignment, writing, padding widths, and indices. Non-ASCII
+   read conversions remain future work.
 
 ## Tests
 

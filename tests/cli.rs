@@ -7503,6 +7503,73 @@ END M;
 }
 
 #[test]
+fn llvm_compiles_utf8_text() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-utf8-text");
+    let package = "llvmutf8text";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  DCL w WTEXT(5);
+  DCL t TEXT(5);
+
+  WRITETEXT(w, W'"héllo");
+  ASSERT w = W'"héllo";
+  SETTEXTINDEX(w, 1);
+  WRITETEXT(w, W'"X");
+  ASSERT w = W'"hXllo";
+  ASSERT GETTEXTINDEX(w) = 0;
+
+  WRITETEXT(t, "héllo");
+  ASSERT t = "héllo";
+  SETTEXTINDEX(t, 1);
+  WRITETEXT(t, "X");
+  ASSERT t = "hXllo";
+
+  WRITELINE("llvm utf8 text ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "llvm utf8 text ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
