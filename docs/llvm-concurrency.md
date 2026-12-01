@@ -223,8 +223,8 @@ A task object owns:
 
 Method calls enqueue a descriptor and return immediately; the worker executes
 them serially. Direct component reads/writes acquire the same lock. `TERMINATE`
-stops the worker after draining or cancelling queued calls according to the
-interpreter behavior.
+and scope-exit destruction cancel queued calls and stop the worker after any
+in-flight call finishes.
 
 Task support depends on the process/event runtime and lands after regions.
 

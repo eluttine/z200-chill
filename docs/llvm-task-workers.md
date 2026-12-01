@@ -13,8 +13,10 @@ the runtime now has long-lived per-object workers with queued jobs.
   the lock across `DELAY`, matching serialized direct-access semantics.
 - Idle workers block on their queue on the cooperative scheduler.
 - Program shutdown stops all workers after draining queued jobs.
-- Still pending: `TERMINATE`-driven worker cancellation and scope-exit worker
-  shutdown for static task objects.
+- `TERMINATE` and scope-exit destruction call `z_task_stop`, which cancels queued
+  jobs and wakes an idle worker so it can exit.
+- A worker currently executing a job finishes that job before observing the stop
+  flag.
 
 ## Target semantics
 
@@ -122,12 +124,11 @@ not be reported as a deadlock while the owning object is alive.
 ## Shutdown and TERMINATE
 
 - `TERMINATE(taskRef)`:
-  - signals the worker to stop,
-  - optionally drains queued jobs according to interpreter semantics,
-  - joins/reaps the worker process,
+  - signals the worker to stop and cancels queued jobs,
+  - lets an in-flight job finish,
   - drops object fields and frees storage.
 - Scope exit for a statically declared task object:
-  - requests worker shutdown,
+  - requests worker shutdown and cancels queued jobs,
   - does not free static storage.
 - Program shutdown:
   - stops all task workers,

@@ -40,8 +40,9 @@ the loop check, matching the interpreter's final-iteration scheduling. All
 a process-step bound for concurrency fixtures). Task objects now use one
 long-lived worker process per object with a FIFO job queue; idle workers block on
 the scheduler, and program shutdown drains queued jobs before stopping workers.
-See [llvm-task-workers.md](llvm-task-workers.md). `TERMINATE`-driven cancellation
-and scope-exit worker shutdown for static task objects remain pending.
+See [llvm-task-workers.md](llvm-task-workers.md). `TERMINATE` and scope-exit
+destruction cancel queued task jobs and stop the worker after any in-flight job
+finishes.
 
 ## Verification baseline
 

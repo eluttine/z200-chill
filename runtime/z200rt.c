@@ -1208,6 +1208,30 @@ void z_task_enqueue(ZTask *task, void (*entry)(void *), const void *env, int64_t
     }
 }
 
+void z_task_stop(void *object) {
+    ZTask *task = z_tasks;
+    while (task != NULL) {
+        if (task->object == object) {
+            task->stopped = 1;
+            ZTaskJob *job = task->head;
+            task->head = NULL;
+            task->tail = NULL;
+            while (job != NULL) {
+                ZTaskJob *next = job->next;
+                free(job->env);
+                free(job);
+                job = next;
+            }
+            if (task->waiting) {
+                task->waiting = 0;
+                z_ready_push(task->worker);
+            }
+            return;
+        }
+        task = task->next;
+    }
+}
+
 void z_task_shutdown_all(void) {
     ZTask *task = z_tasks;
     while (task != NULL) {

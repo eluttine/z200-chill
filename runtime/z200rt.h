@@ -238,6 +238,7 @@ typedef struct ZTask ZTask;
 
 ZTask *z_task_for(void *object);
 void z_task_enqueue(ZTask *task, void (*entry)(void *), const void *env, int64_t env_size);
+void z_task_stop(void *object);
 void z_task_shutdown_all(void);
 
 ZBits z_bits_literal(int64_t len, const char *text);

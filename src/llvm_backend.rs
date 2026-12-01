@@ -296,6 +296,7 @@ pub fn generate(
     out.push_str("declare ptr @z_process_start(ptr, ptr, i64)\n");
     out.push_str("declare ptr @z_task_for(ptr)\n");
     out.push_str("declare void @z_task_enqueue(ptr, ptr, ptr, i64)\n");
+    out.push_str("declare void @z_task_stop(ptr)\n");
     out.push_str("declare void @z_process_stop()\n");
     out.push_str("declare void @z_process_yield()\n");
     out.push_str("declare void @z_event_init(ptr, i64)\n");
@@ -1721,6 +1722,9 @@ fn emit_moreta_drop_functions(out: &mut String, modes: &ModeTable) -> Result<(),
             "define internal void @z200_drop_moreta_{}(ptr %value) {{\n",
             index
         ));
+        if moreta.kind == crate::ast::MoretaKind::Task {
+            out.push_str("  call void @z_task_stop(ptr %value)\n");
+        }
         for (field_index, (_, ty)) in components.iter().enumerate() {
             let ty = llvm_type(ty, modes)?;
             let pointer = format!("%drop_moreta_field_{field_index}");
@@ -9023,7 +9027,11 @@ impl<'a> Generator<'a> {
                 let pointee = arg.ty().as_ref().and_then(Self::ref_target_type);
                 match pointee {
                     Some(LlvmType::Moreta(id)) => {
-                        let name = format!("@z200_dest_moreta_{}", id.0);
+                        let name = if self.modes.moreta_destructor(id).is_some() {
+                            format!("@z200_dest_moreta_{}", id.0)
+                        } else {
+                            format!("@z200_drop_moreta_{}", id.0)
+                        };
                         self.inst(&format!("call void {}(ptr {})", name, pointer.repr));
                     }
                     Some(LlvmType::Ptr) => {

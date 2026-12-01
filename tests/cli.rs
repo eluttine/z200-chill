@@ -6299,6 +6299,80 @@ stderr: {}",
 }
 
 #[test]
+fn llvm_terminates_task_workers() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-task-terminate");
+    let package = "llvmtaskterm";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  SIGNAL done;
+  NEWMODE T = TASK BODY
+    DCL x INT INIT := 0;
+    Set: PROC (n INT);
+      x := n;
+      SEND done;
+    END Set;
+  END T;
+
+  DCL p REF T;
+  DCL got INT;
+  p := ALLOCATE(T);
+  p->.Set(5);
+  RECEIVE CASE
+    (done):
+      got := 1;
+  ESAC;
+  ASSERT got = 1;
+  ASSERT p->.x = 5;
+  TERMINATE(p);
+  WRITELINE("llvm task terminate ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm task terminate ok\n"
+    );
+}
+
+#[test]
 fn llvm_compiles_nested_processes() {
     if !llvm_compiler_available() {
         return;
