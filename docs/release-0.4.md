@@ -37,10 +37,11 @@ and task methods alias event/buffer components to object storage, so waits stay
 visible across method calls and `DELAY` handoffs. `DO WHILE`/`DO FOR` yield at
 the loop check, matching the interpreter's final-iteration scheduling. All
 `tests/run_ok` programs now compile and run under `--llvm` (with virtual time and
-a process-step bound for concurrency fixtures). The persistent worker design remains in
-[llvm-task-workers.md](llvm-task-workers.md). The current 0.3 behavior starts one
-process per task method call; it passes existing tests but is not a real worker
-model and makes task shutdown/`TERMINATE` semantics incomplete.
+a process-step bound for concurrency fixtures). Task objects now use one
+long-lived worker process per object with a FIFO job queue; idle workers block on
+the scheduler, and program shutdown drains queued jobs before stopping workers.
+See [llvm-task-workers.md](llvm-task-workers.md). `TERMINATE`-driven cancellation
+and scope-exit worker shutdown for static task objects remain pending.
 
 ## Verification baseline
 

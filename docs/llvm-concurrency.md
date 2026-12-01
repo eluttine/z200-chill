@@ -5,8 +5,8 @@ Status: **phases 1-3 implemented**. The runtime scheduler, process stacks,
 signals, buffers, targeted sends, `THIS`/`INSTANCE`, `RECEIVE CASE SET`, region
 mutual exclusion, and task-object calls work. `examples/pipeline` runs under
 `--llvm`. Nested `START` works because process bodies do not pump
-synchronously; a persistent task worker and full termination semantics remain. This note defines the runtime and codegen
-model needed to close that gap.
+synchronously; persistent task workers are implemented, while full termination
+semantics remain. This note defines the runtime and codegen model.
 
 The interpreter is the semantic reference. The C backend intentionally stays
 sequential; concurrency is an LLVM-preview feature backed by the shared runtime
@@ -288,9 +288,9 @@ Target fixtures: `signals`, `send_to`, `send_priorities`, `receive_set`,
 
 - region module/object locks. **Implemented** with cooperative per-object locks
   and reentrant acquisition.
-- task workers and direct-access serialization. **Implemented** as async
-  per-call processes serialized by a per-object lock; a persistent worker
-  process is a later refinement.
+- task workers and direct-access serialization. **Implemented** with one
+  long-lived worker process per task object, a FIFO job queue, idle queue
+  blocking on the cooperative scheduler, and serialized direct access.
 
 Target fixtures: `region_mutual_exclusion`, `region_object_modes`,
 `region_repeated_calls`, task fixtures, `examples/pipeline`, and the external

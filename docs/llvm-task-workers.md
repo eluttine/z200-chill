@@ -1,23 +1,20 @@
 # LLVM persistent task worker design
 
-Status: **design only**. The 0.3 LLVM preview implements task-object calls as
-async per-call processes serialized by a per-object lock. This note defines the
-persistent-worker model required for real task shutdown and `TERMINATE`
-semantics.
+Status: **persistent worker implemented**. This note defined the worker model;
+the runtime now has long-lived per-object workers with queued jobs.
 
 ## Current behavior
 
-- Every `object.TaskMethod(args)` packs the object pointer and arguments into an
-  environment and starts a new process.
+- `object.TaskMethod(args)` packs the object pointer and arguments and enqueues a
+  job on the object's worker.
+- The first call lazily starts one worker process for the object.
+- The worker executes jobs serially from a FIFO queue.
 - Direct field access acquires the same per-object lock, and task methods keep
   the lock across `DELAY`, matching serialized direct-access semantics.
-- That process calls the method function, which acquires the per-object lock.
-- Method calls therefore serialize and are FIFO-ish through the scheduler, but:
-  - there is no long-lived worker,
-  - idle workers do not exist,
-  - `TERMINATE` cannot stop a worker,
-  - queued calls are not owned by an object,
-  - static object shutdown does not coordinate with queued work.
+- Idle workers block on their queue on the cooperative scheduler.
+- Program shutdown stops all workers after draining queued jobs.
+- Still pending: `TERMINATE`-driven worker cancellation and scope-exit worker
+  shutdown for static task objects.
 
 ## Target semantics
 
@@ -68,8 +65,8 @@ void   z_task_shutdown_all(void);
   after the job entry returns.
 - The worker blocks on an empty queue. Queue state must integrate with the
   scheduler so an empty worker does not spin.
-- `z_task_stop` marks the task stopped and wakes/drains the worker.
-- `z_runtime_shutdown` calls `z_task_shutdown_all` before the deadlock check.
+- `z_task_shutdown_all` stops workers after queued jobs drain.
+- `z_runtime_shutdown` calls it before the deadlock check.
 
 ## Generated code
 

@@ -294,6 +294,8 @@ pub fn generate(
     out.push_str("declare void @z_runtime_init()\n");
     out.push_str("declare void @z_runtime_shutdown()\n");
     out.push_str("declare ptr @z_process_start(ptr, ptr, i64)\n");
+    out.push_str("declare ptr @z_task_for(ptr)\n");
+    out.push_str("declare void @z_task_enqueue(ptr, ptr, ptr, i64)\n");
     out.push_str("declare void @z_process_stop()\n");
     out.push_str("declare void @z_process_yield()\n");
     out.push_str("declare void @z_event_init(ptr, i64)\n");
@@ -7048,10 +7050,14 @@ impl<'a> Generator<'a> {
                     ));
                     let size = self.temp("task_env_size");
                     self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
-                    let started = self.temp("task_process");
+                    let task = self.temp("task_worker");
                     self.inst(&format!(
-                        "{} = call ptr @z_process_start(ptr {}, ptr {}, i64 {})",
-                        started, sig.symbol, env, size
+                        "{} = call ptr @z_task_for(ptr {})",
+                        task, object_pointer
+                    ));
+                    self.inst(&format!(
+                        "call void @z_task_enqueue(ptr {}, ptr {}, ptr {}, i64 {})",
+                        task, sig.symbol, env, size
                     ));
                     return Ok(Value {
                         repr: "0".to_owned(),

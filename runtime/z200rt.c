@@ -254,6 +254,24 @@ typedef struct ZLockEntry {
 
 static ZLockEntry *z_lock_entries = NULL;
 
+typedef struct ZTaskJob {
+    void (*entry)(void *);
+    void *env;
+    struct ZTaskJob *next;
+} ZTaskJob;
+
+struct ZTask {
+    void *object;
+    ZTaskJob *head;
+    ZTaskJob *tail;
+    ZProcess *worker;
+    int stopped;
+    int waiting;
+    struct ZTask *next;
+};
+
+static ZTask *z_tasks = NULL;
+
 struct ZBufferWaiter {
     ZWaitGroup *group;
     int32_t index;
@@ -1114,6 +1132,94 @@ ZLock *z_region_lock(void *object) {
     return &entry->lock;
 }
 
+static void z_task_worker(void *env) {
+    ZTask *task = *(ZTask **)env;
+    for (;;) {
+        task->waiting = 1;
+        while (task->head == NULL && !task->stopped) {
+            z_wait_process();
+        }
+        task->waiting = 0;
+        if (task->head == NULL) {
+            break;
+        }
+        ZTaskJob *job = task->head;
+        task->head = job->next;
+        if (task->head == NULL) {
+            task->tail = NULL;
+        }
+        job->entry(job->env);
+        free(job->env);
+        free(job);
+    }
+}
+
+ZTask *z_task_for(void *object) {
+    ZTask *task = z_tasks;
+    while (task != NULL) {
+        if (task->object == object) {
+            return task;
+        }
+        task = task->next;
+    }
+    task = (ZTask *)calloc(1, sizeof(ZTask));
+    if (task == NULL) {
+        z_fail("STORAGE", "out of memory creating a task worker");
+    }
+    task->object = object;
+    task->next = z_tasks;
+    z_tasks = task;
+    ZTask **env = (ZTask **)malloc(sizeof(ZTask *));
+    if (env == NULL) {
+        z_fail("STORAGE", "out of memory starting a task worker");
+    }
+    *env = task;
+    task->worker = z_process_start(z_task_worker, env, (int64_t)sizeof(ZTask *));
+    free(env);
+    return task;
+}
+
+void z_task_enqueue(ZTask *task, void (*entry)(void *), const void *env, int64_t env_size) {
+    if (task == NULL || task->stopped) {
+        return;
+    }
+    ZTaskJob *job = (ZTaskJob *)calloc(1, sizeof(ZTaskJob));
+    if (job == NULL) {
+        z_fail("STORAGE", "out of memory queueing a task job");
+    }
+    job->entry = entry;
+    if (env_size > 0 && env != NULL) {
+        job->env = malloc((size_t)env_size);
+        if (job->env == NULL) {
+            z_fail("STORAGE", "out of memory copying task arguments");
+        }
+        memcpy(job->env, env, (size_t)env_size);
+    }
+    if (task->tail == NULL) {
+        task->head = job;
+        task->tail = job;
+    } else {
+        task->tail->next = job;
+        task->tail = job;
+    }
+    if (task->waiting) {
+        task->waiting = 0;
+        z_ready_push(task->worker);
+    }
+}
+
+void z_task_shutdown_all(void) {
+    ZTask *task = z_tasks;
+    while (task != NULL) {
+        task->stopped = 1;
+        if (task->waiting) {
+            task->waiting = 0;
+            z_ready_push(task->worker);
+        }
+        task = task->next;
+    }
+}
+
 void z_lock_enter(ZLock *lock) {
     ZProcess *process = z_current_process;
     if (process == NULL) {
@@ -1375,11 +1481,18 @@ void z_runtime_shutdown(void) {
         return;
     }
     z_drain_ready();
+    z_task_shutdown_all();
+    z_drain_ready();
     if ((z_blocked_processes > 0 || z_blocked_receivers > 0) && !z_step_limit_reached) {
         z_fail("DEADLOCK", "deadlock: no process can continue");
     }
     z_ready_head = NULL;
     z_ready_tail = NULL;
+    while (z_tasks != NULL) {
+        ZTask *task = z_tasks;
+        z_tasks = task->next;
+        free(task);
+    }
     z_main_handlers = NULL;
     z_main_cleanups = NULL;
     z_runtime_initialized = 0;
