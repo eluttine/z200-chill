@@ -7528,6 +7528,8 @@ entry = "src/main.ch"
 M: MODULE
   DCL w WTEXT(5);
   DCL t TEXT(5);
+  DCL r WTEXT(5);
+  DCL n INT;
 
   WRITETEXT(w, W'"héllo");
   ASSERT w = W'"héllo";
@@ -7541,6 +7543,11 @@ M: MODULE
   SETTEXTINDEX(t, 1);
   WRITETEXT(t, "X");
   ASSERT t = "hXllo";
+
+  WRITETEXT(r, W'"é42");
+  SETTEXTINDEX(r, 1);
+  READTEXT(r, "%C", n);
+  ASSERT n = 42;
 
   WRITELINE("llvm utf8 text ok");
 END M;

@@ -8,8 +8,8 @@ values (`CHARS`, `CHARS(n) VARYING`, `WCHARS`, `WBOUNDED...`) and
 `WRITE`/`WRITELINE`.
 
 `WTEXT` shares the UTF-8-backed runtime. Assignment length checks, writing,
-padding widths, and text indices are code-point aware. Non-ASCII read
-conversions and some editing/IO codes still operate on UTF-8 bytes.
+reading, padding widths, editing/IO codes, and text indices are code-point
+aware.
 
 ## What must be supported
 
@@ -117,8 +117,8 @@ handler-state approach and survives runtime layout changes.
 
 6. **Wide text**
    - `WTEXT(n)` is mapped to the same `%ZText` runtime representation as narrow
-     text. Assignment, writing, padding widths, and indices are UTF-8 code-point
-     aware; read conversions still use byte offsets.
+     text. Assignment, writing, reading, padding widths, editing/IO codes, and
+     indices are UTF-8 code-point aware.
 
 ## Order of work
 
@@ -141,8 +141,8 @@ handler-state approach and survives runtime layout changes.
    `GETUSAGE`, `OUTOFFILE`, `GETTEXTACCESS`/`SETTEXTACCESS`, and
    `GETTEXTRECORD`/`SETTEXTRECORD`.
 6. Wide text. **Implemented** through the shared UTF-8 text runtime, including
-   code-point-aware assignment, writing, padding widths, and indices. Non-ASCII
-   read conversions remain future work.
+   code-point-aware assignment, writing, reading, padding widths, editing/IO
+   codes, and indices.
 
 ## Tests
 

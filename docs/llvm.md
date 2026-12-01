@@ -100,8 +100,7 @@ optimized builds are fast again.
   - `=`/`/=` between text locations, and between text and `CHARS`,
   - character ordering/equality comparisons,
   - `WTEXT` uses the UTF-8-backed text runtime with code-point-aware assignment,
-    writing, padding widths, and text indices; non-ASCII read conversions and
-    some editing/IO codes still count bytes,
+    writing, reading, padding widths, editing/IO codes, and text indices,
   - see [llvm-text.md](llvm-text.md) for the remaining text work
 - `BUFFER[(length)] mode` declarations as opaque storage, so buffer-heavy
   declaration modules compile; `SEND`/`RECEIVE` and the concurrency model are
@@ -189,7 +188,6 @@ procedures, and local declaration structure.
 
 - sets beyond scalar set values
 - bit strings longer than 512 bits in the LLVM backend
-- non-ASCII wide-text read conversions and some editing/IO codes (UTF-8 bytes are used)
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
   and slices
 - moreta/module objects, dynamic module dispatch, and cross-package grants beyond
