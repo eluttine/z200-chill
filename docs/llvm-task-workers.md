@@ -17,6 +17,8 @@ the runtime now has long-lived per-object workers with queued jobs.
   jobs and wakes an idle worker so it can exit.
 - A worker currently executing a job finishes that job before observing the stop
   flag.
+- Exited workers remove their task entry from the runtime side table, so object
+  storage can be reused.
 
 ## Target semantics
 

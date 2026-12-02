@@ -1141,7 +1141,15 @@ static void z_task_worker(void *env) {
         }
         task->waiting = 0;
         if (task->head == NULL) {
-            break;
+            ZTask **link = &z_tasks;
+            while (*link != NULL && *link != task) {
+                link = &(*link)->next;
+            }
+            if (*link == task) {
+                *link = task->next;
+            }
+            free(task);
+            return;
         }
         ZTaskJob *job = task->head;
         task->head = job->next;
