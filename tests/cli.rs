@@ -7730,6 +7730,7 @@ fn llvm_run_fail_diagnostics() {
         "access_write_only_read",
         "float_division_zero",
         "out_param_unassigned",
+        "undefined_field",
         "terminate_null",
         "unhandled_cause",
     ] {

@@ -245,6 +245,7 @@ struct Generator<'a> {
     moreta_methods: &'a HashMap<crate::lexer::Span, String>,
     task_calls: &'a HashMap<(crate::types::MoretaId, String), TaskCallSig>,
     missing_outs: &'a HashMap<(usize, String), Vec<String>>,
+    undefined_globals: &'a HashSet<(usize, String)>,
     moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
     self_symbol: Option<String>,
     self_mode: Option<crate::types::MoretaId>,
@@ -881,6 +882,39 @@ pub fn generate(
     }
     out.push('\n');
 
+    let mut undefined_globals = HashSet::new();
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            let Declaration::Var(vars) = declaration else {
+                continue;
+            };
+            for var in vars {
+                let resolved = check
+                    .types
+                    .get(&var.span)
+                    .copied()
+                    .map(Ok)
+                    .unwrap_or_else(|| resolve_mode(&var.mode, module_modes, *index))?;
+                if matches!(resolved, Type::Struct(_))
+                    && var.init.is_none()
+                    && !lowered
+                        .bodies
+                        .values()
+                        .any(|body| stmts_assign_name(body.as_slice(), &var.name))
+                    && !lowered.exprs.values().any(|expr| {
+                        matches!(
+                            expr.as_ref(),
+                            ir::Expr::AddressOf { target, .. }
+                                if assign_target_name(target) == Some(var.name.as_str())
+                        )
+                    })
+                {
+                    undefined_globals.insert((*index, var.name.clone()));
+                }
+            }
+        }
+    }
+
     let mut missing_outs = HashMap::new();
     for (index, module) in &modules {
         for declaration in &module.declarations {
@@ -924,6 +958,7 @@ pub fn generate(
                     moreta_methods: &moreta_methods,
                     task_calls: &task_calls,
                     missing_outs: &missing_outs,
+                    undefined_globals: &undefined_globals,
                     moreta_sigs: &moreta_sigs,
                     self_symbol: None,
                     self_mode: None,
@@ -990,6 +1025,7 @@ pub fn generate(
                 moreta_methods: &moreta_methods,
                 task_calls: &task_calls,
                 missing_outs: &missing_outs,
+                undefined_globals: &undefined_globals,
                 moreta_sigs: &moreta_sigs,
                 self_symbol: None,
                 self_mode: None,
@@ -1043,6 +1079,7 @@ pub fn generate(
             moreta_methods: &moreta_methods,
             task_calls: &task_calls,
             missing_outs: &missing_outs,
+            undefined_globals: &undefined_globals,
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
             self_mode: None,
@@ -1124,6 +1161,7 @@ pub fn generate(
             moreta_methods: &moreta_methods,
             task_calls: &task_calls,
             missing_outs: &missing_outs,
+            undefined_globals: &undefined_globals,
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
             self_mode: None,
@@ -5379,6 +5417,7 @@ impl<'a> Generator<'a> {
     ) -> Result<(String, LlvmType), String> {
         match base {
             ir::Expr::Name { name, .. } => {
+                self.check_defined_name(name)?;
                 let location = self.location(name)?;
                 self.field_pointer_from(location.symbol, location.ty, field)
             }
@@ -9306,6 +9345,19 @@ impl<'a> Generator<'a> {
         }
     }
 
+    fn check_defined_name(&mut self, name: &str) -> Result<(), String> {
+        if self.globals.get(&(self.module, name.to_owned())).is_some()
+            && self
+                .undefined_globals
+                .contains(&(self.module, name.to_owned()))
+        {
+            let code = self.string_constant("UNDEFINED");
+            let message = self.string_constant("undefined value");
+            self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+        }
+        Ok(())
+    }
+
     fn load_name(&mut self, name: &str) -> Result<Value, String> {
         let local = self.find_local(name).or_else(|| {
             self.globals
@@ -9317,6 +9369,7 @@ impl<'a> Generator<'a> {
                 })
         });
         if let Some(local) = local {
+            self.check_defined_name(name)?;
             if local.ty.is_array() || matches!(local.ty, LlvmType::Text { .. } | LlvmType::PowerSet)
             {
                 return Ok(Value {
