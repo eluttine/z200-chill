@@ -235,6 +235,7 @@ typedef struct {
 } ZBits;
 
 void z_check_bounded_string(const char *value, int64_t length, int wide, int varying);
+void z_check_text_string(const char *value, int64_t length, int wide);
 void z_check_bounded_bits(ZBits value, int64_t length, int varying);
 
 typedef struct ZTask ZTask;

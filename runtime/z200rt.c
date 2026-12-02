@@ -1583,6 +1583,22 @@ void z_check_bounded_string(const char *value, int64_t length, int wide, int var
     }
 }
 
+void z_check_text_string(const char *value, int64_t length, int wide) {
+    size_t actual = z_utf8_count(value);
+    if (actual > (size_t)length) {
+        char message[160];
+        snprintf(
+            message,
+            sizeof(message),
+            "text length %zu does not fit %s(%lld)",
+            actual,
+            wide ? "WTEXT" : "TEXT",
+            (long long)length
+        );
+        z_fail("TEXTFAIL", message);
+    }
+}
+
 void z_check_bounded_bits(ZBits value, int64_t length, int varying) {
     int fits = varying ? value.len <= length : value.len == length;
     if (!fits) {

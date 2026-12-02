@@ -40,8 +40,8 @@ the loop check, matching the interpreter's final-iteration scheduling. All
 a process-step bound for concurrency fixtures). Task objects now use one
 long-lived worker process per object with a FIFO job queue; idle workers block on
 the scheduler, and program shutdown drains queued jobs before stopping workers.
-Fixed/varying `CHARS`, `WCHARS`, and `BOOLS` length checks now fail at runtime
-like the interpreter.
+Fixed/varying `CHARS`, `WCHARS`, `TEXT`, `WTEXT`, and `BOOLS` length checks now
+fail at runtime with interpreter-style diagnostics.
 See [llvm-task-workers.md](llvm-task-workers.md). `TERMINATE` and scope-exit
 destruction cancel queued task jobs and stop the worker after any in-flight job
 finishes.

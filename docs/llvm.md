@@ -84,6 +84,7 @@ optimized builds are fast again.
 - `WRITE` / `WRITELINE` for string, integer, boolean, character, float, and
   text-location values
 - `TEXT(n)` and `WTEXT(n)` locations:
+  - text length checks with `TEXT`/`WTEXT` diagnostics,
   - module and local storage, initialization, and cleanup,
   - assignment from `CHARS`/`CHARS(n) VARYING` values,
   - text-to-text copy assignment,

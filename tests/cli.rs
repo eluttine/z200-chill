@@ -7676,6 +7676,16 @@ fn llvm_bounded_modes_fail_cleanly() {
             "M: MODULE\n  DCL s WCHARS(2) INIT := W'\"abc\";\nEND M;\n",
             "does not fit WCHARS(2)",
         ),
+        (
+            "text",
+            "M: MODULE\n  DCL s TEXT(2) INIT := \"abc\";\nEND M;\n",
+            "does not fit TEXT(2)",
+        ),
+        (
+            "wtext",
+            "M: MODULE\n  DCL s WTEXT(2) INIT := W'\"abc\";\nEND M;\n",
+            "does not fit WTEXT(2)",
+        ),
     ];
     for (name, source, expected) in cases {
         let dir = TempDir::new(&format!("z200c-llvm-bound-{name}"));

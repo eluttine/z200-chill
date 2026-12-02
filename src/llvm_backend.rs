@@ -44,6 +44,7 @@ impl ArrayElement {
 #[derive(Debug, Clone, Copy)]
 enum BoundKind {
     String,
+    Text,
     Bits,
 }
 
@@ -74,6 +75,12 @@ fn bound_info(ty: &Type) -> Option<BoundInfo> {
             length: *length,
             varying: *varying,
             wide: false,
+        }),
+        Type::Text { length, wide, .. } => Some(BoundInfo {
+            kind: BoundKind::Text,
+            length: *length,
+            varying: true,
+            wide: *wide,
         }),
         _ => None,
     }
@@ -368,6 +375,7 @@ pub fn generate(
     out.push_str("declare i64 @z_mod(i64, i64)\n");
     out.push_str("declare i64 @z_neg(i64)\n");
     out.push_str("declare void @z_check_bounded_string(ptr, i64, i32, i32)\n");
+    out.push_str("declare void @z_check_text_string(ptr, i64, i32)\n");
     out.push_str("declare void @z_check_bounded_bits(ptr byval(%ZBits) align 8, i64, i32)\n");
     out.push_str("declare %ZBits @z_bits_literal(i64, ptr)\n");
     out.push_str("declare %ZBits @z_bits_not(ptr byval(%ZBits) align 8)\n");
@@ -2227,6 +2235,7 @@ impl<'a> Generator<'a> {
                     self.string_assign(&global.symbol, &value.repr);
                 } else if let LlvmType::Text { length, .. } = global.ty {
                     let value = self.expr(&expr)?;
+                    self.check_bound(&value, global.bound)?;
                     let symbol = global.symbol.clone();
                     self.text_assign(&symbol, length, &value)?;
                 } else if matches!(global.ty, LlvmType::PowerSet) {
@@ -3278,6 +3287,7 @@ impl<'a> Generator<'a> {
                         self.string_assign(&symbol, &value.repr);
                     } else if let LlvmType::Text { length, .. } = ty {
                         let value = self.expr(&expr)?;
+                        self.check_bound(&value, bound_info(&resolved))?;
                         self.text_assign(&symbol, length, &value)?;
                     } else if matches!(ty, LlvmType::PowerSet) {
                         let value = self.expr(&expr)?;
@@ -4012,6 +4022,7 @@ impl<'a> Generator<'a> {
                         );
                     }
                     let value = self.expr(value)?;
+                    self.check_bound(&value, local.bound)?;
                     self.text_assign(&local.symbol, length, &value)?;
                     return Ok(());
                 }
@@ -9280,6 +9291,14 @@ impl<'a> Generator<'a> {
                     bound.length,
                     i32::from(bound.wide),
                     i32::from(bound.varying)
+                ));
+            }
+            BoundKind::Text => {
+                self.inst(&format!(
+                    "call void @z_check_text_string(ptr {}, i64 {}, i32 {})",
+                    value.repr,
+                    bound.length,
+                    i32::from(bound.wide)
                 ));
             }
             BoundKind::Bits => {
