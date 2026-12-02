@@ -1563,6 +1563,42 @@ int64_t z_mod(int64_t a, int64_t b) {
     return a % b;
 }
 
+static size_t z_utf8_count(const char *text);
+
+void z_check_bounded_string(const char *value, int64_t length, int wide, int varying) {
+    size_t actual = z_utf8_count(value);
+    int fits = varying ? actual <= (size_t)length : actual == (size_t)length;
+    if (!fits) {
+        char message[160];
+        snprintf(
+            message,
+            sizeof(message),
+            "string length %zu does not fit %s(%lld)%s",
+            actual,
+            wide ? "WCHARS" : "CHARS",
+            (long long)length,
+            varying ? " VARYING" : ""
+        );
+        z_fail("TEXTFAIL", message);
+    }
+}
+
+void z_check_bounded_bits(ZBits value, int64_t length, int varying) {
+    int fits = varying ? value.len <= length : value.len == length;
+    if (!fits) {
+        char message[160];
+        snprintf(
+            message,
+            sizeof(message),
+            "bit string length %lld does not fit BOOLS(%lld)%s",
+            (long long)value.len,
+            (long long)length,
+            varying ? " VARYING" : ""
+        );
+        z_fail("TEXTFAIL", message);
+    }
+}
+
 int64_t z_add(int64_t a, int64_t b) {
     int64_t result;
     if (__builtin_add_overflow(a, b, &result)) { z_fail("OVERFLOW", "integer overflow"); }

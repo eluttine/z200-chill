@@ -61,6 +61,7 @@ optimized builds are fast again.
     strings, text, and powersets, with `TERMINATE` cleanup,
   - `GETSTACK` currently aliases `ALLOCATE`, matching the interpreter,
 - bit strings (`BOOLS`, `BOOLS(n)`, fixed and `VARYING`) up to 512 bits:
+  - fixed and varying length checks,
   - `B'...'`, `O'...'`, and `H'...'` literals,
   - `NOT`, `AND`, `OR`, `XOR`, `//`, equality, and ordering,
   - bit-string arrays,
@@ -188,12 +189,11 @@ procedures, and local declaration structure.
 
 - sets beyond scalar set values
 - bit strings longer than 512 bits in the LLVM backend
-- bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
-  and slices
-- moreta/module objects, dynamic module dispatch, and cross-package grants beyond
-  linked `SEIZE` variables and procedures
-- region/task objects, process stack-overflow diagnostics, and nested `START`
-  from inside a process
+- bounds checks beyond scalar integer overflow, division by zero, `RANGE`,
+  arrays, slices, text records, bounded strings, and bounded bit strings
+- dynamic module dispatch and cross-package grants beyond linked `SEIZE`
+  variables and procedures
+- process stack-overflow diagnostics
   (design: [llvm-concurrency.md](llvm-concurrency.md))
 - generics
 - `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)

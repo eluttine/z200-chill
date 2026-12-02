@@ -7651,6 +7651,61 @@ END M;
 }
 
 #[test]
+fn llvm_bounded_modes_fail_cleanly() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let cases = [
+        (
+            "bits",
+            "M: MODULE\n  DCL s BOOLS(2) INIT := B'101';\nEND M;\n",
+            "does not fit BOOLS(2)",
+        ),
+        (
+            "fixed",
+            "M: MODULE\n  DCL s CHARS(2);\n  s := \"abc\";\nEND M;\n",
+            "does not fit CHARS(2)",
+        ),
+        (
+            "varying",
+            "M: MODULE\n  DCL s CHARS(2) VARYING;\n  s := \"abc\";\nEND M;\n",
+            "does not fit CHARS(2) VARYING",
+        ),
+        (
+            "wide",
+            "M: MODULE\n  DCL s WCHARS(2) INIT := W'\"abc\";\nEND M;\n",
+            "does not fit WCHARS(2)",
+        ),
+    ];
+    for (name, source, expected) in cases {
+        let dir = TempDir::new(&format!("z200c-llvm-bound-{name}"));
+        let package = format!("llvmbound{name}");
+        std::fs::write(
+            dir.join("Chill.toml"),
+            format!("[package]\nname = \"{package}\"\n\n[build]\nentry = \"src/main.ch\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/main.ch"), source).unwrap();
+        let output = z200c()
+            .arg("compile")
+            .arg("--llvm")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{name} compile stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let binary = dir.join(format!("target/z200c/{package}-llvm"));
+        let run = std::process::Command::new(binary).output().unwrap();
+        assert!(!run.status.success(), "{name} unexpectedly succeeded");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains(expected), "{name} stderr: {stderr}");
+    }
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

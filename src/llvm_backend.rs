@@ -41,6 +41,44 @@ impl ArrayElement {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum BoundKind {
+    String,
+    Bits,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BoundInfo {
+    kind: BoundKind,
+    length: usize,
+    varying: bool,
+    wide: bool,
+}
+
+fn bound_info(ty: &Type) -> Option<BoundInfo> {
+    match ty {
+        Type::BoundedString { length, varying } => Some(BoundInfo {
+            kind: BoundKind::String,
+            length: *length,
+            varying: *varying,
+            wide: false,
+        }),
+        Type::WBoundedString { length, varying } => Some(BoundInfo {
+            kind: BoundKind::String,
+            length: *length,
+            varying: *varying,
+            wide: true,
+        }),
+        Type::BoundedBits { length, varying } => Some(BoundInfo {
+            kind: BoundKind::Bits,
+            length: *length,
+            varying: *varying,
+            wide: false,
+        }),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LlvmType {
     I1,
@@ -148,12 +186,14 @@ struct Value {
 struct Local {
     symbol: String,
     ty: LlvmType,
+    bound: Option<BoundInfo>,
 }
 
 #[derive(Debug, Clone)]
 struct Global {
     symbol: String,
     ty: LlvmType,
+    bound: Option<BoundInfo>,
 }
 
 #[derive(Debug, Clone)]
@@ -327,6 +367,8 @@ pub fn generate(
     out.push_str("declare i64 @z_div(i64, i64)\n");
     out.push_str("declare i64 @z_mod(i64, i64)\n");
     out.push_str("declare i64 @z_neg(i64)\n");
+    out.push_str("declare void @z_check_bounded_string(ptr, i64, i32, i32)\n");
+    out.push_str("declare void @z_check_bounded_bits(ptr byval(%ZBits) align 8, i64, i32)\n");
     out.push_str("declare %ZBits @z_bits_literal(i64, ptr)\n");
     out.push_str("declare %ZBits @z_bits_not(ptr byval(%ZBits) align 8)\n");
     out.push_str(
@@ -568,6 +610,7 @@ pub fn generate(
                             Global {
                                 symbol: global_name(*index, &var.name),
                                 ty,
+                                bound: bound_info(&resolved),
                             },
                         );
                     }
@@ -2180,6 +2223,7 @@ impl<'a> Generator<'a> {
                     self.store_array(&global.symbol, global.ty, &expr)?;
                 } else if global.ty == LlvmType::Ptr {
                     let value = self.expr(&expr)?;
+                    self.check_bound(&value, global.bound)?;
                     self.string_assign(&global.symbol, &value.repr);
                 } else if let LlvmType::Text { length, .. } = global.ty {
                     let value = self.expr(&expr)?;
@@ -2203,6 +2247,7 @@ impl<'a> Generator<'a> {
                 } else {
                     let value = self.expr(&expr)?;
                     let converted = self.convert(value, global.ty)?;
+                    self.check_bound(&converted, global.bound)?;
                     let converted = self.check_int_symbol(&global.symbol.clone(), converted)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
@@ -2411,10 +2456,14 @@ impl<'a> Generator<'a> {
                     }
                     _ => {}
                 }
-                self.scopes
-                    .last_mut()
-                    .expect("scope")
-                    .insert(param.name.clone(), Local { symbol, ty: *ty });
+                self.scopes.last_mut().expect("scope").insert(
+                    param.name.clone(),
+                    Local {
+                        symbol,
+                        ty: *ty,
+                        bound: None,
+                    },
+                );
                 continue;
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
@@ -2448,10 +2497,14 @@ impl<'a> Generator<'a> {
                     symbol
                 ));
             }
-            self.scopes
-                .last_mut()
-                .expect("scope")
-                .insert(param.name.clone(), Local { symbol, ty: *ty });
+            self.scopes.last_mut().expect("scope").insert(
+                param.name.clone(),
+                Local {
+                    symbol,
+                    ty: *ty,
+                    bound: None,
+                },
+            );
         }
         self.locals(&proc_def.declarations)?;
         let components = moreta_var_components(id, self.modes);
@@ -2495,6 +2548,7 @@ impl<'a> Generator<'a> {
                     Local {
                         symbol: field.clone(),
                         ty,
+                        bound: None,
                     },
                 );
                 continue;
@@ -2512,10 +2566,14 @@ impl<'a> Generator<'a> {
                 self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, symbol));
             }
-            self.scopes
-                .last_mut()
-                .expect("scope")
-                .insert(component_name.clone(), Local { symbol, ty });
+            self.scopes.last_mut().expect("scope").insert(
+                component_name.clone(),
+                Local {
+                    symbol,
+                    ty,
+                    bound: None,
+                },
+            );
         }
         self.stmts(body.as_slice())?;
         if !self.terminated {
@@ -2616,10 +2674,14 @@ impl<'a> Generator<'a> {
                 self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), pointer));
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, symbol));
                 loc_writebacks.push((symbol.clone(), pointer, *ty));
-                self.scopes
-                    .last_mut()
-                    .expect("scope")
-                    .insert(param.name.clone(), Local { symbol, ty: *ty });
+                self.scopes.last_mut().expect("scope").insert(
+                    param.name.clone(),
+                    Local {
+                        symbol,
+                        ty: *ty,
+                        bound: None,
+                    },
+                );
                 continue;
             }
             if *ty == LlvmType::Ptr {
@@ -2644,10 +2706,14 @@ impl<'a> Generator<'a> {
                     symbol
                 ));
             }
-            self.scopes
-                .last_mut()
-                .expect("scope")
-                .insert(param.name.clone(), Local { symbol, ty: *ty });
+            self.scopes.last_mut().expect("scope").insert(
+                param.name.clone(),
+                Local {
+                    symbol,
+                    ty: *ty,
+                    bound: None,
+                },
+            );
         }
         self.locals(&process.declarations)?;
         if process.handler.is_some() {
@@ -2767,10 +2833,14 @@ impl<'a> Generator<'a> {
                     }
                     _ => {}
                 }
-                self.scopes
-                    .last_mut()
-                    .expect("scope")
-                    .insert(param.name.clone(), Local { symbol, ty: *ty });
+                self.scopes.last_mut().expect("scope").insert(
+                    param.name.clone(),
+                    Local {
+                        symbol,
+                        ty: *ty,
+                        bound: None,
+                    },
+                );
                 continue;
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
@@ -2804,10 +2874,14 @@ impl<'a> Generator<'a> {
                     symbol
                 ));
             }
-            self.scopes
-                .last_mut()
-                .expect("scope")
-                .insert(param.name.clone(), Local { symbol, ty: *ty });
+            self.scopes.last_mut().expect("scope").insert(
+                param.name.clone(),
+                Local {
+                    symbol,
+                    ty: *ty,
+                    bound: None,
+                },
+            );
         }
         self.locals(&proc_def.declarations)?;
         if proc_def.handler.is_some() {
@@ -2946,10 +3020,14 @@ impl<'a> Generator<'a> {
                         "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
                         field, id.0, object, index
                     ));
-                    self.scopes
-                        .last_mut()
-                        .expect("scope")
-                        .insert(name.clone(), Local { symbol: field, ty });
+                    self.scopes.last_mut().expect("scope").insert(
+                        name.clone(),
+                        Local {
+                            symbol: field,
+                            ty,
+                            bound: None,
+                        },
+                    );
                 }
                 pushed_scope = true;
             }
@@ -3032,6 +3110,7 @@ impl<'a> Generator<'a> {
                 Local {
                     symbol: field.clone(),
                     ty,
+                    bound: None,
                 },
             );
             let Some(ast_expr) = self.moreta_inits.get(&(id, name.clone())).cloned() else {
@@ -3184,6 +3263,7 @@ impl<'a> Generator<'a> {
                     Local {
                         symbol: symbol.clone(),
                         ty,
+                        bound: bound_info(&resolved),
                     },
                 );
                 if let Some(init) = &var.init {
@@ -3194,6 +3274,7 @@ impl<'a> Generator<'a> {
                         self.store_array(&symbol, ty, &expr)?;
                     } else if ty == LlvmType::Ptr {
                         let value = self.expr(&expr)?;
+                        self.check_bound(&value, bound_info(&resolved))?;
                         self.string_assign(&symbol, &value.repr);
                     } else if let LlvmType::Text { length, .. } = ty {
                         let value = self.expr(&expr)?;
@@ -3210,6 +3291,7 @@ impl<'a> Generator<'a> {
                     } else {
                         let value = self.expr(&expr)?;
                         let value = self.convert(value, ty)?;
+                        self.check_bound(&value, bound_info(&resolved))?;
                         let value = self.check_int_symbol(&symbol, value)?;
                         self.inst(&format!(
                             "store {} {}, ptr {}",
@@ -3755,7 +3837,11 @@ impl<'a> Generator<'a> {
                     checked, reference.repr
                 ));
                 let target = llvm_type(ty, self.modes)?;
-                if target == LlvmType::Ptr || self.type_owns(target)? {
+                if target == LlvmType::Ptr {
+                    let value = self.expr(value)?;
+                    self.check_bound(&value, bound_info(ty))?;
+                    self.string_assign(&checked, &value.repr);
+                } else if self.type_owns(target)? {
                     self.store_owned_value(&checked, target, value)?;
                 } else {
                     let value = self.expr(value)?;
@@ -3980,6 +4066,7 @@ impl<'a> Generator<'a> {
                 if local.ty == LlvmType::Ptr {
                     if *op == crate::ast::AssignOp::Assign {
                         let value = self.expr(value)?;
+                        self.check_bound(&value, local.bound)?;
                         self.string_assign(&local.symbol, &value.repr);
                         return Ok(());
                     }
@@ -3993,6 +4080,7 @@ impl<'a> Generator<'a> {
                             result, current, value.repr
                         ));
                         let result = self.own_string(result);
+                        self.check_bound(&result, local.bound)?;
                         self.string_assign(&local.symbol, &result.repr);
                         return Ok(());
                     }
@@ -4045,6 +4133,7 @@ impl<'a> Generator<'a> {
                     )?;
                 }
                 let value = self.convert(value, local.ty)?;
+                self.check_bound(&value, local.bound)?;
                 let value = self.check_int_symbol(&local.symbol.clone(), value)?;
                 self.inst(&format!(
                     "store {} {}, ptr {}",
@@ -4534,10 +4623,14 @@ impl<'a> Generator<'a> {
                                 ));
                             }
                         }
-                        self.scopes
-                            .last_mut()
-                            .expect("scope")
-                            .insert(binding.clone(), Local { symbol: local, ty });
+                        self.scopes.last_mut().expect("scope").insert(
+                            binding.clone(),
+                            Local {
+                                symbol: local,
+                                ty,
+                                bound: None,
+                            },
+                        );
                     }
                     self.stmts(&alternative.actions)?;
                     self.scopes.pop();
@@ -5134,6 +5227,7 @@ impl<'a> Generator<'a> {
             .map(|global| Local {
                 symbol: global.symbol.clone(),
                 ty: global.ty,
+                bound: global.bound,
             })
     }
 
@@ -5145,6 +5239,7 @@ impl<'a> Generator<'a> {
                     .map(|global| Local {
                         symbol: global.symbol.clone(),
                         ty: global.ty,
+                        bound: global.bound,
                     })
             })
             .or_else(|| self.imported_global(name))
@@ -6366,6 +6461,7 @@ impl<'a> Generator<'a> {
                     Local {
                         symbol: symbol.clone(),
                         ty: LlvmType::I64,
+                        bound: None,
                     },
                 );
                 self.scopes.push(HashMap::new());
@@ -9075,6 +9171,7 @@ impl<'a> Generator<'a> {
                 .map(|global| Local {
                     symbol: global.symbol.clone(),
                     ty: global.ty,
+                    bound: global.bound,
                 })
         });
         if let Some(local) = local {
@@ -9141,6 +9238,7 @@ impl<'a> Generator<'a> {
                     .map(|global| Local {
                         symbol: global.symbol.clone(),
                         ty: global.ty,
+                        bound: global.bound,
                     })
             })
             .or_else(|| self.imported_global(name))
@@ -9168,6 +9266,33 @@ impl<'a> Generator<'a> {
             }
         }
         Err(format!("llvm backend: unknown procedure `{name}`"))
+    }
+
+    fn check_bound(&mut self, value: &Value, bound: Option<BoundInfo>) -> Result<(), String> {
+        let Some(bound) = bound else {
+            return Ok(());
+        };
+        match bound.kind {
+            BoundKind::String => {
+                self.inst(&format!(
+                    "call void @z_check_bounded_string(ptr {}, i64 {}, i32 {}, i32 {})",
+                    value.repr,
+                    bound.length,
+                    i32::from(bound.wide),
+                    i32::from(bound.varying)
+                ));
+            }
+            BoundKind::Bits => {
+                let slot = self.bits_slot(value)?;
+                self.inst(&format!(
+                    "call void @z_check_bounded_bits(ptr byval(%ZBits) align 8 {}, i64 {}, i32 {})",
+                    slot,
+                    bound.length,
+                    i32::from(bound.varying)
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn bits_slot(&mut self, value: &Value) -> Result<String, String> {
