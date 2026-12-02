@@ -1553,7 +1553,7 @@ stderr: {}",
     let run = std::process::Command::new(binary).output().unwrap();
     assert!(!run.status.success());
     assert!(
-        String::from_utf8_lossy(&run.stderr).contains("UNHANDLED: boom"),
+        String::from_utf8_lossy(&run.stderr).contains("unhandled exception: boom"),
         "stderr: {}",
         String::from_utf8_lossy(&run.stderr)
     );
@@ -4238,7 +4238,7 @@ END M;
     let run = std::process::Command::new(binary).output().unwrap();
     assert!(!run.status.success());
     assert!(
-        String::from_utf8_lossy(&run.stderr).contains("UNHANDLED: boom"),
+        String::from_utf8_lossy(&run.stderr).contains("unhandled exception: boom"),
         "stderr: {}",
         String::from_utf8_lossy(&run.stderr)
     );
@@ -7712,6 +7712,59 @@ fn llvm_bounded_modes_fail_cleanly() {
         assert!(!run.status.success(), "{name} unexpectedly succeeded");
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(stderr.contains(expected), "{name} stderr: {stderr}");
+    }
+}
+
+#[test]
+fn llvm_run_fail_diagnostics() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    for name in [
+        "array_slice_bounds",
+        "association_index_range",
+        "text_access_index_range",
+        "text_access_read_only_write",
+        "text_access_write_only_read",
+        "access_read_only_write",
+        "access_write_only_read",
+        "float_division_zero",
+        "terminate_null",
+        "unhandled_cause",
+    ] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/run_fail")
+            .join(format!("{name}.ch"));
+        let source = std::fs::read_to_string(&fixture).unwrap();
+        let expected = std::fs::read_to_string(fixture.with_extension("error")).unwrap();
+        let dir = TempDir::new(&format!("z200c-llvm-run-fail-{name}"));
+        let package = format!("llvmrunfail{}", name.replace('_', ""));
+        std::fs::write(
+            dir.join("Chill.toml"),
+            format!("[package]\nname = \"{package}\"\n\n[build]\nentry = \"src/main.ch\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/main.ch"), source).unwrap();
+        let output = z200c()
+            .arg("compile")
+            .arg("--llvm")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{name} compile stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let binary = dir.join(format!("target/z200c/{package}-llvm"));
+        let run = std::process::Command::new(binary).output().unwrap();
+        assert!(!run.status.success(), "{name} unexpectedly succeeded");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains(expected.trim()),
+            "{name} expected `{}`, got `{stderr}`",
+            expected.trim()
+        );
     }
 }
 

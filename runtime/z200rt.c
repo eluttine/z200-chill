@@ -177,7 +177,7 @@ void z_throw(const char *name) {
         z_cleanup_run(z_handlers->cleanup);
         longjmp(z_handlers->env, 1);
     }
-    fprintf(stderr, "UNHANDLED: %s\n", name);
+    fprintf(stderr, "unhandled exception: %s\n", name);
     exit(1);
 }
 
@@ -189,6 +189,12 @@ void z_fail(const char *code, const char *message) {
     }
     fprintf(stderr, "%s: %s\n", code, message);
     exit(1);
+}
+
+static void z_fail_record_index(int64_t index) {
+    char message[96];
+    snprintf(message, sizeof(message), "record index `%lld` is out of range", (long long)index);
+    z_fail("RANGEFAIL", message);
 }
 
 typedef struct ZProcess {
@@ -2053,7 +2059,7 @@ ZSlice z_slice_make(
         upper = last;
     }
     if (first > upper || first < low || upper > high) {
-        z_fail("RANGEFAIL", "array slice is outside the array bounds");
+        z_fail("RANGEFAIL", "array slice range is out of bounds");
     }
     ZSlice slice;
     slice.data = (char *)data + (size_t)(first - low) * element_size;
@@ -2398,7 +2404,7 @@ void z_connect_access(
     int64_t position = base;
     if (has_index) {
         if (indexed && (index < low || index > high)) {
-            z_fail("RANGEFAIL", "record index is out of range");
+            z_fail_record_index(index);
         }
         position = base + index - low;
     }
@@ -2441,7 +2447,7 @@ const char *z_read_record(
     }
     int64_t position = has_index ? index : access->position;
     if (access->indexed && (position < low || position > high)) {
-        z_fail("RANGEFAIL", "record index is out of range");
+        z_fail_record_index(position);
     }
     if (position < 0) {
         z_fail("RANGEFAIL", "negative record index");
@@ -2475,7 +2481,7 @@ void z_write_record(
     int64_t position = has_index ? index : access->position;
     if (access->indexed || has_index) {
         if (position < low || position > high) {
-            z_fail("RANGEFAIL", "record index is out of range");
+            z_fail_record_index(position);
         }
         if (position < 0) {
             z_fail("RANGEFAIL", "negative record index");
@@ -2686,14 +2692,14 @@ int z_text_begin_read(
     }
     ZAccess *access = text->access;
     if (access->usage == 1) {
-        z_fail("READFAIL", "access location is write-only");
+        z_fail("READFAIL", "text access location is write-only");
     }
     if (!access->indexed && access->out_of_file) {
         return 0;
     }
     int64_t position = has_index ? index : access->position;
     if (access->indexed && (position < low || position > high)) {
-        z_fail("RANGEFAIL", "record index is out of range");
+        z_fail_record_index(position);
     }
     if (position < 0) {
         z_fail("RANGEFAIL", "negative record index");
@@ -2730,11 +2736,11 @@ void z_text_begin_write(
     }
     ZAccess *access = text->access;
     if (access->usage == 0) {
-        z_fail("WRITEFAIL", "access location is read-only");
+        z_fail("WRITEFAIL", "text access location is read-only");
     }
     int64_t position = has_index ? index : access->position;
     if (access->indexed && (position < low || position > high)) {
-        z_fail("RANGEFAIL", "record index is out of range");
+        z_fail_record_index(position);
     }
     if (position < 0) {
         z_fail("RANGEFAIL", "negative record index");

@@ -374,6 +374,7 @@ pub fn generate(
     out.push_str("declare i64 @z_div(i64, i64)\n");
     out.push_str("declare i64 @z_mod(i64, i64)\n");
     out.push_str("declare i64 @z_neg(i64)\n");
+    out.push_str("declare double @z_fdiv(double, double)\n");
     out.push_str("declare void @z_check_bounded_string(ptr, i64, i32, i32)\n");
     out.push_str("declare void @z_check_text_string(ptr, i64, i32)\n");
     out.push_str("declare void @z_check_bounded_bits(ptr byval(%ZBits) align 8, i64, i32)\n");
@@ -8719,21 +8720,31 @@ impl<'a> Generator<'a> {
                         tmp, function, left.repr, right.repr
                     ));
                 } else {
-                    let instruction = match (ty, op) {
-                        (LlvmType::Double, BinaryOp::Add) => "fadd",
-                        (LlvmType::Double, BinaryOp::Sub) => "fsub",
-                        (LlvmType::Double, BinaryOp::Mul) => "fmul",
-                        (LlvmType::Double, BinaryOp::Div) => "fdiv",
-                        _ => return Err("llvm backend: unsupported arithmetic operands".to_owned()),
-                    };
-                    self.inst(&format!(
-                        "{} = {} {} {}, {}",
-                        tmp,
-                        instruction,
-                        ty.text(),
-                        left.repr,
-                        right.repr
-                    ));
+                    if ty == LlvmType::Double && op == BinaryOp::Div {
+                        self.inst(&format!(
+                            "{} = call double @z_fdiv(double {}, double {})",
+                            tmp, left.repr, right.repr
+                        ));
+                    } else {
+                        let instruction = match (ty, op) {
+                            (LlvmType::Double, BinaryOp::Add) => "fadd",
+                            (LlvmType::Double, BinaryOp::Sub) => "fsub",
+                            (LlvmType::Double, BinaryOp::Mul) => "fmul",
+                            _ => {
+                                return Err(
+                                    "llvm backend: unsupported arithmetic operands".to_owned()
+                                )
+                            }
+                        };
+                        self.inst(&format!(
+                            "{} = {} {} {}, {}",
+                            tmp,
+                            instruction,
+                            ty.text(),
+                            left.repr,
+                            right.repr
+                        ));
+                    }
                 }
                 Ok(Value { repr: tmp, ty })
             }
@@ -9131,6 +9142,15 @@ impl<'a> Generator<'a> {
                 if pointer.ty != LlvmType::Ref {
                     return Err("llvm backend: TERMINATE requires a reference".to_owned());
                 }
+                let checked = self.temp("terminate_checked");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    checked, pointer.repr
+                ));
+                let pointer = Value {
+                    repr: checked,
+                    ty: pointer.ty,
+                };
                 let pointee = arg.ty().as_ref().and_then(Self::ref_target_type);
                 match pointee {
                     Some(LlvmType::Moreta(id)) => {
