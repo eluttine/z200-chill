@@ -43,7 +43,8 @@ the scheduler, and program shutdown drains queued jobs before stopping workers.
 Fixed/varying `CHARS`, `WCHARS`, `TEXT`, `WTEXT`, and `BOOLS` length checks now
 fail at runtime with interpreter-style diagnostics. Float division by zero,
 `TERMINATE` of `NULL`, record-index ranges, text access modes, array-slice
-bounds, and unhandled-exception diagnostics now match the interpreter wording.
+bounds, unassigned `OUT` parameters, and unhandled-exception diagnostics now
+match the interpreter wording.
 See [llvm-task-workers.md](llvm-task-workers.md). `TERMINATE` and scope-exit
 destruction cancel queued task jobs and stop the worker after any in-flight job
 finishes.

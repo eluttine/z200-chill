@@ -244,6 +244,7 @@ struct Generator<'a> {
     in_process: bool,
     moreta_methods: &'a HashMap<crate::lexer::Span, String>,
     task_calls: &'a HashMap<(crate::types::MoretaId, String), TaskCallSig>,
+    missing_outs: &'a HashMap<(usize, String), Vec<String>>,
     moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
     self_symbol: Option<String>,
     self_mode: Option<crate::types::MoretaId>,
@@ -880,6 +881,28 @@ pub fn generate(
     }
     out.push('\n');
 
+    let mut missing_outs = HashMap::new();
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            let Declaration::Proc(proc_def) = declaration else {
+                continue;
+            };
+            let Some(body) = lowered.bodies.get(proc_def.span) else {
+                continue;
+            };
+            let missing = proc_def
+                .params
+                .iter()
+                .filter(|param| param.passing == Passing::Out)
+                .filter(|param| !stmts_assign_name(body.as_slice(), &param.name))
+                .map(|param| param.name.clone())
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                missing_outs.insert((*index, proc_def.name.clone()), missing);
+            }
+        }
+    }
+
     for (index, module) in &modules {
         for declaration in &module.declarations {
             if let Declaration::Proc(proc_def) = declaration {
@@ -900,6 +923,7 @@ pub fn generate(
                     in_process: false,
                     moreta_methods: &moreta_methods,
                     task_calls: &task_calls,
+                    missing_outs: &missing_outs,
                     moreta_sigs: &moreta_sigs,
                     self_symbol: None,
                     self_mode: None,
@@ -965,6 +989,7 @@ pub fn generate(
                 in_process: false,
                 moreta_methods: &moreta_methods,
                 task_calls: &task_calls,
+                missing_outs: &missing_outs,
                 moreta_sigs: &moreta_sigs,
                 self_symbol: None,
                 self_mode: None,
@@ -1017,6 +1042,7 @@ pub fn generate(
             in_process: false,
             moreta_methods: &moreta_methods,
             task_calls: &task_calls,
+            missing_outs: &missing_outs,
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
             self_mode: None,
@@ -1097,6 +1123,7 @@ pub fn generate(
             in_process: false,
             moreta_methods: &moreta_methods,
             task_calls: &task_calls,
+            missing_outs: &missing_outs,
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
             self_mode: None,
@@ -1560,6 +1587,74 @@ fn collect_mode_defs_ast<'a>(
             }
         }
     }
+}
+
+fn assign_target_name(target: &ir::AssignTarget) -> Option<&str> {
+    match target {
+        ir::AssignTarget::Var(name) => Some(name),
+        ir::AssignTarget::Field { root, .. } => Some(root),
+        ir::AssignTarget::Index { name, .. }
+        | ir::AssignTarget::Slice { name, .. }
+        | ir::AssignTarget::SliceDynamic { name, .. }
+        | ir::AssignTarget::MultiSlice { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
+fn stmts_assign_name(stmts: &[Stmt], name: &str) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Assign { target, .. } => assign_target_name(target) == Some(name),
+        Stmt::If {
+            branches,
+            else_actions,
+            ..
+        } => {
+            branches
+                .iter()
+                .any(|branch| stmts_assign_name(&branch.body, name))
+                || else_actions
+                    .as_ref()
+                    .is_some_and(|actions| stmts_assign_name(actions, name))
+        }
+        Stmt::Do { body, .. } => stmts_assign_name(body, name),
+        Stmt::Case {
+            alternatives,
+            else_actions,
+            ..
+        } => {
+            alternatives
+                .iter()
+                .any(|alternative| stmts_assign_name(&alternative.body, name))
+                || else_actions
+                    .as_ref()
+                    .is_some_and(|actions| stmts_assign_name(actions, name))
+        }
+        Stmt::Timing { body, timeout, .. } => {
+            stmts_assign_name(body, name) || stmts_assign_name(timeout, name)
+        }
+        Stmt::Cycle { body, .. } => stmts_assign_name(body, name),
+        Stmt::Labelled { action, .. } => stmts_assign_name(std::slice::from_ref(action), name),
+        Stmt::Begin { actions, .. } | Stmt::Module { actions, .. } => {
+            stmts_assign_name(actions, name)
+        }
+        Stmt::Handled { action, .. } => stmts_assign_name(std::slice::from_ref(action), name),
+        Stmt::ReceiveCase {
+            alternatives,
+            else_actions,
+            ..
+        } => {
+            alternatives
+                .iter()
+                .any(|alternative| stmts_assign_name(&alternative.actions, name))
+                || else_actions
+                    .as_ref()
+                    .is_some_and(|actions| stmts_assign_name(actions, name))
+        }
+        Stmt::DelayCase { alternatives, .. } => alternatives
+            .iter()
+            .any(|alternative| stmts_assign_name(&alternative.actions, name)),
+        _ => false,
+    })
 }
 
 fn collect_mode_proc_types(
@@ -8815,6 +8910,22 @@ impl<'a> Generator<'a> {
         let sig = self.resolve_proc(name)?;
         if sig.params.len() != args.len() {
             return Err("llvm backend: procedure argument count mismatch".to_owned());
+        }
+        if let Some(missing) = self
+            .missing_outs
+            .get(&(self.module, name.to_owned()))
+            .cloned()
+        {
+            for parameter in missing {
+                let code = self.string_constant("OUTFAIL");
+                let message =
+                    self.string_constant(&format!("OUT parameter `{parameter}` was not assigned"));
+                self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+            }
+            return Ok(Value {
+                repr: "0".to_owned(),
+                ty: LlvmType::I64,
+            });
         }
         let result_slot = match sig.result {
             Some(result @ LlvmType::PowerSet) => {
