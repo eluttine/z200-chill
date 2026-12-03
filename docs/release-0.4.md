@@ -1,5 +1,7 @@
 # 0.4 development plan
 
+Status: **complete**. Release checklist: [release-0.4.0.md](release-0.4.0.md).
+
 Branch: `0.4-dev`
 
 Release focus: hardening the LLVM concurrency preview and closing the remaining
