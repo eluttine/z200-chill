@@ -24,6 +24,7 @@ user-facing language features are required for this cycle.
   - `src/llvm_backend/declarations.rs`
   - `src/llvm_backend/expr.rs`
   - `src/llvm_backend/stmt.rs`
+  - `src/llvm_backend/moreta.rs`
 - Interpreter split:
   - `src/interp/expr.rs` (`eval_ir`)
   - `src/interp/stmt.rs` (`exec_stmts`)
@@ -31,9 +32,8 @@ user-facing language features are required for this cycle.
 ## Remaining refactors
 
 1. Migrate more simple `tests/cli.rs` tests to `Package`.
-2. Extract LLVM moreta/task codegen helpers into `src/llvm_backend/moreta.rs`.
-3. Organize `runtime/z200rt.c` into clearer sections and shared message helpers.
-4. Reduce remaining duplicated backend type/ownership mapping.
+2. Organize `runtime/z200rt.c` into clearer sections and shared message helpers.
+3. Reduce remaining duplicated backend type/ownership mapping.
 
 ## Semantic hardening candidates
 
