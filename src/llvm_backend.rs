@@ -1499,52 +1499,15 @@ fn collect_stmt_types(
 }
 
 fn collect_timing_spans(stmts: &[Stmt], out: &mut Vec<crate::lexer::Span>) {
-    for stmt in stmts {
-        match stmt {
-            Stmt::Timing {
-                body,
-                timeout,
-                span,
-                ..
-            } => {
-                out.push(*span);
-                collect_timing_spans(body, out);
-                collect_timing_spans(timeout, out);
+    struct Visitor<'a>(&'a mut Vec<crate::lexer::Span>);
+    impl ir::StmtVisitor for Visitor<'_> {
+        fn visit_stmt(&mut self, stmt: &Stmt) {
+            if let Stmt::Timing { span, .. } = stmt {
+                self.0.push(*span);
             }
-            Stmt::Cycle { body, .. } => collect_timing_spans(body, out),
-            Stmt::Begin { actions, .. } => collect_timing_spans(actions, out),
-            Stmt::If {
-                branches,
-                else_actions,
-                ..
-            } => {
-                for branch in branches {
-                    collect_timing_spans(&branch.body, out);
-                }
-                if let Some(actions) = else_actions {
-                    collect_timing_spans(actions, out);
-                }
-            }
-            Stmt::Do { body, .. } => collect_timing_spans(body, out),
-            Stmt::Case {
-                alternatives,
-                else_actions,
-                ..
-            } => {
-                for alternative in alternatives {
-                    collect_timing_spans(&alternative.body, out);
-                }
-                if let Some(actions) = else_actions {
-                    collect_timing_spans(actions, out);
-                }
-            }
-            Stmt::Labelled { action, .. } | Stmt::Handled { action, .. } => {
-                collect_timing_spans(std::slice::from_ref(action.as_ref()), out);
-            }
-            Stmt::Module { actions, .. } => collect_timing_spans(actions, out),
-            _ => {}
         }
     }
+    ir::walk_stmts(stmts, &mut Visitor(out));
 }
 
 /// The body table keys a handled `BEGIN` block by the block span, not by the
@@ -1557,56 +1520,17 @@ fn handler_key(stmt: &Stmt, span: crate::lexer::Span) -> crate::lexer::Span {
 }
 
 fn collect_handler_spans(stmts: &[Stmt], out: &mut Vec<crate::lexer::Span>) {
-    for stmt in stmts {
-        match stmt {
-            Stmt::Begin { actions, .. } => collect_handler_spans(actions, out),
-            Stmt::If {
-                branches,
-                else_actions,
-                ..
-            } => {
-                for branch in branches {
-                    collect_handler_spans(&branch.body, out);
-                }
-                if let Some(actions) = else_actions {
-                    collect_handler_spans(actions, out);
-                }
+    struct Visitor<'a>(&'a mut Vec<crate::lexer::Span>);
+    impl ir::StmtVisitor for Visitor<'_> {
+        fn visit_stmt(&mut self, stmt: &Stmt) {
+            match stmt {
+                Stmt::Handled { action, span } => self.0.push(handler_key(action, *span)),
+                Stmt::Timing { span, .. } => self.0.push(*span),
+                _ => {}
             }
-            Stmt::Do { body, .. } => collect_handler_spans(body, out),
-            Stmt::Case {
-                alternatives,
-                else_actions,
-                ..
-            } => {
-                for alternative in alternatives {
-                    collect_handler_spans(&alternative.body, out);
-                }
-                if let Some(actions) = else_actions {
-                    collect_handler_spans(actions, out);
-                }
-            }
-            Stmt::Labelled { action, .. } => {
-                collect_handler_spans(std::slice::from_ref(action.as_ref()), out);
-            }
-            Stmt::Handled { action, span } => {
-                out.push(handler_key(action, *span));
-                collect_handler_spans(std::slice::from_ref(action.as_ref()), out);
-            }
-            Stmt::Timing {
-                body,
-                timeout,
-                span,
-                ..
-            } => {
-                out.push(*span);
-                collect_handler_spans(body, out);
-                collect_handler_spans(timeout, out);
-            }
-            Stmt::Cycle { body, .. } => collect_handler_spans(body, out),
-            Stmt::Module { actions, .. } => collect_handler_spans(actions, out),
-            _ => {}
         }
     }
+    ir::walk_stmts(stmts, &mut Visitor(out));
 }
 
 fn collect_mode_defs(
@@ -1685,59 +1609,22 @@ fn assign_target_name(target: &ir::AssignTarget) -> Option<&str> {
 }
 
 fn stmts_assign_name(stmts: &[Stmt], name: &str) -> bool {
-    stmts.iter().any(|stmt| match stmt {
-        Stmt::Assign { target, .. } => assign_target_name(target) == Some(name),
-        Stmt::If {
-            branches,
-            else_actions,
-            ..
-        } => {
-            branches
-                .iter()
-                .any(|branch| stmts_assign_name(&branch.body, name))
-                || else_actions
-                    .as_ref()
-                    .is_some_and(|actions| stmts_assign_name(actions, name))
+    struct Visitor<'a> {
+        name: &'a str,
+        found: bool,
+    }
+    impl ir::StmtVisitor for Visitor<'_> {
+        fn visit_stmt(&mut self, stmt: &Stmt) {
+            if let Stmt::Assign { target, .. } = stmt {
+                if assign_target_name(target) == Some(self.name) {
+                    self.found = true;
+                }
+            }
         }
-        Stmt::Do { body, .. } => stmts_assign_name(body, name),
-        Stmt::Case {
-            alternatives,
-            else_actions,
-            ..
-        } => {
-            alternatives
-                .iter()
-                .any(|alternative| stmts_assign_name(&alternative.body, name))
-                || else_actions
-                    .as_ref()
-                    .is_some_and(|actions| stmts_assign_name(actions, name))
-        }
-        Stmt::Timing { body, timeout, .. } => {
-            stmts_assign_name(body, name) || stmts_assign_name(timeout, name)
-        }
-        Stmt::Cycle { body, .. } => stmts_assign_name(body, name),
-        Stmt::Labelled { action, .. } => stmts_assign_name(std::slice::from_ref(action), name),
-        Stmt::Begin { actions, .. } | Stmt::Module { actions, .. } => {
-            stmts_assign_name(actions, name)
-        }
-        Stmt::Handled { action, .. } => stmts_assign_name(std::slice::from_ref(action), name),
-        Stmt::ReceiveCase {
-            alternatives,
-            else_actions,
-            ..
-        } => {
-            alternatives
-                .iter()
-                .any(|alternative| stmts_assign_name(&alternative.actions, name))
-                || else_actions
-                    .as_ref()
-                    .is_some_and(|actions| stmts_assign_name(actions, name))
-        }
-        Stmt::DelayCase { alternatives, .. } => alternatives
-            .iter()
-            .any(|alternative| stmts_assign_name(&alternative.actions, name)),
-        _ => false,
-    })
+    }
+    let mut visitor = Visitor { name, found: false };
+    ir::walk_stmts(stmts, &mut visitor);
+    visitor.found
 }
 
 fn collect_mode_proc_types(
