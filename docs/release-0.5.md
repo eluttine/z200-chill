@@ -18,6 +18,8 @@ user-facing language features are required for this cycle.
 - Reusable `Package` test harness in `tests/cli.rs`; newer LLVM tests migrated.
 - LLVM runtime declarations centralized in one constant.
 - `Local`/`Global` constructors replace ad-hoc construction.
+- LLVM ownership classification unified in `declarations.rs`.
+- `runtime/z200rt.c` grouped into explicit sections.
 - Shared `StmtVisitor` / `walk_stmts` in `src/ir.rs` for statement traversals.
 - LLVM backend split:
   - `src/llvm_backend/types.rs`
@@ -32,8 +34,8 @@ user-facing language features are required for this cycle.
 ## Remaining refactors
 
 1. Migrate more simple `tests/cli.rs` tests to `Package`.
-2. Organize `runtime/z200rt.c` into clearer sections and shared message helpers.
-3. Reduce remaining duplicated backend type/ownership mapping.
+2. Migrate remaining simple CLI tests incrementally as helpers fit.
+3. Reduce remaining duplicated backend mapping code outside ownership.
 
 ## Semantic hardening candidates
 
