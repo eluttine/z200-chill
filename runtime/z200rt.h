@@ -221,6 +221,7 @@ int64_t z_check_index(int64_t index, int64_t low, int64_t high);
 int64_t z_div(int64_t a, int64_t b);
 double z_fdiv(double a, double b);
 int64_t z_mod(int64_t a, int64_t b);
+int64_t z_pow(int64_t a, int64_t b);
 int64_t z_add(int64_t a, int64_t b);
 int64_t z_sub(int64_t a, int64_t b);
 int64_t z_mul(int64_t a, int64_t b);
@@ -228,6 +229,31 @@ int64_t z_neg(int64_t a);
 int64_t z_check_int(int64_t value, int64_t low, int64_t high);
 int64_t z_check_range(int64_t value, int64_t low, int64_t high);
 void *z_check_ref(const void *pointer);
+typedef struct {
+    int64_t len;
+    uint64_t w0, w1, w2, w3, w4, w5, w6, w7;
+} ZBits;
+
+void z_check_bounded_string(const char *value, int64_t length, int wide, int varying);
+void z_check_text_string(const char *value, int64_t length, int wide);
+void z_check_bounded_bits(ZBits value, int64_t length, int varying);
+
+typedef struct ZTask ZTask;
+
+ZTask *z_task_for(void *object);
+void z_task_enqueue(ZTask *task, void (*entry)(void *), const void *env, int64_t env_size);
+void z_task_stop(void *object);
+void z_task_shutdown_all(void);
+
+ZBits z_bits_literal(int64_t len, const char *text);
+ZBits z_bits_not(ZBits value);
+ZBits z_bits_and(ZBits left, ZBits right);
+ZBits z_bits_or(ZBits left, ZBits right);
+ZBits z_bits_xor(ZBits left, ZBits right);
+ZBits z_bits_concat(ZBits left, ZBits right);
+int z_bits_equal(ZBits left, ZBits right);
+int z_bits_compare(ZBits left, ZBits right);
+
 ZPowerSet z_ps_empty(void);
 void z_ps_assign(ZPowerSet *target, ZPowerSet value);
 void z_ps_drop(ZPowerSet *value);
@@ -511,6 +537,8 @@ typedef struct ZInstance { ZProcess *process; } ZInstance;
 
 void z_runtime_init(void);
 void z_runtime_shutdown(void);
+void z_runtime_terminate(void);
+int z_runtime_terminated_flag(void);
 void z_runtime_pump(void);
 void z_runtime_pump_one(void);
 int64_t z_runtime_now(void);

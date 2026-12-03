@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.4.0
+
+Release focus: hardening the LLVM concurrency preview and closing semantic gaps
+left after 0.3.
+
+### Added
+
+- Persistent task workers: one long-lived worker process per task object, FIFO
+  jobs, serialized direct access, idle queue blocking, and worker reaping.
+- `TERMINATE` and scope-exit task shutdown with queued-job cancellation.
+- Region/task lock waits honor `AFTER`/`AT` timeouts and run enclosing `TIMEOUT`
+  actions.
+- Main-process `STOP` terminates the program, abandons queued work, and skips the
+  shutdown deadlock check.
+- `WTEXT(n)` support with UTF-8 code-point-aware assignment, reading, writing,
+  padding, editing/IO, and text indices.
+- Bit strings up to 512 bits, including multiword `NOT`/`AND`/`OR`/`XOR`,
+  concatenation, equality, and ordering.
+- Arrays of references, `ROW`, untyped `PTR`, and module-mode objects.
+- Integer exponentiation (`**`) with runtime `OVERFLOW` checks.
+- Nested body modules and process `LOC` parameters.
+- Runtime checks for fixed/varying `CHARS`, `WCHARS`, `BOOLS`, `TEXT`, and
+  `WTEXT` lengths.
+- Undefined-read detection for never-written module structure variables.
+- Regression coverage for runtime diagnostics, bounded modes, region timeouts,
+  task termination, and UTF-8 text.
+
+### Fixed
+
+- Region/task event and buffer components are aliased to object storage so waits
+  remain visible across method calls and `DELAY`.
+- LLVM shutdown reports deadlocks for all blocked waiter types.
+- Scheduler yields align with the interpreter for `DO WHILE`/`DO FOR` and
+  consecutive `START` statements.
+- Struct types referenced only by checked method locals or inherited nested
+  modes are emitted.
+- Handled `BEGIN` block declarations are visible to handler actions.
+- `TERMINATE` on module/task objects without destructors uses the drop function.
+- Runtime diagnostics for array slices, record indices, text/access modes, float
+  division by zero, `TERMINATE(NULL)`, unassigned `OUT` parameters, and
+  unhandled exceptions match the interpreter.
+
+### Known limitations
+
+- The C backend remains the default native backend and intentionally stops before
+  moreta and concurrency.
+- LLVM bit strings longer than 512 bits are rejected.
+- Undefined tracking is conservative and covers never-written module structure
+  variables rather than full dataflow.
+- Unassigned `OUT` checking is conservative: it rejects parameters with no
+  assignment anywhere in the body.
+- Interpreter-side region timeout supervision and main-process termination remain
+  deferred; the LLVM backend implements both.
+- The LLVM runtime ABI is internal to this compiler/runtime pair.
+
 ## 0.3.0
 
 ### Added

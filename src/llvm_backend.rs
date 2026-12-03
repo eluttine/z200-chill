@@ -19,6 +19,9 @@ enum ArrayElement {
     Ptr,
     Struct(ModeId),
     PowerSet,
+    Ref,
+    Moreta(crate::types::MoretaId),
+    Bits,
 }
 
 impl ArrayElement {
@@ -31,7 +34,55 @@ impl ArrayElement {
             Self::Ptr => "ptr".to_owned(),
             Self::Struct(id) => format!("%struct.{}", id.0),
             Self::PowerSet => "%ZPowerSet".to_owned(),
+            Self::Ref => "ptr".to_owned(),
+            Self::Moreta(id) => format!("%moreta.{}", id.0),
+            Self::Bits => "%ZBits".to_owned(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BoundKind {
+    String,
+    Text,
+    Bits,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BoundInfo {
+    kind: BoundKind,
+    length: usize,
+    varying: bool,
+    wide: bool,
+}
+
+fn bound_info(ty: &Type) -> Option<BoundInfo> {
+    match ty {
+        Type::BoundedString { length, varying } => Some(BoundInfo {
+            kind: BoundKind::String,
+            length: *length,
+            varying: *varying,
+            wide: false,
+        }),
+        Type::WBoundedString { length, varying } => Some(BoundInfo {
+            kind: BoundKind::String,
+            length: *length,
+            varying: *varying,
+            wide: true,
+        }),
+        Type::BoundedBits { length, varying } => Some(BoundInfo {
+            kind: BoundKind::Bits,
+            length: *length,
+            varying: *varying,
+            wide: false,
+        }),
+        Type::Text { length, wide, .. } => Some(BoundInfo {
+            kind: BoundKind::Text,
+            length: *length,
+            varying: true,
+            wide: *wide,
+        }),
+        _ => None,
     }
 }
 
@@ -65,6 +116,7 @@ enum LlvmType {
         high: i128,
     },
     Moreta(crate::types::MoretaId),
+    Bits,
     Event,
 }
 
@@ -78,6 +130,9 @@ impl ArrayElement {
             Self::Ptr => LlvmType::Ptr,
             Self::Struct(id) => LlvmType::Struct(id),
             Self::PowerSet => LlvmType::PowerSet,
+            Self::Ref => LlvmType::Ref,
+            Self::Moreta(id) => LlvmType::Moreta(id),
+            Self::Bits => LlvmType::Bits,
         }
     }
 }
@@ -100,6 +155,7 @@ impl LlvmType {
             Self::Association => "%ZAssociation".to_owned(),
             Self::Access { .. } => "%ZAccess".to_owned(),
             Self::Moreta(id) => format!("%moreta.{}", id.0),
+            Self::Bits => "%ZBits".to_owned(),
             Self::Event => "%ZEvent".to_owned(),
         }
     }
@@ -137,12 +193,14 @@ struct Value {
 struct Local {
     symbol: String,
     ty: LlvmType,
+    bound: Option<BoundInfo>,
 }
 
 #[derive(Debug, Clone)]
 struct Global {
     symbol: String,
     ty: LlvmType,
+    bound: Option<BoundInfo>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +224,7 @@ struct ProcessSig {
     symbol: String,
     env_type: String,
     params: Vec<LlvmType>,
+    passing: Vec<Passing>,
 }
 
 struct Generator<'a> {
@@ -185,6 +244,8 @@ struct Generator<'a> {
     in_process: bool,
     moreta_methods: &'a HashMap<crate::lexer::Span, String>,
     task_calls: &'a HashMap<(crate::types::MoretaId, String), TaskCallSig>,
+    missing_outs: &'a HashMap<(usize, String), Vec<String>>,
+    undefined_globals: &'a HashSet<(usize, String)>,
     moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
     self_symbol: Option<String>,
     self_mode: Option<crate::types::MoretaId>,
@@ -269,6 +330,7 @@ pub fn generate(
     out.push_str("%ZText = type { ptr, ptr, i64, i64, %ZAccess, ptr }\n");
     out.push_str("%ZPowerSet = type { ptr, i64 }\n");
     out.push_str("%ZAssociation = type { ptr, i32, i32, i32 }\n");
+    out.push_str("%ZBits = type { i64, i64, i64, i64, i64, i64, i64, i64, i64 }\n");
     out.push_str("%ZEvent = type { ptr, i64, i64 }\n");
     out.push_str("%ZSignal = type { ptr, ptr }\n");
     out.push_str("%ZBuffer = type { ptr, ptr, i64, i64, ptr, ptr }\n");
@@ -280,7 +342,12 @@ pub fn generate(
     out.push_str("declare ptr @calloc(i64, i64)\n");
     out.push_str("declare void @z_runtime_init()\n");
     out.push_str("declare void @z_runtime_shutdown()\n");
+    out.push_str("declare void @z_runtime_terminate()\n");
+    out.push_str("declare i32 @z_runtime_terminated_flag()\n");
     out.push_str("declare ptr @z_process_start(ptr, ptr, i64)\n");
+    out.push_str("declare ptr @z_task_for(ptr)\n");
+    out.push_str("declare void @z_task_enqueue(ptr, ptr, ptr, i64)\n");
+    out.push_str("declare void @z_task_stop(ptr)\n");
     out.push_str("declare void @z_process_stop()\n");
     out.push_str("declare void @z_process_yield()\n");
     out.push_str("declare void @z_event_init(ptr, i64)\n");
@@ -311,6 +378,31 @@ pub fn generate(
     out.push_str("declare i64 @z_div(i64, i64)\n");
     out.push_str("declare i64 @z_mod(i64, i64)\n");
     out.push_str("declare i64 @z_neg(i64)\n");
+    out.push_str("declare double @z_fdiv(double, double)\n");
+    out.push_str("declare void @z_check_bounded_string(ptr, i64, i32, i32)\n");
+    out.push_str("declare void @z_check_text_string(ptr, i64, i32)\n");
+    out.push_str("declare void @z_check_bounded_bits(ptr byval(%ZBits) align 8, i64, i32)\n");
+    out.push_str("declare %ZBits @z_bits_literal(i64, ptr)\n");
+    out.push_str("declare %ZBits @z_bits_not(ptr byval(%ZBits) align 8)\n");
+    out.push_str(
+        "declare %ZBits @z_bits_and(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str(
+        "declare %ZBits @z_bits_or(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str(
+        "declare %ZBits @z_bits_xor(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str(
+        "declare %ZBits @z_bits_concat(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str(
+        "declare i32 @z_bits_equal(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str(
+        "declare i32 @z_bits_compare(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
+    );
+    out.push_str("declare i64 @z_pow(i64, i64)\n");
     out.push_str("declare void @z_fail(ptr, ptr)\n");
     out.push_str("declare i64 @z_check_index(i64, i64, i64)\n");
     out.push_str("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n");
@@ -509,6 +601,7 @@ pub fn generate(
                 symbol: format!("@process_{}_{}", module, ident(name)),
                 env_type: format!("%process_env.{}.{}", module, index),
                 params,
+                passing: def.params.iter().map(|param| param.passing).collect(),
             },
         );
     }
@@ -530,6 +623,7 @@ pub fn generate(
                             Global {
                                 symbol: global_name(*index, &var.name),
                                 ty,
+                                bound: bound_info(&resolved),
                             },
                         );
                     }
@@ -585,6 +679,24 @@ pub fn generate(
                 }
             }
         }
+        for declaration in &module.declarations {
+            if let Declaration::Mode(mode_def) = declaration {
+                if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body
+                {
+                    collect_mode_proc_types(
+                        declarations,
+                        *index,
+                        module_modes,
+                        modes,
+                        &lowered,
+                        &mut struct_ids,
+                    )?;
+                }
+            }
+        }
+    }
+    for ty in check.types.values() {
+        collect_type(ty, modes, &mut struct_ids)?;
     }
     let mut struct_list = struct_ids.into_iter().collect::<Vec<_>>();
     struct_list.sort_by_key(|id| id.0);
@@ -772,6 +884,61 @@ pub fn generate(
     }
     out.push('\n');
 
+    let mut undefined_globals = HashSet::new();
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            let Declaration::Var(vars) = declaration else {
+                continue;
+            };
+            for var in vars {
+                let resolved = check
+                    .types
+                    .get(&var.span)
+                    .copied()
+                    .map(Ok)
+                    .unwrap_or_else(|| resolve_mode(&var.mode, module_modes, *index))?;
+                if matches!(resolved, Type::Struct(_))
+                    && var.init.is_none()
+                    && !lowered
+                        .bodies
+                        .values()
+                        .any(|body| stmts_assign_name(body.as_slice(), &var.name))
+                    && !lowered.exprs.values().any(|expr| {
+                        matches!(
+                            expr.as_ref(),
+                            ir::Expr::AddressOf { target, .. }
+                                if assign_target_name(target) == Some(var.name.as_str())
+                        )
+                    })
+                {
+                    undefined_globals.insert((*index, var.name.clone()));
+                }
+            }
+        }
+    }
+
+    let mut missing_outs = HashMap::new();
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            let Declaration::Proc(proc_def) = declaration else {
+                continue;
+            };
+            let Some(body) = lowered.bodies.get(proc_def.span) else {
+                continue;
+            };
+            let missing = proc_def
+                .params
+                .iter()
+                .filter(|param| param.passing == Passing::Out)
+                .filter(|param| !stmts_assign_name(body.as_slice(), &param.name))
+                .map(|param| param.name.clone())
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                missing_outs.insert((*index, proc_def.name.clone()), missing);
+            }
+        }
+    }
+
     for (index, module) in &modules {
         for declaration in &module.declarations {
             if let Declaration::Proc(proc_def) = declaration {
@@ -792,6 +959,8 @@ pub fn generate(
                     in_process: false,
                     moreta_methods: &moreta_methods,
                     task_calls: &task_calls,
+                    missing_outs: &missing_outs,
+                    undefined_globals: &undefined_globals,
                     moreta_sigs: &moreta_sigs,
                     self_symbol: None,
                     self_mode: None,
@@ -857,6 +1026,8 @@ pub fn generate(
                 in_process: false,
                 moreta_methods: &moreta_methods,
                 task_calls: &task_calls,
+                missing_outs: &missing_outs,
+                undefined_globals: &undefined_globals,
                 moreta_sigs: &moreta_sigs,
                 self_symbol: None,
                 self_mode: None,
@@ -909,6 +1080,8 @@ pub fn generate(
             in_process: false,
             moreta_methods: &moreta_methods,
             task_calls: &task_calls,
+            missing_outs: &missing_outs,
+            undefined_globals: &undefined_globals,
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
             self_mode: None,
@@ -989,6 +1162,8 @@ pub fn generate(
             in_process: false,
             moreta_methods: &moreta_methods,
             task_calls: &task_calls,
+            missing_outs: &missing_outs,
+            undefined_globals: &undefined_globals,
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
             self_mode: None,
@@ -1025,10 +1200,33 @@ pub fn generate(
 
     out.push_str("define i32 @main() {\nentry:\n");
     out.push_str("  call void @z_runtime_init()\n");
-    for (index, _) in &modules {
-        out.push_str(&format!("  call void @run_module_{index}()\n"));
+    if modules.is_empty() {
+        out.push_str("  call void @z_runtime_shutdown()\n");
+    } else {
+        out.push_str("  br label %module_run_0\n");
+        for (position, (index, _)) in modules.iter().enumerate() {
+            out.push_str(&format!("module_run_{position}:\n"));
+            out.push_str(&format!("  call void @run_module_{index}()\n"));
+            let terminated = format!("%runtime_terminated_{position}");
+            out.push_str(&format!(
+                "  {} = call i32 @z_runtime_terminated_flag()\n",
+                terminated
+            ));
+            let stop = format!("%runtime_stop_{position}");
+            out.push_str(&format!("  {} = icmp ne i32 {}, 0\n", stop, terminated));
+            let next = if position + 1 < modules.len() {
+                format!("module_run_{}", position + 1)
+            } else {
+                "after_modules".to_owned()
+            };
+            out.push_str(&format!(
+                "  br i1 {}, label %after_modules, label %{}\n",
+                stop, next
+            ));
+        }
+        out.push_str("after_modules:\n");
+        out.push_str("  call void @z_runtime_shutdown()\n");
     }
-    out.push_str("  call void @z_runtime_shutdown()\n");
     for (index, module) in &modules {
         for declaration in &module.declarations {
             let Declaration::Var(vars) = declaration else {
@@ -1454,6 +1652,119 @@ fn collect_mode_defs_ast<'a>(
     }
 }
 
+fn assign_target_name(target: &ir::AssignTarget) -> Option<&str> {
+    match target {
+        ir::AssignTarget::Var(name) => Some(name),
+        ir::AssignTarget::Field { root, .. } => Some(root),
+        ir::AssignTarget::Index { name, .. }
+        | ir::AssignTarget::Slice { name, .. }
+        | ir::AssignTarget::SliceDynamic { name, .. }
+        | ir::AssignTarget::MultiSlice { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
+fn stmts_assign_name(stmts: &[Stmt], name: &str) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Assign { target, .. } => assign_target_name(target) == Some(name),
+        Stmt::If {
+            branches,
+            else_actions,
+            ..
+        } => {
+            branches
+                .iter()
+                .any(|branch| stmts_assign_name(&branch.body, name))
+                || else_actions
+                    .as_ref()
+                    .is_some_and(|actions| stmts_assign_name(actions, name))
+        }
+        Stmt::Do { body, .. } => stmts_assign_name(body, name),
+        Stmt::Case {
+            alternatives,
+            else_actions,
+            ..
+        } => {
+            alternatives
+                .iter()
+                .any(|alternative| stmts_assign_name(&alternative.body, name))
+                || else_actions
+                    .as_ref()
+                    .is_some_and(|actions| stmts_assign_name(actions, name))
+        }
+        Stmt::Timing { body, timeout, .. } => {
+            stmts_assign_name(body, name) || stmts_assign_name(timeout, name)
+        }
+        Stmt::Cycle { body, .. } => stmts_assign_name(body, name),
+        Stmt::Labelled { action, .. } => stmts_assign_name(std::slice::from_ref(action), name),
+        Stmt::Begin { actions, .. } | Stmt::Module { actions, .. } => {
+            stmts_assign_name(actions, name)
+        }
+        Stmt::Handled { action, .. } => stmts_assign_name(std::slice::from_ref(action), name),
+        Stmt::ReceiveCase {
+            alternatives,
+            else_actions,
+            ..
+        } => {
+            alternatives
+                .iter()
+                .any(|alternative| stmts_assign_name(&alternative.actions, name))
+                || else_actions
+                    .as_ref()
+                    .is_some_and(|actions| stmts_assign_name(actions, name))
+        }
+        Stmt::DelayCase { alternatives, .. } => alternatives
+            .iter()
+            .any(|alternative| stmts_assign_name(&alternative.actions, name)),
+        _ => false,
+    })
+}
+
+fn collect_mode_proc_types(
+    declarations: &[Declaration],
+    module: usize,
+    module_modes: &[HashMap<String, Type>],
+    modes: &ModeTable,
+    lowered: &Lowered,
+    out: &mut HashSet<ModeId>,
+) -> Result<(), String> {
+    for declaration in declarations {
+        match declaration {
+            Declaration::Proc(proc_def) => {
+                for param in &proc_def.params {
+                    collect_type(
+                        &resolve_mode(&param.mode, module_modes, module)?,
+                        modes,
+                        out,
+                    )?;
+                }
+                if let Some(mode) = &proc_def.result {
+                    collect_type(&resolve_mode(mode, module_modes, module)?, modes, out)?;
+                }
+                collect_decl_types(&proc_def.declarations, module, module_modes, modes, out)?;
+                if let Some(body) = lowered.bodies.get(proc_def.span) {
+                    collect_stmt_types(&body, module, module_modes, modes, out)?;
+                }
+            }
+            Declaration::Mode(mode_def) => {
+                if let crate::ast::ModeDefinitionBody::Moreta { declarations, .. } = &mode_def.body
+                {
+                    collect_mode_proc_types(
+                        declarations,
+                        module,
+                        module_modes,
+                        modes,
+                        lowered,
+                        out,
+                    )?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn collect_process_defs(
     declarations: &[Declaration],
     module: usize,
@@ -1621,6 +1932,9 @@ fn emit_moreta_drop_functions(out: &mut String, modes: &ModeTable) -> Result<(),
             "define internal void @z200_drop_moreta_{}(ptr %value) {{\n",
             index
         ));
+        if moreta.kind == crate::ast::MoretaKind::Task {
+            out.push_str("  call void @z_task_stop(ptr %value)\n");
+        }
         for (field_index, (_, ty)) in components.iter().enumerate() {
             let ty = llvm_type(ty, modes)?;
             let pointer = format!("%drop_moreta_field_{field_index}");
@@ -1884,22 +2198,20 @@ fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
         }
         Type::Text {
             length,
-            wide: false,
             indexed,
             index,
+            ..
         } => Ok(LlvmType::Text {
             length: *length,
             indexed: *indexed,
             low: index.map(|index| index.low).unwrap_or(0),
             high: index.map(|index| index.high).unwrap_or(0),
         }),
-        Type::Text { wide: true, .. } => {
-            Err("llvm backend: wide text modes are not supported yet".to_owned())
-        }
         Type::PowerSet(_) => Ok(LlvmType::PowerSet),
         Type::Buffer { .. } => Ok(LlvmType::Buffer),
         Type::Instance => Ok(LlvmType::Ref),
         Type::Moreta(id) => Ok(LlvmType::Moreta(*id)),
+        Type::Bits | Type::BoundedBits { .. } => Ok(LlvmType::Bits),
         Type::Event { .. } => Ok(LlvmType::Event),
         Type::Association => Ok(LlvmType::Association),
         Type::Access(access) => Ok(LlvmType::Access {
@@ -1944,6 +2256,9 @@ fn llvm_array_element(ty: Type, _modes: &ModeTable) -> Result<ArrayElement, Stri
         }
         Type::Struct(id) => Ok(ArrayElement::Struct(id)),
         Type::PowerSet(_) => Ok(ArrayElement::PowerSet),
+        Type::Ref(_) | Type::Row(_) | Type::Ptr => Ok(ArrayElement::Ref),
+        Type::Moreta(id) => Ok(ArrayElement::Moreta(id)),
+        Type::Bits | Type::BoundedBits { .. } => Ok(ArrayElement::Bits),
         other => Err(format!(
             "llvm backend: array element mode `{}` is not supported yet",
             other.describe()
@@ -2075,9 +2390,11 @@ impl<'a> Generator<'a> {
                     self.store_array(&global.symbol, global.ty, &expr)?;
                 } else if global.ty == LlvmType::Ptr {
                     let value = self.expr(&expr)?;
+                    self.check_bound(&value, global.bound)?;
                     self.string_assign(&global.symbol, &value.repr);
                 } else if let LlvmType::Text { length, .. } = global.ty {
                     let value = self.expr(&expr)?;
+                    self.check_bound(&value, global.bound)?;
                     let symbol = global.symbol.clone();
                     self.text_assign(&symbol, length, &value)?;
                 } else if matches!(global.ty, LlvmType::PowerSet) {
@@ -2098,6 +2415,7 @@ impl<'a> Generator<'a> {
                 } else {
                     let value = self.expr(&expr)?;
                     let converted = self.convert(value, global.ty)?;
+                    self.check_bound(&converted, global.bound)?;
                     let converted = self.check_int_symbol(&global.symbol.clone(), converted)?;
                     self.inst(&format!(
                         "store {} {}, ptr {}",
@@ -2138,7 +2456,7 @@ impl<'a> Generator<'a> {
                 continue;
             };
             let ty = local.ty;
-            if ty.is_array() {
+            if ty.is_array() || matches!(ty, LlvmType::Event | LlvmType::Buffer) {
                 continue;
             }
             let field = self.temp("commit_field");
@@ -2173,7 +2491,7 @@ impl<'a> Generator<'a> {
                 continue;
             };
             let ty = local.ty;
-            if ty.is_array() {
+            if ty.is_array() || matches!(ty, LlvmType::Event | LlvmType::Buffer) {
                 continue;
             }
             let field = self.temp("reload_field");
@@ -2306,10 +2624,14 @@ impl<'a> Generator<'a> {
                     }
                     _ => {}
                 }
-                self.scopes
-                    .last_mut()
-                    .expect("scope")
-                    .insert(param.name.clone(), Local { symbol, ty: *ty });
+                self.scopes.last_mut().expect("scope").insert(
+                    param.name.clone(),
+                    Local {
+                        symbol,
+                        ty: *ty,
+                        bound: None,
+                    },
+                );
                 continue;
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
@@ -2343,10 +2665,14 @@ impl<'a> Generator<'a> {
                     symbol
                 ));
             }
-            self.scopes
-                .last_mut()
-                .expect("scope")
-                .insert(param.name.clone(), Local { symbol, ty: *ty });
+            self.scopes.last_mut().expect("scope").insert(
+                param.name.clone(),
+                Local {
+                    symbol,
+                    ty: *ty,
+                    bound: None,
+                },
+            );
         }
         self.locals(&proc_def.declarations)?;
         let components = moreta_var_components(id, self.modes);
@@ -2384,12 +2710,13 @@ impl<'a> Generator<'a> {
                 "{} = getelementptr %moreta.{}, ptr %self, i32 0, i32 {}",
                 field, id.0, index
             ));
-            if ty.is_array() {
+            if ty.is_array() || matches!(ty, LlvmType::Event | LlvmType::Buffer) {
                 self.scopes.last_mut().expect("scope").insert(
                     component_name.clone(),
                     Local {
                         symbol: field.clone(),
                         ty,
+                        bound: None,
                     },
                 );
                 continue;
@@ -2407,10 +2734,14 @@ impl<'a> Generator<'a> {
                 self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, symbol));
             }
-            self.scopes
-                .last_mut()
-                .expect("scope")
-                .insert(component_name.clone(), Local { symbol, ty });
+            self.scopes.last_mut().expect("scope").insert(
+                component_name.clone(),
+                Local {
+                    symbol,
+                    ty,
+                    bound: None,
+                },
+            );
         }
         self.stmts(body.as_slice())?;
         if !self.terminated {
@@ -2421,7 +2752,7 @@ impl<'a> Generator<'a> {
         self.line(&format!("{}:", self.return_label));
         for (index, (component_name, component_type)) in components.iter().enumerate() {
             let ty = llvm_type(component_type, self.modes)?;
-            if ty.is_array() {
+            if ty.is_array() || matches!(ty, LlvmType::Event | LlvmType::Buffer) {
                 continue;
             }
             let field = self.temp("self_field");
@@ -2489,7 +2820,14 @@ impl<'a> Generator<'a> {
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
         self.scope_cleanup.push(cleanup.clone());
-        for (index, (param, ty)) in process.params.iter().zip(&sig.params).enumerate() {
+        let mut loc_writebacks: Vec<(String, String, LlvmType)> = Vec::new();
+        for (index, ((param, ty), passing)) in process
+            .params
+            .iter()
+            .zip(&sig.params)
+            .zip(&sig.passing)
+            .enumerate()
+        {
             let field = self.temp("process_arg_field");
             self.inst(&format!(
                 "{} = getelementptr {}, ptr %env, i32 0, i32 {}",
@@ -2497,6 +2835,23 @@ impl<'a> Generator<'a> {
             ));
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
             self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+            if *passing == Passing::Loc {
+                let pointer = self.temp("process_loc_ptr");
+                self.inst(&format!("{} = load ptr, ptr {}", pointer, field));
+                let loaded = self.temp("process_loc_value");
+                self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), pointer));
+                self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, symbol));
+                loc_writebacks.push((symbol.clone(), pointer, *ty));
+                self.scopes.last_mut().expect("scope").insert(
+                    param.name.clone(),
+                    Local {
+                        symbol,
+                        ty: *ty,
+                        bound: None,
+                    },
+                );
+                continue;
+            }
             if *ty == LlvmType::Ptr {
                 self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
                 let loaded = self.temp("process_string");
@@ -2519,10 +2874,14 @@ impl<'a> Generator<'a> {
                     symbol
                 ));
             }
-            self.scopes
-                .last_mut()
-                .expect("scope")
-                .insert(param.name.clone(), Local { symbol, ty: *ty });
+            self.scopes.last_mut().expect("scope").insert(
+                param.name.clone(),
+                Local {
+                    symbol,
+                    ty: *ty,
+                    bound: None,
+                },
+            );
         }
         self.locals(&process.declarations)?;
         if process.handler.is_some() {
@@ -2536,6 +2895,11 @@ impl<'a> Generator<'a> {
         }
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
+        for (symbol, pointer, ty) in &loc_writebacks {
+            let value = self.temp("process_loc_commit");
+            self.inst(&format!("{} = load {}, ptr {}", value, ty.text(), symbol));
+            self.inst(&format!("store {} {}, ptr {}", ty.text(), value, pointer));
+        }
         self.restore_entry_handler();
         self.inst("ret void");
         Ok(format!(
@@ -2637,10 +3001,14 @@ impl<'a> Generator<'a> {
                     }
                     _ => {}
                 }
-                self.scopes
-                    .last_mut()
-                    .expect("scope")
-                    .insert(param.name.clone(), Local { symbol, ty: *ty });
+                self.scopes.last_mut().expect("scope").insert(
+                    param.name.clone(),
+                    Local {
+                        symbol,
+                        ty: *ty,
+                        bound: None,
+                    },
+                );
                 continue;
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
@@ -2674,10 +3042,14 @@ impl<'a> Generator<'a> {
                     symbol
                 ));
             }
-            self.scopes
-                .last_mut()
-                .expect("scope")
-                .insert(param.name.clone(), Local { symbol, ty: *ty });
+            self.scopes.last_mut().expect("scope").insert(
+                param.name.clone(),
+                Local {
+                    symbol,
+                    ty: *ty,
+                    bound: None,
+                },
+            );
         }
         self.locals(&proc_def.declarations)?;
         if proc_def.handler.is_some() {
@@ -2816,10 +3188,14 @@ impl<'a> Generator<'a> {
                         "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
                         field, id.0, object, index
                     ));
-                    self.scopes
-                        .last_mut()
-                        .expect("scope")
-                        .insert(name.clone(), Local { symbol: field, ty });
+                    self.scopes.last_mut().expect("scope").insert(
+                        name.clone(),
+                        Local {
+                            symbol: field,
+                            ty,
+                            bound: None,
+                        },
+                    );
                 }
                 pushed_scope = true;
             }
@@ -2902,6 +3278,7 @@ impl<'a> Generator<'a> {
                 Local {
                     symbol: field.clone(),
                     ty,
+                    bound: None,
                 },
             );
             let Some(ast_expr) = self.moreta_inits.get(&(id, name.clone())).cloned() else {
@@ -3054,6 +3431,7 @@ impl<'a> Generator<'a> {
                     Local {
                         symbol: symbol.clone(),
                         ty,
+                        bound: bound_info(&resolved),
                     },
                 );
                 if let Some(init) = &var.init {
@@ -3064,9 +3442,11 @@ impl<'a> Generator<'a> {
                         self.store_array(&symbol, ty, &expr)?;
                     } else if ty == LlvmType::Ptr {
                         let value = self.expr(&expr)?;
+                        self.check_bound(&value, bound_info(&resolved))?;
                         self.string_assign(&symbol, &value.repr);
                     } else if let LlvmType::Text { length, .. } = ty {
                         let value = self.expr(&expr)?;
+                        self.check_bound(&value, bound_info(&resolved))?;
                         self.text_assign(&symbol, length, &value)?;
                     } else if matches!(ty, LlvmType::PowerSet) {
                         let value = self.expr(&expr)?;
@@ -3080,6 +3460,7 @@ impl<'a> Generator<'a> {
                     } else {
                         let value = self.expr(&expr)?;
                         let value = self.convert(value, ty)?;
+                        self.check_bound(&value, bound_info(&resolved))?;
                         let value = self.check_int_symbol(&symbol, value)?;
                         self.inst(&format!(
                             "store {} {}, ptr {}",
@@ -3181,6 +3562,23 @@ impl<'a> Generator<'a> {
             .get(&key)
             .cloned()
             .ok_or_else(|| "llvm backend: missing handler state".to_owned())?;
+        let begin_block = if body.len() == 1 {
+            if let Stmt::Begin {
+                declarations,
+                actions,
+                ..
+            } = &body[0]
+            {
+                self.scopes.push(HashMap::new());
+                let decl_mark = self.cleanup_mark();
+                self.locals(declarations)?;
+                Some((actions.as_slice(), decl_mark))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mark = self.cleanup_mark();
         self.inst(&format!(
             "call void @z_handler_init(ptr {}, ptr {})",
@@ -3203,7 +3601,11 @@ impl<'a> Generator<'a> {
         self.terminated = true;
 
         self.start_block(&action);
-        self.stmts(body)?;
+        if let Some((actions, _)) = &begin_block {
+            self.stmts(actions)?;
+        } else {
+            self.stmts(body)?;
+        }
         if !self.terminated {
             self.inst(&format!("call void @z_handler_leave(ptr {})", state));
             self.cleanup_run(&mark);
@@ -3275,6 +3677,10 @@ impl<'a> Generator<'a> {
         }
 
         self.start_block(&end);
+        if let Some((_, decl_mark)) = &begin_block {
+            self.cleanup_run(decl_mark);
+            self.scopes.pop();
+        }
         Ok(())
     }
 
@@ -3286,7 +3692,10 @@ impl<'a> Generator<'a> {
             if index > 0
                 && !matches!(
                     stmt,
-                    Stmt::Delay { .. } | Stmt::DelayCase { .. } | Stmt::Timing { .. }
+                    Stmt::Delay { .. }
+                        | Stmt::DelayCase { .. }
+                        | Stmt::Timing { .. }
+                        | Stmt::Start { .. }
                 )
             {
                 self.inst("call void @z_runtime_pump_one()");
@@ -3597,7 +4006,11 @@ impl<'a> Generator<'a> {
                     checked, reference.repr
                 ));
                 let target = llvm_type(ty, self.modes)?;
-                if target == LlvmType::Ptr || self.type_owns(target)? {
+                if target == LlvmType::Ptr {
+                    let value = self.expr(value)?;
+                    self.check_bound(&value, bound_info(ty))?;
+                    self.string_assign(&checked, &value.repr);
+                } else if self.type_owns(target)? {
                     self.store_owned_value(&checked, target, value)?;
                 } else {
                     let value = self.expr(value)?;
@@ -3657,6 +4070,26 @@ impl<'a> Generator<'a> {
                 if current != expected {
                     return Err("llvm backend: field assignment type mismatch".to_owned());
                 }
+                let task_lock = if indices.is_empty() {
+                    let location = self.location(root)?;
+                    if let LlvmType::Moreta(id) = location.ty {
+                        if self.modes.get_moreta(id).kind == crate::ast::MoretaKind::Task {
+                            let lock = self.temp("task_field_lock");
+                            self.inst(&format!(
+                                "{} = call ptr @z_region_lock(ptr {})",
+                                lock, location.symbol
+                            ));
+                            self.inst(&format!("call void @z_lock_enter(ptr {})", lock));
+                            Some(lock)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 if let LlvmType::Text { length, .. } = expected {
                     let value = self.expr(value)?;
                     self.text_assign(&pointer, length, &value)?;
@@ -3681,6 +4114,9 @@ impl<'a> Generator<'a> {
                         value.repr,
                         pointer
                     ));
+                }
+                if let Some(lock) = task_lock {
+                    self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
                 }
             }
             Stmt::Assign {
@@ -3745,6 +4181,7 @@ impl<'a> Generator<'a> {
                         );
                     }
                     let value = self.expr(value)?;
+                    self.check_bound(&value, local.bound)?;
                     self.text_assign(&local.symbol, length, &value)?;
                     return Ok(());
                 }
@@ -3799,6 +4236,7 @@ impl<'a> Generator<'a> {
                 if local.ty == LlvmType::Ptr {
                     if *op == crate::ast::AssignOp::Assign {
                         let value = self.expr(value)?;
+                        self.check_bound(&value, local.bound)?;
                         self.string_assign(&local.symbol, &value.repr);
                         return Ok(());
                     }
@@ -3812,6 +4250,7 @@ impl<'a> Generator<'a> {
                             result, current, value.repr
                         ));
                         let result = self.own_string(result);
+                        self.check_bound(&result, local.bound)?;
                         self.string_assign(&local.symbol, &result.repr);
                         return Ok(());
                     }
@@ -3864,6 +4303,7 @@ impl<'a> Generator<'a> {
                     )?;
                 }
                 let value = self.convert(value, local.ty)?;
+                self.check_bound(&value, local.bound)?;
                 let value = self.check_int_symbol(&local.symbol.clone(), value)?;
                 self.inst(&format!(
                     "store {} {}, ptr {}",
@@ -4051,6 +4491,17 @@ impl<'a> Generator<'a> {
                 self.scopes.pop();
             }
             Stmt::Empty { .. } => {}
+            Stmt::Module {
+                declarations,
+                actions,
+                ..
+            } => {
+                // Nested modules export their declarations into the enclosing
+                // reach. Keep them in the current scope so sibling SEIZEs and
+                // later actions can resolve them.
+                self.locals(declarations)?;
+                self.stmts(actions)?;
+            }
             Stmt::Timing {
                 duration,
                 absolute,
@@ -4342,10 +4793,14 @@ impl<'a> Generator<'a> {
                                 ));
                             }
                         }
-                        self.scopes
-                            .last_mut()
-                            .expect("scope")
-                            .insert(binding.clone(), Local { symbol: local, ty });
+                        self.scopes.last_mut().expect("scope").insert(
+                            binding.clone(),
+                            Local {
+                                symbol: local,
+                                ty,
+                                bound: None,
+                            },
+                        );
                     }
                     self.stmts(&alternative.actions)?;
                     self.scopes.pop();
@@ -4368,7 +4823,13 @@ impl<'a> Generator<'a> {
                     }
                     None => "0".to_owned(),
                 };
-                let held_lock = self.method_lock.clone();
+                let held_lock = self.method_lock.clone().filter(|_| {
+                    self.self_mode
+                        .map(|mode| {
+                            self.modes.get_moreta(mode).kind == crate::ast::MoretaKind::Region
+                        })
+                        .unwrap_or(false)
+                });
                 if let Some((lock, object, components)) = &held_lock {
                     self.commit_moreta_components(
                         self.self_mode.expect("method mode"),
@@ -4512,7 +4973,10 @@ impl<'a> Generator<'a> {
                 if args.len() != sig.params.len() {
                     return Err("llvm backend: process argument count mismatch".to_owned());
                 }
-                if passing.iter().any(|mode| *mode != Passing::In) {
+                if passing
+                    .iter()
+                    .any(|mode| !matches!(mode, Passing::In | Passing::Loc))
+                {
                     return Err(
                         "llvm backend: OUT/INOUT process parameters are not supported yet"
                             .to_owned(),
@@ -4520,20 +4984,27 @@ impl<'a> Generator<'a> {
                 }
                 let env = self.temp("process_env");
                 self.inst(&format!("{} = alloca {}", env, sig.env_type));
-                for (index, (arg, ty)) in args.iter().zip(&sig.params).enumerate() {
+                for (index, ((arg, ty), passing)) in
+                    args.iter().zip(&sig.params).zip(&sig.passing).enumerate()
+                {
                     let field = self.temp("process_env_field");
                     self.inst(&format!(
                         "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
                         field, sig.env_type, env, index
                     ));
-                    let value = self.expr(arg)?;
-                    let value = self.convert(value, *ty)?;
-                    self.inst(&format!(
-                        "store {} {}, ptr {}",
-                        ty.text(),
-                        value.repr,
-                        field
-                    ));
+                    if *passing == Passing::Loc {
+                        let pointer = self.expr_location_pointer(arg)?;
+                        self.inst(&format!("store ptr {}, ptr {}", pointer, field));
+                    } else {
+                        let value = self.expr(arg)?;
+                        let value = self.convert(value, *ty)?;
+                        self.inst(&format!(
+                            "store {} {}, ptr {}",
+                            ty.text(),
+                            value.repr,
+                            field
+                        ));
+                    }
                 }
                 let size_ptr = self.temp("process_env_size_ptr");
                 self.inst(&format!(
@@ -4554,6 +5025,7 @@ impl<'a> Generator<'a> {
                     self.inst("unreachable");
                     self.terminated = true;
                 } else {
+                    self.inst("call void @z_runtime_terminate()");
                     self.br(&self.return_label.clone());
                 }
             }
@@ -4566,12 +5038,6 @@ impl<'a> Generator<'a> {
             Stmt::Handled { action, span } => {
                 let key = handler_key(action, *span);
                 self.handled(key, std::slice::from_ref(action.as_ref()))?;
-            }
-            other => {
-                return Err(format!(
-                    "llvm backend: statement `{}` is not supported yet",
-                    stmt_name(other)
-                ))
             }
         }
         Ok(())
@@ -4932,6 +5398,7 @@ impl<'a> Generator<'a> {
             .map(|global| Local {
                 symbol: global.symbol.clone(),
                 ty: global.ty,
+                bound: global.bound,
             })
     }
 
@@ -4943,10 +5410,30 @@ impl<'a> Generator<'a> {
                     .map(|global| Local {
                         symbol: global.symbol.clone(),
                         ty: global.ty,
+                        bound: global.bound,
                     })
             })
             .or_else(|| self.imported_global(name))
             .ok_or_else(|| format!("llvm backend: unknown location `{name}`"))
+    }
+
+    fn task_lock_for_expr(&mut self, base: &ir::Expr) -> Result<Option<String>, String> {
+        let name = match base {
+            ir::Expr::Name { name, .. } => name,
+            _ => return Ok(None),
+        };
+        let location = self.location(name)?;
+        if let LlvmType::Moreta(id) = location.ty {
+            if self.modes.get_moreta(id).kind == crate::ast::MoretaKind::Task {
+                let lock = self.temp("task_field_lock");
+                self.inst(&format!(
+                    "{} = call ptr @z_region_lock(ptr {})",
+                    lock, location.symbol
+                ));
+                return Ok(Some(lock));
+            }
+        }
+        Ok(None)
     }
 
     fn field_pointer(
@@ -4956,6 +5443,7 @@ impl<'a> Generator<'a> {
     ) -> Result<(String, LlvmType), String> {
         match base {
             ir::Expr::Name { name, .. } => {
+                self.check_defined_name(name)?;
                 let location = self.location(name)?;
                 self.field_pointer_from(location.symbol, location.ty, field)
             }
@@ -6065,6 +6553,9 @@ impl<'a> Generator<'a> {
                 let inner = self.new_label("while_body");
                 self.br(&check);
                 self.start_block(&check);
+                if self.in_process {
+                    self.inst("call void @z_process_yield()");
+                }
                 let condition = self.expr(condition)?;
                 self.inst(&format!(
                     "br i1 {}, label %{}, label %{}",
@@ -6072,9 +6563,6 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&inner);
-                if self.in_process {
-                    self.inst("call void @z_process_yield()");
-                }
                 self.scopes.push(HashMap::new());
                 self.stmts(body)?;
                 self.scopes.pop();
@@ -6123,6 +6611,9 @@ impl<'a> Generator<'a> {
                 let inner = self.new_label("for_body");
                 self.br(&check);
                 self.start_block(&check);
+                if self.in_process {
+                    self.inst("call void @z_process_yield()");
+                }
                 let current = self.temp("for_current");
                 self.inst(&format!("{} = load i64, ptr {}", current, symbol));
                 let comparison = if *down { "sge" } else { "sle" };
@@ -6137,14 +6628,12 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&inner);
-                if self.in_process {
-                    self.inst("call void @z_process_yield()");
-                }
                 let previous = self.scopes.last_mut().expect("scope").insert(
                     counter.clone(),
                     Local {
                         symbol: symbol.clone(),
                         ty: LlvmType::I64,
+                        bound: None,
                     },
                 );
                 self.scopes.push(HashMap::new());
@@ -6205,6 +6694,20 @@ impl<'a> Generator<'a> {
                 repr: value.to_string(),
                 ty: LlvmType::I64,
             }),
+            ir::Expr::Bits { value, .. } => {
+                let name = self.string_constant(value);
+                let tmp = self.temp("bits");
+                self.inst(&format!(
+                    "{} = call %ZBits @z_bits_literal(i64 {}, ptr {})",
+                    tmp,
+                    value.len(),
+                    name
+                ));
+                Ok(Value {
+                    repr: tmp,
+                    ty: LlvmType::Bits,
+                })
+            }
             ir::Expr::Name { name, .. } => self.load_name(name),
             ir::Expr::Unary { op, operand, .. } => {
                 let operand = self.expr(operand)?;
@@ -6231,6 +6734,18 @@ impl<'a> Generator<'a> {
                         Ok(Value {
                             repr: tmp,
                             ty: LlvmType::I1,
+                        })
+                    }
+                    (UnaryOp::Not, LlvmType::Bits) => {
+                        let slot = self.bits_slot(&operand)?;
+                        let tmp = self.temp("bits_not");
+                        self.inst(&format!(
+                            "{} = call %ZBits @z_bits_not(ptr byval(%ZBits) align 8 {})",
+                            tmp, slot
+                        ));
+                        Ok(Value {
+                            repr: tmp,
+                            ty: LlvmType::Bits,
                         })
                     }
                     _ => Err("llvm backend: unsupported unary operation".to_owned()),
@@ -6378,6 +6893,10 @@ impl<'a> Generator<'a> {
                         ty: field_ty,
                     });
                 }
+                let task_lock = self.task_lock_for_expr(base)?;
+                if let Some(lock) = &task_lock {
+                    self.inst(&format!("call void @z_lock_enter(ptr {})", lock));
+                }
                 let tmp = self.temp("field_load");
                 self.inst(&format!(
                     "{} = load {}, ptr {}",
@@ -6385,6 +6904,9 @@ impl<'a> Generator<'a> {
                     field_ty.text(),
                     pointer
                 ));
+                if let Some(lock) = &task_lock {
+                    self.inst(&format!("call void @z_lock_leave(ptr {})", lock));
+                }
                 let value_ty = match field_ty {
                     LlvmType::Range { .. } => LlvmType::I64,
                     ty => ty,
@@ -6800,10 +7322,14 @@ impl<'a> Generator<'a> {
                     ));
                     let size = self.temp("task_env_size");
                     self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
-                    let started = self.temp("task_process");
+                    let task = self.temp("task_worker");
                     self.inst(&format!(
-                        "{} = call ptr @z_process_start(ptr {}, ptr {}, i64 {})",
-                        started, sig.symbol, env, size
+                        "{} = call ptr @z_task_for(ptr {})",
+                        task, object_pointer
+                    ));
+                    self.inst(&format!(
+                        "call void @z_task_enqueue(ptr {}, ptr {}, ptr {}, i64 {})",
+                        task, sig.symbol, env, size
                     ));
                     return Ok(Value {
                         repr: "0".to_owned(),
@@ -7858,6 +8384,30 @@ impl<'a> Generator<'a> {
             ArrayElement::Struct(id) => {
                 return self.compare_struct_at(&left_pointer, &right_pointer, id);
             }
+            ArrayElement::Bits => {
+                let left_value = self.temp("cmp_bits_left");
+                self.inst(&format!(
+                    "{} = load %ZBits, ptr {}",
+                    left_value, left_pointer
+                ));
+                let right_value = self.temp("cmp_bits_right");
+                self.inst(&format!(
+                    "{} = load %ZBits, ptr {}",
+                    right_value, right_pointer
+                ));
+                let left_slot = self.temp("cmp_bits_left_slot");
+                self.inst(&format!("{} = alloca %ZBits", left_slot));
+                self.inst(&format!("store %ZBits {}, ptr {}", left_value, left_slot));
+                let right_slot = self.temp("cmp_bits_right_slot");
+                self.inst(&format!("{} = alloca %ZBits", right_slot));
+                self.inst(&format!("store %ZBits {}, ptr {}", right_value, right_slot));
+                let comparison = self.temp("cmp_bits");
+                self.inst(&format!(
+                    "{} = call i32 @z_bits_equal(ptr byval(%ZBits) align 8 {}, ptr byval(%ZBits) align 8 {})",
+                    comparison, left_slot, right_slot
+                ));
+                self.inst(&format!("{} = icmp ne i32 {}, 0", result, comparison));
+            }
             ArrayElement::PowerSet => {
                 let comparison = self.temp("cmp_ps");
                 self.inst(&format!(
@@ -8193,6 +8743,60 @@ impl<'a> Generator<'a> {
             return Err("llvm backend: binary operand type mismatch".to_owned());
         }
         let tmp = self.temp("bin");
+        if ty == LlvmType::Bits {
+            let left_slot = self.bits_slot(&left)?;
+            let right_slot = self.bits_slot(&right)?;
+            let function = match op {
+                BinaryOp::And | BinaryOp::AndIf => "z_bits_and",
+                BinaryOp::Or | BinaryOp::OrIf => "z_bits_or",
+                BinaryOp::Xor => "z_bits_xor",
+                BinaryOp::Concat => "z_bits_concat",
+                BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge => {
+                    let comparison = self.temp("bits_cmp");
+                    let (function, predicate) = match op {
+                        BinaryOp::Eq => ("z_bits_equal", "ne"),
+                        BinaryOp::Ne => ("z_bits_equal", "eq"),
+                        BinaryOp::Lt => ("z_bits_compare", "slt"),
+                        BinaryOp::Le => ("z_bits_compare", "sle"),
+                        BinaryOp::Gt => ("z_bits_compare", "sgt"),
+                        BinaryOp::Ge => ("z_bits_compare", "sge"),
+                        _ => unreachable!(),
+                    };
+                    self.inst(&format!(
+                        "{} = call i32 @{}(ptr byval(%ZBits) align 8 {}, ptr byval(%ZBits) align 8 {})",
+                        comparison, function, left_slot, right_slot
+                    ));
+                    let result = self.temp("bits_result");
+                    self.inst(&format!(
+                        "{} = icmp {} i32 {}, 0",
+                        result, predicate, comparison
+                    ));
+                    return Ok(Value {
+                        repr: result,
+                        ty: LlvmType::I1,
+                    });
+                }
+                _ => {
+                    return Err(format!(
+                        "llvm backend: binary operator `{:?}` is not supported for bit strings",
+                        op
+                    ))
+                }
+            };
+            self.inst(&format!(
+                "{} = call %ZBits @{}(ptr byval(%ZBits) align 8 {}, ptr byval(%ZBits) align 8 {})",
+                tmp, function, left_slot, right_slot
+            ));
+            return Ok(Value {
+                repr: tmp,
+                ty: LlvmType::Bits,
+            });
+        }
         if ty == LlvmType::Ref {
             if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
                 return Err(
@@ -8259,7 +8863,8 @@ impl<'a> Generator<'a> {
             | BinaryOp::Mul
             | BinaryOp::Div
             | BinaryOp::Mod
-            | BinaryOp::Rem => {
+            | BinaryOp::Rem
+            | BinaryOp::Pow => {
                 if ty == LlvmType::I64 {
                     let function = match op {
                         BinaryOp::Add => "z_add",
@@ -8267,6 +8872,7 @@ impl<'a> Generator<'a> {
                         BinaryOp::Mul => "z_mul",
                         BinaryOp::Div => "z_div",
                         BinaryOp::Mod | BinaryOp::Rem => "z_mod",
+                        BinaryOp::Pow => "z_pow",
                         _ => unreachable!(),
                     };
                     self.inst(&format!(
@@ -8274,21 +8880,31 @@ impl<'a> Generator<'a> {
                         tmp, function, left.repr, right.repr
                     ));
                 } else {
-                    let instruction = match (ty, op) {
-                        (LlvmType::Double, BinaryOp::Add) => "fadd",
-                        (LlvmType::Double, BinaryOp::Sub) => "fsub",
-                        (LlvmType::Double, BinaryOp::Mul) => "fmul",
-                        (LlvmType::Double, BinaryOp::Div) => "fdiv",
-                        _ => return Err("llvm backend: unsupported arithmetic operands".to_owned()),
-                    };
-                    self.inst(&format!(
-                        "{} = {} {} {}, {}",
-                        tmp,
-                        instruction,
-                        ty.text(),
-                        left.repr,
-                        right.repr
-                    ));
+                    if ty == LlvmType::Double && op == BinaryOp::Div {
+                        self.inst(&format!(
+                            "{} = call double @z_fdiv(double {}, double {})",
+                            tmp, left.repr, right.repr
+                        ));
+                    } else {
+                        let instruction = match (ty, op) {
+                            (LlvmType::Double, BinaryOp::Add) => "fadd",
+                            (LlvmType::Double, BinaryOp::Sub) => "fsub",
+                            (LlvmType::Double, BinaryOp::Mul) => "fmul",
+                            _ => {
+                                return Err(
+                                    "llvm backend: unsupported arithmetic operands".to_owned()
+                                )
+                            }
+                        };
+                        self.inst(&format!(
+                            "{} = {} {} {}, {}",
+                            tmp,
+                            instruction,
+                            ty.text(),
+                            left.repr,
+                            right.repr
+                        ));
+                    }
                 }
                 Ok(Value { repr: tmp, ty })
             }
@@ -8348,7 +8964,7 @@ impl<'a> Generator<'a> {
                     ty: LlvmType::I1,
                 })
             }
-            BinaryOp::Concat | BinaryOp::Pow | BinaryOp::In => Err(format!(
+            BinaryOp::Concat | BinaryOp::In => Err(format!(
                 "llvm backend: binary operator `{:?}` is not supported yet",
                 op
             )),
@@ -8359,6 +8975,22 @@ impl<'a> Generator<'a> {
         let sig = self.resolve_proc(name)?;
         if sig.params.len() != args.len() {
             return Err("llvm backend: procedure argument count mismatch".to_owned());
+        }
+        if let Some(missing) = self
+            .missing_outs
+            .get(&(self.module, name.to_owned()))
+            .cloned()
+        {
+            for parameter in missing {
+                let code = self.string_constant("OUTFAIL");
+                let message =
+                    self.string_constant(&format!("OUT parameter `{parameter}` was not assigned"));
+                self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+            }
+            return Ok(Value {
+                repr: "0".to_owned(),
+                ty: LlvmType::I64,
+            });
         }
         let result_slot = match sig.result {
             Some(result @ LlvmType::PowerSet) => {
@@ -8556,7 +9188,7 @@ impl<'a> Generator<'a> {
                                     .to_owned(),
                             )
                         }
-                        LlvmType::Moreta(_) | LlvmType::Event => {
+                        LlvmType::Moreta(_) | LlvmType::Event | LlvmType::Bits => {
                             return Err(
                                 "llvm backend: this location cannot be written with WRITE/WRITELINE"
                                     .to_owned(),
@@ -8686,10 +9318,23 @@ impl<'a> Generator<'a> {
                 if pointer.ty != LlvmType::Ref {
                     return Err("llvm backend: TERMINATE requires a reference".to_owned());
                 }
+                let checked = self.temp("terminate_checked");
+                self.inst(&format!(
+                    "{} = call ptr @z_check_ref(ptr {})",
+                    checked, pointer.repr
+                ));
+                let pointer = Value {
+                    repr: checked,
+                    ty: pointer.ty,
+                };
                 let pointee = arg.ty().as_ref().and_then(Self::ref_target_type);
                 match pointee {
                     Some(LlvmType::Moreta(id)) => {
-                        let name = format!("@z200_dest_moreta_{}", id.0);
+                        let name = if self.modes.moreta_destructor(id).is_some() {
+                            format!("@z200_dest_moreta_{}", id.0)
+                        } else {
+                            format!("@z200_drop_moreta_{}", id.0)
+                        };
                         self.inst(&format!("call void {}(ptr {})", name, pointer.repr));
                     }
                     Some(LlvmType::Ptr) => {
@@ -8726,6 +9371,19 @@ impl<'a> Generator<'a> {
         }
     }
 
+    fn check_defined_name(&mut self, name: &str) -> Result<(), String> {
+        if self.globals.get(&(self.module, name.to_owned())).is_some()
+            && self
+                .undefined_globals
+                .contains(&(self.module, name.to_owned()))
+        {
+            let code = self.string_constant("UNDEFINED");
+            let message = self.string_constant("undefined value");
+            self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+        }
+        Ok(())
+    }
+
     fn load_name(&mut self, name: &str) -> Result<Value, String> {
         let local = self.find_local(name).or_else(|| {
             self.globals
@@ -8733,9 +9391,11 @@ impl<'a> Generator<'a> {
                 .map(|global| Local {
                     symbol: global.symbol.clone(),
                     ty: global.ty,
+                    bound: global.bound,
                 })
         });
         if let Some(local) = local {
+            self.check_defined_name(name)?;
             if local.ty.is_array() || matches!(local.ty, LlvmType::Text { .. } | LlvmType::PowerSet)
             {
                 return Ok(Value {
@@ -8799,6 +9459,7 @@ impl<'a> Generator<'a> {
                     .map(|global| Local {
                         symbol: global.symbol.clone(),
                         ty: global.ty,
+                        bound: global.bound,
                     })
             })
             .or_else(|| self.imported_global(name))
@@ -8826,6 +9487,51 @@ impl<'a> Generator<'a> {
             }
         }
         Err(format!("llvm backend: unknown procedure `{name}`"))
+    }
+
+    fn check_bound(&mut self, value: &Value, bound: Option<BoundInfo>) -> Result<(), String> {
+        let Some(bound) = bound else {
+            return Ok(());
+        };
+        match bound.kind {
+            BoundKind::String => {
+                self.inst(&format!(
+                    "call void @z_check_bounded_string(ptr {}, i64 {}, i32 {}, i32 {})",
+                    value.repr,
+                    bound.length,
+                    i32::from(bound.wide),
+                    i32::from(bound.varying)
+                ));
+            }
+            BoundKind::Text => {
+                self.inst(&format!(
+                    "call void @z_check_text_string(ptr {}, i64 {}, i32 {})",
+                    value.repr,
+                    bound.length,
+                    i32::from(bound.wide)
+                ));
+            }
+            BoundKind::Bits => {
+                let slot = self.bits_slot(value)?;
+                self.inst(&format!(
+                    "call void @z_check_bounded_bits(ptr byval(%ZBits) align 8 {}, i64 {}, i32 {})",
+                    slot,
+                    bound.length,
+                    i32::from(bound.varying)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn bits_slot(&mut self, value: &Value) -> Result<String, String> {
+        if value.ty != LlvmType::Bits {
+            return Err("llvm backend: expected a bit string value".to_owned());
+        }
+        let slot = self.temp("bits_slot");
+        self.inst(&format!("{} = alloca %ZBits", slot));
+        self.inst(&format!("store %ZBits {}, ptr {}", value.repr, slot));
+        Ok(slot)
     }
 
     fn convert(&mut self, value: Value, ty: LlvmType) -> Result<Value, String> {
@@ -9526,38 +10232,10 @@ fn zero(ty: LlvmType) -> String {
         | LlvmType::Association
         | LlvmType::Access { .. }
         | LlvmType::Moreta(_)
+        | LlvmType::Bits
         | LlvmType::Event => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
         LlvmType::Buffer => "zeroinitializer".to_owned(),
-    }
-}
-
-fn stmt_name(stmt: &Stmt) -> &'static str {
-    match stmt {
-        Stmt::Assign { .. } => "ASSIGN",
-        Stmt::Assert { .. } => "ASSERT",
-        Stmt::Call { .. } => "CALL",
-        Stmt::Start { .. } => "START",
-        Stmt::Stop { .. } => "STOP",
-        Stmt::Delay { .. } => "DELAY",
-        Stmt::Continue { .. } => "CONTINUE",
-        Stmt::Send { .. } => "SEND",
-        Stmt::ReceiveCase { .. } => "RECEIVE CASE",
-        Stmt::DelayCase { .. } => "DELAY CASE",
-        Stmt::Timing { .. } => "TIMING",
-        Stmt::Cycle { .. } => "CYCLE",
-        Stmt::Return { .. } => "RETURN",
-        Stmt::Result { .. } => "RESULT",
-        Stmt::If { .. } => "IF",
-        Stmt::Do { .. } => "DO",
-        Stmt::Exit { .. } => "EXIT",
-        Stmt::Case { .. } => "CASE",
-        Stmt::Labelled { .. } => "LABELLED",
-        Stmt::Begin { .. } => "BEGIN",
-        Stmt::Empty { .. } => "EMPTY",
-        Stmt::Cause { .. } => "CAUSE",
-        Stmt::Module { .. } => "MODULE",
-        Stmt::Handled { .. } => "HANDLED",
     }
 }
 

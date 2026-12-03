@@ -17,7 +17,8 @@ optimized builds are fast again.
   `OUT`, and `INOUT` parameters, and procedure results
 - `BOOL` (`i1`), `CHAR` (`i32`), `FLOAT` (`double`), and string literals (`ptr`)
 - module and local variables and initializers
-- integer/float arithmetic, comparisons, boolean operators, unary negation/not
+- integer/float arithmetic (including integer `**`), comparisons, boolean
+  operators, unary negation/not
 - integer and `FLOAT(...)` conversions
 - procedures with `IN`, `OUT`, `INOUT`, and `LOC` parameters, including scalar,
   string, structure, and array modes,
@@ -33,6 +34,8 @@ optimized builds are fast again.
   - `READLINE`,
   - `Z200C_RC_STATS=1` reporting through the runtime,
 - named structure modes:
+  - `UNDEFINED` reads for never-initialized, never-written module structure
+    variables,
   - scalar and nested structure fields,
   - field reads and writes,
   - whole-structure assignment,
@@ -59,6 +62,11 @@ optimized builds are fast again.
   - heap `ALLOCATE` / `GETSTACK` for module modes, structures, integers,
     strings, text, and powersets, with `TERMINATE` cleanup,
   - `GETSTACK` currently aliases `ALLOCATE`, matching the interpreter,
+- bit strings (`BOOLS`, `BOOLS(n)`, fixed and `VARYING`) up to 512 bits:
+  - fixed and varying length checks,
+  - `B'...'`, `O'...'`, and `H'...'` literals,
+  - `NOT`, `AND`, `OR`, `XOR`, `//`, equality, and ordering,
+  - bit-string arrays,
 - one- and multidimensional arrays:
   - array literals and initializers,
   - indexed reads and writes,
@@ -67,6 +75,8 @@ optimized builds are fast again.
   - dynamic one-dimensional slices with runtime bounds and length checks,
   - static and dynamic slice assignment targets,
   - equality with arrays and other slices,
+  - arrays of references (`REF`, `ROW`, and untyped `PTR`) and module-mode
+    objects,
   - fixed array parameters, including slices and array literals as arguments,
   - array results through a caller-provided result buffer,
   - runtime bounds checks,
@@ -75,7 +85,8 @@ optimized builds are fast again.
 - `BEGIN` blocks and local declarations
 - `WRITE` / `WRITELINE` for string, integer, boolean, character, float, and
   text-location values
-- narrow `TEXT(n)` locations:
+- `TEXT(n)` and `WTEXT(n)` locations:
+  - text length checks with `TEXT`/`WTEXT` diagnostics,
   - module and local storage, initialization, and cleanup,
   - assignment from `CHARS`/`CHARS(n) VARYING` values,
   - text-to-text copy assignment,
@@ -92,10 +103,15 @@ optimized builds are fast again.
     `WRITETEXT` and `READTEXT`,
   - `=`/`/=` between text locations, and between text and `CHARS`,
   - character ordering/equality comparisons,
+  - `WTEXT` uses the UTF-8-backed text runtime with code-point-aware assignment,
+    writing, reading, padding widths, editing/IO codes, and text indices,
   - see [llvm-text.md](llvm-text.md) for the remaining text work
 - `BUFFER[(length)] mode` declarations as opaque storage, so buffer-heavy
   declaration modules compile; `SEND`/`RECEIVE` and the concurrency model are
   still unsupported,
+- inherited nested mode components as method-local types,
+- nested body modules and reach exports (`STMT MODULE`, `GRANT`/`SEIZE`
+  between sibling nested modules),
 - module linking for statically compiled packages:
   - module-level globals, procedures, and modes brought in through `SEIZE`,
   - multi-file `[build] sources`,
@@ -109,7 +125,8 @@ optimized builds are fast again.
   - arrays of powersets, including whole-array copy, element assignment,
     equality, and per-element cleanup,
 - concurrency phase 1b:
-  - `PROCESS` definitions and `START`/`STOP`,
+  - `PROCESS` definitions and `START`/`STOP`, including `IN` and `LOC` process
+    parameters with `LOC` copy-back on process exit,
   - cooperative runtime scheduler with per-process stacks,
   - `EVENT`, `DELAY`, `CONTINUE`, and `DELAY CASE`,
   - `AFTER`/`AT`/`CYCLE` timers and `TIMEOUT` handlers,
@@ -163,6 +180,7 @@ optimized builds are fast again.
   - runtime checks (`ASSERTFAIL`, `OVERFLOW`, `RANGEFAIL`, ...) unwinding to the
     nearest handler,
   - propagation from a callee to a caller's handler,
+  - handled `BEGIN` blocks keep their declarations visible to handler actions,
   - see [llvm-exceptions.md](llvm-exceptions.md) for the `setjmp`/`longjmp` ABI,
 - linkage against `libz200rt.a` for checked integer arithmetic, division/modulo,
   assertion failures, exception handlers, and runtime diagnostics
@@ -173,14 +191,12 @@ procedures, and local declaration structure.
 ## Explicitly unsupported for now
 
 - sets beyond scalar set values
-- arrays of references
-- wide text (narrow text associations are supported)
-- bounds checks beyond scalar integer overflow, division by zero, `RANGE`, arrays,
-  and slices
-- moreta/module objects, dynamic module dispatch, and cross-package grants beyond
-  linked `SEIZE` variables and procedures
-- region/task objects, process stack-overflow diagnostics, and nested `START`
-  from inside a process
+- bit strings longer than 512 bits in the LLVM backend
+- bounds checks beyond scalar integer overflow, division by zero, `RANGE`,
+  arrays, slices, text records, bounded strings, and bounded bit strings
+- dynamic module dispatch and cross-package grants beyond linked `SEIZE`
+  variables and procedures
+- process stack-overflow diagnostics
   (design: [llvm-concurrency.md](llvm-concurrency.md))
 - generics
 - `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)

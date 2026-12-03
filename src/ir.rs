@@ -604,6 +604,10 @@ impl BodyTable {
         self.bodies.get(&span).cloned()
     }
 
+    pub fn values(&self) -> impl Iterator<Item = &Rc<Vec<Stmt>>> {
+        self.bodies.values()
+    }
+
     fn insert(&mut self, span: Span, body: Vec<Stmt>) {
         self.bodies.insert(span, Rc::new(body));
     }
@@ -631,6 +635,10 @@ pub struct ExprTable {
 impl ExprTable {
     pub fn get(&self, span: Span) -> Option<Node> {
         self.exprs.get(&span).cloned()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Node> {
+        self.exprs.values()
     }
 
     fn insert(&mut self, expr: &Node) {

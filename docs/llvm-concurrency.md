@@ -5,8 +5,8 @@ Status: **phases 1-3 implemented**. The runtime scheduler, process stacks,
 signals, buffers, targeted sends, `THIS`/`INSTANCE`, `RECEIVE CASE SET`, region
 mutual exclusion, and task-object calls work. `examples/pipeline` runs under
 `--llvm`. Nested `START` works because process bodies do not pump
-synchronously; a persistent task worker and full termination semantics remain. This note defines the runtime and codegen
-model needed to close that gap.
+synchronously; persistent task workers are implemented, while full termination
+semantics remain. This note defines the runtime and codegen model.
 
 The interpreter is the semantic reference. The C backend intentionally stays
 sequential; concurrency is an LLVM-preview feature backed by the shared runtime
@@ -209,7 +209,11 @@ For cooperative `DELAY` inside a region/object method, the method wrapper must:
 4. reacquire the lock,
 5. reload component state.
 
-This mirrors the interpreter's region/object delay handling.
+This mirrors the interpreter's region/object delay handling. Event and buffer
+components are always referenced through the object storage rather than copied
+into method locals, so waits remain visible across method calls. Region/task
+lock waits honor the active `AFTER`/`AT` deadline and raise `Z200_TIMEOUT` when
+the deadline expires, so region-call timeout supervision works.
 
 ### Task objects
 
@@ -221,8 +225,8 @@ A task object owns:
 
 Method calls enqueue a descriptor and return immediately; the worker executes
 them serially. Direct component reads/writes acquire the same lock. `TERMINATE`
-stops the worker after draining or cancelling queued calls according to the
-interpreter behavior.
+and scope-exit destruction cancel queued calls and stop the worker after any
+in-flight call finishes.
 
 Task support depends on the process/event runtime and lands after regions.
 
@@ -238,8 +242,11 @@ Task support depends on the process/event runtime and lands after regions.
 6. `z_runtime_shutdown()`,
 7. return the exit status.
 
-`EXIT` from the main process stops the program; process termination semantics
-beyond the interpreter subset stay deferred.
+`STOP` from the main process terminates the program: the runtime marks the main
+process terminated, abandons queued processes, skips subsequent module bodies,
+and skips the shutdown deadlock check. At normal shutdown the scheduler drains
+ready and timed processes, then reports a deadlock if any process is still
+blocked on an event, signal, buffer, region, or task lock.
 
 ## Exceptions and cleanup
 
@@ -285,9 +292,9 @@ Target fixtures: `signals`, `send_to`, `send_priorities`, `receive_set`,
 
 - region module/object locks. **Implemented** with cooperative per-object locks
   and reentrant acquisition.
-- task workers and direct-access serialization. **Implemented** as async
-  per-call processes serialized by a per-object lock; a persistent worker
-  process is a later refinement.
+- task workers and direct-access serialization. **Implemented** with one
+  long-lived worker process per task object, a FIFO job queue, idle queue
+  blocking on the cooperative scheduler, and serialized direct access.
 
 Target fixtures: `region_mutual_exclusion`, `region_object_modes`,
 `region_repeated_calls`, task fixtures, `examples/pipeline`, and the external
@@ -308,6 +315,7 @@ region stack examples.
 - Deadlock tests (`run_fail/receive_deadlock`) should produce a clear diagnostic.
 - Exception inside a process should be caught by that process's handler.
 - Region delay should release and reacquire locks (handshake regression).
+- A region call waiting on a lock should run its enclosing `TIMEOUT` actions.
 
 ## Risks
 
