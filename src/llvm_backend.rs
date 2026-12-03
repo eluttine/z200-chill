@@ -271,6 +271,161 @@ struct Generator<'a> {
     result_kind: Option<crate::types::IntKind>,
 }
 
+const RUNTIME_DECLARATIONS: &str = r#"declare i32 @puts(ptr)
+declare i32 @printf(ptr, ...)
+declare void @abort()
+declare ptr @calloc(i64, i64)
+declare void @z_runtime_init()
+declare void @z_runtime_shutdown()
+declare void @z_runtime_terminate()
+declare i32 @z_runtime_terminated_flag()
+declare ptr @z_process_start(ptr, ptr, i64)
+declare ptr @z_task_for(ptr)
+declare void @z_task_enqueue(ptr, ptr, ptr, i64)
+declare void @z_task_stop(ptr)
+declare void @z_process_stop()
+declare void @z_process_yield()
+declare void @z_event_init(ptr, i64)
+declare void @z_event_wait(ptr, i64)
+declare void @z_event_continue(ptr)
+declare i32 @z_delay_case(ptr, i64, i64)
+declare void @z_signal_send(ptr, ptr, i64, ptr, i64)
+declare i32 @z_receive(ptr, i64, ptr, i64, i32)
+declare void @z_buffer_init(ptr, i64)
+declare void @z_buffer_send(ptr, ptr, i64, i64)
+declare i32 @z_receive_mixed(ptr, i64, ptr, i64, i32)
+declare ptr @z_last_sender()
+declare ptr @z_process_current()
+declare ptr @z_region_lock(ptr)
+declare void @z_lock_enter(ptr)
+declare void @z_lock_leave(ptr)
+declare void @z_deadline_push(i64)
+declare void @z_deadline_pop()
+declare void @z_sleep_ms(i64)
+declare i64 @z_runtime_now()
+declare i64 @z_abs_time(i64, i64, i64, i64, i64, i64)
+declare void @z_runtime_pump()
+declare void @z_runtime_pump_one()
+declare void @free(ptr)
+declare i64 @z_add(i64, i64)
+declare i64 @z_sub(i64, i64)
+declare i64 @z_mul(i64, i64)
+declare i64 @z_div(i64, i64)
+declare i64 @z_mod(i64, i64)
+declare i64 @z_neg(i64)
+declare double @z_fdiv(double, double)
+declare void @z_check_bounded_string(ptr, i64, i32, i32)
+declare void @z_check_text_string(ptr, i64, i32)
+declare void @z_check_bounded_bits(ptr byval(%ZBits) align 8, i64, i32)
+declare %ZBits @z_bits_literal(i64, ptr)
+declare %ZBits @z_bits_not(ptr byval(%ZBits) align 8)
+declare %ZBits @z_bits_and(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
+declare %ZBits @z_bits_or(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
+declare %ZBits @z_bits_xor(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
+declare %ZBits @z_bits_concat(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
+declare i32 @z_bits_equal(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
+declare i32 @z_bits_compare(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
+declare i64 @z_pow(i64, i64)
+declare void @z_fail(ptr, ptr)
+declare i64 @z_check_index(i64, i64, i64)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+declare ptr @z_concat(ptr, ptr)
+declare ptr @z_readline()
+declare i32 @strcmp(ptr, ptr)
+declare ptr @getenv(ptr)
+declare ptr @z_cleanup_mark()
+declare void @z_cleanup_push(ptr, ptr)
+declare void @z_cleanup_run(ptr)
+declare void @z_string_assign(ptr, ptr)
+declare void @z_string_drop(ptr)
+declare void @z_string_drop_slot(ptr)
+declare i64 @z_rc_live_count()
+declare ptr @z_check_ref(ptr)
+declare i64 @z_check_range(i64, i64, i64)
+declare i64 @z_check_int(i64, i64, i64)
+declare void @z_associate(ptr, ptr)
+declare void @z_dissociate(ptr)
+declare void @z_create_association(ptr)
+declare void @z_delete_association(ptr)
+declare i32 @z_association_is_associated(ptr)
+declare i32 @z_association_attribute(ptr, i32)
+declare ptr @z_get_association(ptr)
+declare i64 @z_access_usage(ptr)
+declare i32 @z_access_out_of_file(ptr)
+declare void @z_connect_access(ptr, ptr, i32, i32, i32, i32, i64, i64, i64)
+declare void @z_disconnect_access(ptr)
+declare ptr @z_read_record(ptr, i32, i64, i64, i64)
+declare void @z_write_record(ptr, i32, i64, ptr, i64, i64)
+declare void @z_connect_text(ptr, ptr, i32, i32, i32, i32, i64, i64, i64)
+declare void @z_disconnect_text(ptr)
+declare i64 @z_text_usage(ptr)
+declare i32 @z_text_out_of_file(ptr)
+declare ptr @z_text_get_access(ptr)
+declare void @z_text_set_access(ptr, ptr)
+declare ptr @z_text_get_record(ptr)
+declare void @z_text_set_record(ptr, ptr)
+declare void @z_association_assign_slot(ptr, ptr)
+declare void @z_association_drop(ptr)
+declare void @z_association_drop_slot(ptr)
+declare void @z_access_assign_slot(ptr, ptr)
+declare void @z_access_drop(ptr)
+declare void @z_access_drop_slot(ptr)
+declare %ZPowerSet @z_ps_literal(i64, ptr)
+declare void @z_ps_assign_slot(ptr, ptr)
+declare void @z_ps_drop(ptr)
+declare void @z_ps_drop_slot(ptr)
+declare i32 @z_ps_equal_slot(ptr, ptr)
+declare i32 @z_ps_contains_slot(ptr, i64)
+declare i32 @z_ps_le_slot(ptr, ptr)
+declare i32 @z_ps_lt_slot(ptr, ptr)
+declare i32 @z_ps_ge_slot(ptr, ptr)
+declare i32 @z_ps_gt_slot(ptr, ptr)
+declare %ZPowerSet @z_ps_union_slot(ptr, ptr)
+declare %ZPowerSet @z_ps_intersection_slot(ptr, ptr)
+declare %ZPowerSet @z_ps_difference_slot(ptr, ptr)
+declare i32 @z_text_equal_text(ptr, ptr)
+declare i32 @z_text_equal_string(ptr, ptr)
+declare i64 @z_text_index_slot(ptr)
+declare void @z_text_set_index(ptr, i64, i64)
+declare void @z_text_edit_write(ptr, i32, i64, i64)
+declare void @z_text_edit_read(ptr, i32, i64, i64)
+declare void @z_text_io_write(ptr, i32, i64)
+declare void @z_text_io_read(ptr, i32, i64)
+declare i32 @z_text_begin_read(ptr, i32, i64, i64, i64, i64)
+declare void @z_text_reset_index(ptr)
+declare void @z_text_read_literal(ptr, ptr, i64)
+declare i64 @z_text_read_int_format(ptr, i64, i32, i64, i32, i32)
+declare i32 @z_text_read_bool_format(ptr, i64, i64, i32, i32)
+declare i64 @z_text_read_char_format(ptr, i64, i64, i32, i32)
+declare ptr @z_text_read_string_format(ptr, i64, i64)
+declare double @z_text_read_float_format(ptr, i64, i64, i32, i32)
+declare %ZText @z_text_from_string(ptr)
+declare void @z_text_begin_write(ptr, i32, i64, i64, i64, i64)
+declare void @z_text_end_write(ptr)
+declare void @z_text_write(ptr, ptr, i64)
+declare void @z_text_write_int_format(ptr, i64, i64, i32, i64, i32, i32, i32)
+declare void @z_text_write_bool_format(ptr, i32, i64, i64, i32, i32, i32)
+declare void @z_text_write_char_format(ptr, i32, i64, i64, i32, i32, i32)
+declare void @z_text_write_string_format(ptr, ptr, i64, i64, i32, i32, i32)
+declare void @z_text_write_float_format(ptr, double, i64, i32, i64, i32, i32, i32, i32, i32)
+declare void @z_text_drop(ptr)
+declare void @z_text_drop_slot(ptr)
+declare ptr @z_text_view(ptr)
+declare void @z_text_assign(ptr, ptr, i64)
+declare void @z_text_assign_slot(ptr, ptr)
+declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)
+declare i32 @setjmp(ptr) returns_twice
+declare void @z_throw(ptr) noreturn
+declare ptr @z_exception_current()
+declare i64 @z_handler_size()
+declare void @z_handler_init(ptr, ptr)
+declare void @z_handler_leave(ptr)
+declare ptr @z_handler_env(ptr)
+declare ptr @z_handler_current()
+declare void @z_handler_set(ptr)
+
+"#;
+
 pub fn generate(
     program: &Program,
     check: &CheckResult,
@@ -336,173 +491,7 @@ pub fn generate(
     out.push_str("%ZBuffer = type { ptr, ptr, i64, i64, ptr, ptr }\n");
     out.push_str("%ZReceiveEntry = type { i32, ptr }\n");
     out.push_str("%ZPSRange = type { i64, i64 }\n\n");
-    out.push_str("declare i32 @puts(ptr)\n");
-    out.push_str("declare i32 @printf(ptr, ...)\n");
-    out.push_str("declare void @abort()\n");
-    out.push_str("declare ptr @calloc(i64, i64)\n");
-    out.push_str("declare void @z_runtime_init()\n");
-    out.push_str("declare void @z_runtime_shutdown()\n");
-    out.push_str("declare void @z_runtime_terminate()\n");
-    out.push_str("declare i32 @z_runtime_terminated_flag()\n");
-    out.push_str("declare ptr @z_process_start(ptr, ptr, i64)\n");
-    out.push_str("declare ptr @z_task_for(ptr)\n");
-    out.push_str("declare void @z_task_enqueue(ptr, ptr, ptr, i64)\n");
-    out.push_str("declare void @z_task_stop(ptr)\n");
-    out.push_str("declare void @z_process_stop()\n");
-    out.push_str("declare void @z_process_yield()\n");
-    out.push_str("declare void @z_event_init(ptr, i64)\n");
-    out.push_str("declare void @z_event_wait(ptr, i64)\n");
-    out.push_str("declare void @z_event_continue(ptr)\n");
-    out.push_str("declare i32 @z_delay_case(ptr, i64, i64)\n");
-    out.push_str("declare void @z_signal_send(ptr, ptr, i64, ptr, i64)\n");
-    out.push_str("declare i32 @z_receive(ptr, i64, ptr, i64, i32)\n");
-    out.push_str("declare void @z_buffer_init(ptr, i64)\n");
-    out.push_str("declare void @z_buffer_send(ptr, ptr, i64, i64)\n");
-    out.push_str("declare i32 @z_receive_mixed(ptr, i64, ptr, i64, i32)\n");
-    out.push_str("declare ptr @z_last_sender()\n");
-    out.push_str("declare ptr @z_process_current()\n");
-    out.push_str("declare ptr @z_region_lock(ptr)\n");
-    out.push_str("declare void @z_lock_enter(ptr)\n");
-    out.push_str("declare void @z_lock_leave(ptr)\n");
-    out.push_str("declare void @z_deadline_push(i64)\n");
-    out.push_str("declare void @z_deadline_pop()\n");
-    out.push_str("declare void @z_sleep_ms(i64)\n");
-    out.push_str("declare i64 @z_runtime_now()\n");
-    out.push_str("declare i64 @z_abs_time(i64, i64, i64, i64, i64, i64)\n");
-    out.push_str("declare void @z_runtime_pump()\n");
-    out.push_str("declare void @z_runtime_pump_one()\n");
-    out.push_str("declare void @free(ptr)\n");
-    out.push_str("declare i64 @z_add(i64, i64)\n");
-    out.push_str("declare i64 @z_sub(i64, i64)\n");
-    out.push_str("declare i64 @z_mul(i64, i64)\n");
-    out.push_str("declare i64 @z_div(i64, i64)\n");
-    out.push_str("declare i64 @z_mod(i64, i64)\n");
-    out.push_str("declare i64 @z_neg(i64)\n");
-    out.push_str("declare double @z_fdiv(double, double)\n");
-    out.push_str("declare void @z_check_bounded_string(ptr, i64, i32, i32)\n");
-    out.push_str("declare void @z_check_text_string(ptr, i64, i32)\n");
-    out.push_str("declare void @z_check_bounded_bits(ptr byval(%ZBits) align 8, i64, i32)\n");
-    out.push_str("declare %ZBits @z_bits_literal(i64, ptr)\n");
-    out.push_str("declare %ZBits @z_bits_not(ptr byval(%ZBits) align 8)\n");
-    out.push_str(
-        "declare %ZBits @z_bits_and(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
-    );
-    out.push_str(
-        "declare %ZBits @z_bits_or(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
-    );
-    out.push_str(
-        "declare %ZBits @z_bits_xor(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
-    );
-    out.push_str(
-        "declare %ZBits @z_bits_concat(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
-    );
-    out.push_str(
-        "declare i32 @z_bits_equal(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
-    );
-    out.push_str(
-        "declare i32 @z_bits_compare(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)\n",
-    );
-    out.push_str("declare i64 @z_pow(i64, i64)\n");
-    out.push_str("declare void @z_fail(ptr, ptr)\n");
-    out.push_str("declare i64 @z_check_index(i64, i64, i64)\n");
-    out.push_str("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n");
-    out.push_str("declare ptr @z_concat(ptr, ptr)\n");
-    out.push_str("declare ptr @z_readline()\n");
-    out.push_str("declare i32 @strcmp(ptr, ptr)\n");
-    out.push_str("declare ptr @getenv(ptr)\n");
-    out.push_str("declare ptr @z_cleanup_mark()\n");
-    out.push_str("declare void @z_cleanup_push(ptr, ptr)\n");
-    out.push_str("declare void @z_cleanup_run(ptr)\n");
-    out.push_str("declare void @z_string_assign(ptr, ptr)\n");
-    out.push_str("declare void @z_string_drop(ptr)\n");
-    out.push_str("declare void @z_string_drop_slot(ptr)\n");
-    out.push_str("declare i64 @z_rc_live_count()\n");
-    out.push_str("declare ptr @z_check_ref(ptr)\n");
-    out.push_str("declare i64 @z_check_range(i64, i64, i64)\n");
-    out.push_str("declare i64 @z_check_int(i64, i64, i64)\n");
-    out.push_str("declare void @z_associate(ptr, ptr)\n");
-    out.push_str("declare void @z_dissociate(ptr)\n");
-    out.push_str("declare void @z_create_association(ptr)\n");
-    out.push_str("declare void @z_delete_association(ptr)\n");
-    out.push_str("declare i32 @z_association_is_associated(ptr)\n");
-    out.push_str("declare i32 @z_association_attribute(ptr, i32)\n");
-    out.push_str("declare ptr @z_get_association(ptr)\n");
-    out.push_str("declare i64 @z_access_usage(ptr)\n");
-    out.push_str("declare i32 @z_access_out_of_file(ptr)\n");
-    out.push_str("declare void @z_connect_access(ptr, ptr, i32, i32, i32, i32, i64, i64, i64)\n");
-    out.push_str("declare void @z_disconnect_access(ptr)\n");
-    out.push_str("declare ptr @z_read_record(ptr, i32, i64, i64, i64)\n");
-    out.push_str("declare void @z_write_record(ptr, i32, i64, ptr, i64, i64)\n");
-    out.push_str("declare void @z_connect_text(ptr, ptr, i32, i32, i32, i32, i64, i64, i64)\n");
-    out.push_str("declare void @z_disconnect_text(ptr)\n");
-    out.push_str("declare i64 @z_text_usage(ptr)\n");
-    out.push_str("declare i32 @z_text_out_of_file(ptr)\n");
-    out.push_str("declare ptr @z_text_get_access(ptr)\n");
-    out.push_str("declare void @z_text_set_access(ptr, ptr)\n");
-    out.push_str("declare ptr @z_text_get_record(ptr)\n");
-    out.push_str("declare void @z_text_set_record(ptr, ptr)\n");
-    out.push_str("declare void @z_association_assign_slot(ptr, ptr)\n");
-    out.push_str("declare void @z_association_drop(ptr)\n");
-    out.push_str("declare void @z_association_drop_slot(ptr)\n");
-    out.push_str("declare void @z_access_assign_slot(ptr, ptr)\n");
-    out.push_str("declare void @z_access_drop(ptr)\n");
-    out.push_str("declare void @z_access_drop_slot(ptr)\n");
-    out.push_str("declare %ZPowerSet @z_ps_literal(i64, ptr)\n");
-    out.push_str("declare void @z_ps_assign_slot(ptr, ptr)\n");
-    out.push_str("declare void @z_ps_drop(ptr)\n");
-    out.push_str("declare void @z_ps_drop_slot(ptr)\n");
-    out.push_str("declare i32 @z_ps_equal_slot(ptr, ptr)\n");
-    out.push_str("declare i32 @z_ps_contains_slot(ptr, i64)\n");
-    out.push_str("declare i32 @z_ps_le_slot(ptr, ptr)\n");
-    out.push_str("declare i32 @z_ps_lt_slot(ptr, ptr)\n");
-    out.push_str("declare i32 @z_ps_ge_slot(ptr, ptr)\n");
-    out.push_str("declare i32 @z_ps_gt_slot(ptr, ptr)\n");
-    out.push_str("declare %ZPowerSet @z_ps_union_slot(ptr, ptr)\n");
-    out.push_str("declare %ZPowerSet @z_ps_intersection_slot(ptr, ptr)\n");
-    out.push_str("declare %ZPowerSet @z_ps_difference_slot(ptr, ptr)\n");
-
-    out.push_str("declare i32 @z_text_equal_text(ptr, ptr)\n");
-    out.push_str("declare i32 @z_text_equal_string(ptr, ptr)\n");
-    out.push_str("declare i64 @z_text_index_slot(ptr)\n");
-    out.push_str("declare void @z_text_set_index(ptr, i64, i64)\n");
-    out.push_str("declare void @z_text_edit_write(ptr, i32, i64, i64)\n");
-    out.push_str("declare void @z_text_edit_read(ptr, i32, i64, i64)\n");
-    out.push_str("declare void @z_text_io_write(ptr, i32, i64)\n");
-    out.push_str("declare void @z_text_io_read(ptr, i32, i64)\n");
-    out.push_str("declare i32 @z_text_begin_read(ptr, i32, i64, i64, i64, i64)\n");
-    out.push_str("declare void @z_text_reset_index(ptr)\n");
-    out.push_str("declare void @z_text_read_literal(ptr, ptr, i64)\n");
-    out.push_str("declare i64 @z_text_read_int_format(ptr, i64, i32, i64, i32, i32)\n");
-    out.push_str("declare i32 @z_text_read_bool_format(ptr, i64, i64, i32, i32)\n");
-    out.push_str("declare i64 @z_text_read_char_format(ptr, i64, i64, i32, i32)\n");
-    out.push_str("declare ptr @z_text_read_string_format(ptr, i64, i64)\n");
-    out.push_str("declare double @z_text_read_float_format(ptr, i64, i64, i32, i32)\n");
-    out.push_str("declare %ZText @z_text_from_string(ptr)\n");
-    out.push_str("declare void @z_text_begin_write(ptr, i32, i64, i64, i64, i64)\n");
-    out.push_str("declare void @z_text_end_write(ptr)\n");
-    out.push_str("declare void @z_text_write(ptr, ptr, i64)\n");
-    out.push_str("declare void @z_text_write_int_format(ptr, i64, i64, i32, i64, i32, i32, i32)\n");
-    out.push_str("declare void @z_text_write_bool_format(ptr, i32, i64, i64, i32, i32, i32)\n");
-    out.push_str("declare void @z_text_write_char_format(ptr, i32, i64, i64, i32, i32, i32)\n");
-    out.push_str("declare void @z_text_write_string_format(ptr, ptr, i64, i64, i32, i32, i32)\n");
-    out.push_str("declare void @z_text_write_float_format(ptr, double, i64, i32, i64, i32, i32, i32, i32, i32)\n");
-    out.push_str("declare void @z_text_drop(ptr)\n");
-    out.push_str("declare void @z_text_drop_slot(ptr)\n");
-    out.push_str("declare ptr @z_text_view(ptr)\n");
-    out.push_str("declare void @z_text_assign(ptr, ptr, i64)\n");
-    out.push_str("declare void @z_text_assign_slot(ptr, ptr)\n");
-    out.push_str(
-        "declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)\n",
-    );
-    out.push_str("declare i32 @setjmp(ptr) returns_twice\n");
-    out.push_str("declare void @z_throw(ptr) noreturn\n");
-    out.push_str("declare ptr @z_exception_current()\n");
-    out.push_str("declare i64 @z_handler_size()\n");
-    out.push_str("declare void @z_handler_init(ptr, ptr)\n");
-    out.push_str("declare void @z_handler_leave(ptr)\n");
-    out.push_str("declare ptr @z_handler_env(ptr)\n");
-    out.push_str("declare ptr @z_handler_current()\n");
-    out.push_str("declare void @z_handler_set(ptr)\n\n");
+    out.push_str(RUNTIME_DECLARATIONS);
 
     let mut globals = HashMap::new();
     let mut procs = HashMap::new();
