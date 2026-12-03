@@ -46,7 +46,8 @@ fail at runtime with interpreter-style diagnostics. Float division by zero,
 bounds, unassigned `OUT` parameters, never-written module structure values, and
 unhandled-exception diagnostics now match the interpreter wording. Region/task
 lock waits now honor the active timeout deadline and run enclosing `TIMEOUT`
-actions.
+actions. A `STOP` in the main module body terminates the program, stops running
+spawned work, and skips the shutdown deadlock check.
 See [llvm-task-workers.md](llvm-task-workers.md). `TERMINATE` and scope-exit
 destruction cancel queued task jobs and stop the worker after any in-flight job
 finishes.

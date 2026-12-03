@@ -342,6 +342,8 @@ pub fn generate(
     out.push_str("declare ptr @calloc(i64, i64)\n");
     out.push_str("declare void @z_runtime_init()\n");
     out.push_str("declare void @z_runtime_shutdown()\n");
+    out.push_str("declare void @z_runtime_terminate()\n");
+    out.push_str("declare i32 @z_runtime_terminated_flag()\n");
     out.push_str("declare ptr @z_process_start(ptr, ptr, i64)\n");
     out.push_str("declare ptr @z_task_for(ptr)\n");
     out.push_str("declare void @z_task_enqueue(ptr, ptr, ptr, i64)\n");
@@ -1198,10 +1200,33 @@ pub fn generate(
 
     out.push_str("define i32 @main() {\nentry:\n");
     out.push_str("  call void @z_runtime_init()\n");
-    for (index, _) in &modules {
-        out.push_str(&format!("  call void @run_module_{index}()\n"));
+    if modules.is_empty() {
+        out.push_str("  call void @z_runtime_shutdown()\n");
+    } else {
+        out.push_str("  br label %module_run_0\n");
+        for (position, (index, _)) in modules.iter().enumerate() {
+            out.push_str(&format!("module_run_{position}:\n"));
+            out.push_str(&format!("  call void @run_module_{index}()\n"));
+            let terminated = format!("%runtime_terminated_{position}");
+            out.push_str(&format!(
+                "  {} = call i32 @z_runtime_terminated_flag()\n",
+                terminated
+            ));
+            let stop = format!("%runtime_stop_{position}");
+            out.push_str(&format!("  {} = icmp ne i32 {}, 0\n", stop, terminated));
+            let next = if position + 1 < modules.len() {
+                format!("module_run_{}", position + 1)
+            } else {
+                "after_modules".to_owned()
+            };
+            out.push_str(&format!(
+                "  br i1 {}, label %after_modules, label %{}\n",
+                stop, next
+            ));
+        }
+        out.push_str("after_modules:\n");
+        out.push_str("  call void @z_runtime_shutdown()\n");
     }
-    out.push_str("  call void @z_runtime_shutdown()\n");
     for (index, module) in &modules {
         for declaration in &module.declarations {
             let Declaration::Var(vars) = declaration else {
@@ -5000,6 +5025,7 @@ impl<'a> Generator<'a> {
                     self.inst("unreachable");
                     self.terminated = true;
                 } else {
+                    self.inst("call void @z_runtime_terminate()");
                     self.br(&self.return_label.clone());
                 }
             }

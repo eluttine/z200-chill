@@ -60,7 +60,8 @@ Current scope includes:
 
 Explicitly **deferred**:
 
-- full main-process termination semantics;
+- interpreter full main-process termination semantics (the LLVM backend
+  terminates the program on a main-process `STOP`);
 - interpreter region-call timeout supervision and scheduler fairness/priority
   guarantees (the LLVM backend now supervises region/task lock-wait timeouts);
 - complete moreta visibility rules and deeper interface inheritance beyond exact

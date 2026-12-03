@@ -320,6 +320,7 @@ static ZProcess *z_ready_tail = NULL;
 static ZHandler *z_main_handlers = NULL;
 static ZCleanup *z_main_cleanups = NULL;
 static int z_runtime_initialized = 0;
+static int z_runtime_terminated = 0;
 
 static size_t z_process_stack_size(void) {
     const char *value = getenv("Z200C_PROCESS_STACK");
@@ -1342,6 +1343,7 @@ void z_runtime_init(void) {
         return;
     }
     z_runtime_initialized = 1;
+    z_runtime_terminated = 0;
     z_virtual_time = getenv("Z200C_VIRTUAL_TIME") != NULL;
     z_virtual_now_ms = z_real_now_ms();
     z_max_process_steps = 0;
@@ -1537,15 +1539,29 @@ void z_runtime_pump_one(void) {
     }
 }
 
+void z_runtime_terminate(void) {
+    z_runtime_terminated = 1;
+    z_ready_head = NULL;
+    z_ready_tail = NULL;
+}
+
+int z_runtime_terminated_flag(void) {
+    return z_runtime_terminated;
+}
+
 void z_runtime_shutdown(void) {
     if (!z_runtime_initialized) {
         return;
     }
-    z_drain_ready();
-    z_task_shutdown_all();
-    z_drain_ready();
-    if ((z_blocked_processes > 0 || z_blocked_receivers > 0) && !z_step_limit_reached) {
-        z_fail("DEADLOCK", "deadlock: no process can continue");
+    if (!z_runtime_terminated) {
+        z_drain_ready();
+        z_task_shutdown_all();
+        z_drain_ready();
+        if ((z_blocked_processes > 0 || z_blocked_receivers > 0) && !z_step_limit_reached) {
+            z_fail("DEADLOCK", "deadlock: no process can continue");
+        }
+    } else {
+        z_task_shutdown_all();
     }
     z_ready_head = NULL;
     z_ready_tail = NULL;
@@ -1557,6 +1573,7 @@ void z_runtime_shutdown(void) {
     z_main_handlers = NULL;
     z_main_cleanups = NULL;
     z_runtime_initialized = 0;
+    z_runtime_terminated = 0;
 }
 
 int64_t z_check_index(int64_t index, int64_t low, int64_t high) {
