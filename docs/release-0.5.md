@@ -43,12 +43,13 @@ Completed:
 
 - Path-sensitive `OUT` definite assignment: every control-flow branch must assign
   the parameter, or the call raises `OUT parameter `x` was not assigned`.
+- Interpreter main-process `STOP` parity with the LLVM backend.
 
 Candidates:
 
 1. Bit strings longer than 512 bits.
 2. Full `Undefined` tracking for locals, partial structures, and paths.
-3. Interpreter parity for LLVM-only region timeouts and main-process `STOP`.
+3. Interpreter region-call timeout supervision.
 
 ## Verification baseline
 

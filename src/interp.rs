@@ -403,13 +403,24 @@ pub fn run_checked(
     interpreter.declare_modules(&program)?;
     interpreter.apply_seizes(&program)?;
 
+    let mut main_stopped = false;
     for (index, module) in program.modules.iter().enumerate() {
         if module.kind.is_spec() {
             continue;
         }
         interpreter.active_module = index;
         interpreter.initialize_declarations(&module.declarations)?;
-        interpreter.run_module(module)?;
+        if interpreter.run_module(module)? {
+            main_stopped = true;
+            break;
+        }
+    }
+
+    if main_stopped {
+        interpreter.destroy_all_module_objects()?;
+        shutdown_scheduler(&scheduler);
+        drop(interpreter);
+        return Ok(());
     }
 
     let max_process_steps = std::env::var("Z200C_MAX_PROCESS_STEPS")
@@ -1833,7 +1844,7 @@ impl<'a> Interpreter<'a> {
         Ok(())
     }
 
-    fn run_module(&mut self, module: &'a Module) -> Result<(), Error> {
+    fn run_module(&mut self, module: &'a Module) -> Result<bool, Error> {
         let body = self.bodies.get(module.span).ok_or_else(|| {
             Error::coded("E0500", module.span, "internal: missing module IR body")
         })?;
@@ -1842,10 +1853,11 @@ impl<'a> Interpreter<'a> {
             result: None,
         };
         match self.exec_with_handler(module.span, &body, &mut frame)? {
-            Flow::Normal | Flow::Return | Flow::Stop | Flow::Timeout | Flow::Exit(None) => Ok(()),
+            Flow::Stop => Ok(true),
+            Flow::Normal | Flow::Return | Flow::Timeout | Flow::Exit(None) => Ok(false),
             Flow::Exit(Some(name)) => {
                 if module.name.as_deref() == Some(name.as_str()) {
-                    Ok(())
+                    Ok(false)
                 } else {
                     Err(Error::coded(
                         "E0508",
