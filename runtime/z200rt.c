@@ -1284,8 +1284,31 @@ void z_lock_enter(ZLock *lock) {
         lock->tail->next = waiter;
         lock->tail = waiter;
     }
-    while (lock->owner != process) {
+    ZWaitGroup group;
+    memset(&group, 0, sizeof(group));
+    group.process = process;
+    group.deadline = z_current_deadline();
+    int64_t deadline = z_current_deadline();
+    z_timer_register(&group, deadline);
+    while (lock->owner != process && !group.done) {
         z_wait_process();
+    }
+    z_timer_cancel(&group);
+    if (lock->owner != process && group.done) {
+        ZLockWaiter **cursor = &lock->head;
+        while (*cursor != NULL) {
+            ZLockWaiter *current = *cursor;
+            if (current == waiter) {
+                *cursor = current->next;
+                if (lock->tail == current) {
+                    lock->tail = NULL;
+                }
+                free(current);
+                break;
+            }
+            cursor = &current->next;
+        }
+        z_fail("Z200_TIMEOUT", "region call timed out");
     }
     lock->depth = 1;
 }

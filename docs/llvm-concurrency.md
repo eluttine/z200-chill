@@ -211,7 +211,9 @@ For cooperative `DELAY` inside a region/object method, the method wrapper must:
 
 This mirrors the interpreter's region/object delay handling. Event and buffer
 components are always referenced through the object storage rather than copied
-into method locals, so waits remain visible across method calls.
+into method locals, so waits remain visible across method calls. Region/task
+lock waits honor the active `AFTER`/`AT` deadline and raise `Z200_TIMEOUT` when
+the deadline expires, so region-call timeout supervision works.
 
 ### Task objects
 
@@ -311,6 +313,7 @@ region stack examples.
 - Deadlock tests (`run_fail/receive_deadlock`) should produce a clear diagnostic.
 - Exception inside a process should be caught by that process's handler.
 - Region delay should release and reacquire locks (handshake regression).
+- A region call waiting on a lock should run its enclosing `TIMEOUT` actions.
 
 ## Risks
 

@@ -44,7 +44,9 @@ Fixed/varying `CHARS`, `WCHARS`, `TEXT`, `WTEXT`, and `BOOLS` length checks now
 fail at runtime with interpreter-style diagnostics. Float division by zero,
 `TERMINATE` of `NULL`, record-index ranges, text access modes, array-slice
 bounds, unassigned `OUT` parameters, never-written module structure values, and
-unhandled-exception diagnostics now match the interpreter wording.
+unhandled-exception diagnostics now match the interpreter wording. Region/task
+lock waits now honor the active timeout deadline and run enclosing `TIMEOUT`
+actions.
 See [llvm-task-workers.md](llvm-task-workers.md). `TERMINATE` and scope-exit
 destruction cancel queued task jobs and stop the worker after any in-flight job
 finishes.

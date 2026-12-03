@@ -7771,6 +7771,106 @@ fn llvm_run_fail_diagnostics() {
 }
 
 #[test]
+fn llvm_region_call_timeouts() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let dir = TempDir::new("z200c-llvm-region-timeout");
+    let package = "llvmregiontimeout";
+    std::fs::write(
+        dir.join("Chill.toml"),
+        format!(
+            r#"
+[package]
+name = "{package}"
+
+[build]
+entry = "src/main.ch"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.ch"),
+        r#"
+M: MODULE
+  SIGNAL done;
+  DCL stop INT INIT := 0;
+  DCL timed_out INT INIT := 0;
+
+  NEWMODE R = REGION BODY
+    Hold: PROC ();
+      CYCLE MILLISECS(1) IN
+        IF stop = 1 THEN
+          EXIT;
+        FI;
+      END;
+    END Hold;
+
+    Ping: PROC ();
+    END Ping;
+  END R;
+
+  DCL r R;
+
+  Holder: PROCESS ();
+    r.Hold();
+  END Holder;
+
+  Tester: PROCESS ();
+    AFTER MILLISECS(5) DELAY IN
+      r.Ping();
+    TIMEOUT
+      stop := 1;
+      timed_out := 1;
+    END;
+    SEND done;
+  END Tester;
+
+  Checker: PROCESS ();
+    RECEIVE CASE
+      (done):
+    ESAC;
+    ASSERT timed_out = 1;
+  END Checker;
+
+  START Holder();
+  START Tester();
+  START Checker();
+  WRITELINE("llvm region timeout ok");
+END M;
+"#,
+    )
+    .unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--llvm")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let binary = dir.join(format!("target/z200c/{package}-llvm"));
+    let run = std::process::Command::new(binary)
+        .env("Z200C_VIRTUAL_TIME", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm region timeout ok\n"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

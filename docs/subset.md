@@ -61,7 +61,8 @@ Current scope includes:
 Explicitly **deferred**:
 
 - full main-process termination semantics;
-- region-call timeout supervision and scheduler fairness/priority guarantees;
+- interpreter region-call timeout supervision and scheduler fairness/priority
+  guarantees (the LLVM backend now supervises region/task lock-wait timeouts);
 - complete moreta visibility rules and deeper interface inheritance beyond exact
   public-component/signature matching;
 - full association/access attribute modification and arbitrary file models;
