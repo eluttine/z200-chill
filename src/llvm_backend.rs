@@ -5043,33 +5043,11 @@ impl<'a> Generator<'a> {
     }
 
     fn type_owns(&self, ty: LlvmType) -> Result<bool, String> {
-        match ty {
-            LlvmType::Ptr
-            | LlvmType::Text { .. }
-            | LlvmType::PowerSet
-            | LlvmType::Association
-            | LlvmType::Access { .. }
-            | LlvmType::Moreta(_) => Ok(true),
-            LlvmType::Struct(id) => {
-                for field in &self.modes.get(id).fields {
-                    let field_ty = llvm_type(&field.ty, self.modes)?;
-                    if self.type_owns(field_ty)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            LlvmType::Array(element, _) => self.array_element_owns(element),
-            _ => Ok(false),
-        }
+        llvm_type_owns(ty, self.modes)
     }
 
     fn array_element_owns(&self, element: ArrayElement) -> Result<bool, String> {
-        match element {
-            ArrayElement::Ptr => Ok(true),
-            ArrayElement::Struct(id) => self.type_owns(LlvmType::Struct(id)),
-            _ => Ok(false),
-        }
+        array_element_owns(element, self.modes)
     }
 
     fn struct_value_pointer(&mut self, value: Value, ty: LlvmType) -> Result<String, String> {

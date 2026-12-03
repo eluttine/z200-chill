@@ -392,7 +392,8 @@ pub(super) fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, St
         | LlvmType::Text { .. }
         | LlvmType::PowerSet
         | LlvmType::Association
-        | LlvmType::Access { .. } => Ok(true),
+        | LlvmType::Access { .. }
+        | LlvmType::Moreta(_) => Ok(true),
         LlvmType::Struct(id) => {
             for field in &modes.get(id).fields {
                 let field_ty = llvm_type(&field.ty, modes)?;
