@@ -196,11 +196,43 @@ struct Local {
     bound: Option<BoundInfo>,
 }
 
+impl Local {
+    fn new(symbol: impl Into<String>, ty: LlvmType) -> Self {
+        Self {
+            symbol: symbol.into(),
+            ty,
+            bound: None,
+        }
+    }
+
+    fn bounded(symbol: impl Into<String>, ty: LlvmType, bound: Option<BoundInfo>) -> Self {
+        Self {
+            symbol: symbol.into(),
+            ty,
+            bound,
+        }
+    }
+
+    fn from_global(global: &Global) -> Self {
+        Self::bounded(global.symbol.clone(), global.ty, global.bound)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Global {
     symbol: String,
     ty: LlvmType,
     bound: Option<BoundInfo>,
+}
+
+impl Global {
+    fn new(symbol: impl Into<String>, ty: LlvmType, bound: Option<BoundInfo>) -> Self {
+        Self {
+            symbol: symbol.into(),
+            ty,
+            bound,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -609,11 +641,7 @@ pub fn generate(
                         let ty = llvm_type(&resolved, modes)?;
                         globals.insert(
                             (*index, var.name.clone()),
-                            Global {
-                                symbol: global_name(*index, &var.name),
-                                ty,
-                                bound: bound_info(&resolved),
-                            },
+                            Global::new(global_name(*index, &var.name), ty, bound_info(&resolved)),
                         );
                     }
                 }
@@ -2613,14 +2641,10 @@ impl<'a> Generator<'a> {
                     }
                     _ => {}
                 }
-                self.scopes.last_mut().expect("scope").insert(
-                    param.name.clone(),
-                    Local {
-                        symbol,
-                        ty: *ty,
-                        bound: None,
-                    },
-                );
+                self.scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(param.name.clone(), Local::new(symbol, *ty));
                 continue;
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
@@ -2654,14 +2678,10 @@ impl<'a> Generator<'a> {
                     symbol
                 ));
             }
-            self.scopes.last_mut().expect("scope").insert(
-                param.name.clone(),
-                Local {
-                    symbol,
-                    ty: *ty,
-                    bound: None,
-                },
-            );
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(param.name.clone(), Local::new(symbol, *ty));
         }
         self.locals(&proc_def.declarations)?;
         let components = moreta_var_components(id, self.modes);
@@ -2700,14 +2720,10 @@ impl<'a> Generator<'a> {
                 field, id.0, index
             ));
             if ty.is_array() || matches!(ty, LlvmType::Event | LlvmType::Buffer) {
-                self.scopes.last_mut().expect("scope").insert(
-                    component_name.clone(),
-                    Local {
-                        symbol: field.clone(),
-                        ty,
-                        bound: None,
-                    },
-                );
+                self.scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(component_name.clone(), Local::new(field.clone(), ty));
                 continue;
             }
             let symbol = self.temp(&format!("{}_value", ident(component_name)));
@@ -2723,14 +2739,10 @@ impl<'a> Generator<'a> {
                 self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, symbol));
             }
-            self.scopes.last_mut().expect("scope").insert(
-                component_name.clone(),
-                Local {
-                    symbol,
-                    ty,
-                    bound: None,
-                },
-            );
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(component_name.clone(), Local::new(symbol, ty));
         }
         self.stmts(body.as_slice())?;
         if !self.terminated {
@@ -2831,14 +2843,10 @@ impl<'a> Generator<'a> {
                 self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), pointer));
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, symbol));
                 loc_writebacks.push((symbol.clone(), pointer, *ty));
-                self.scopes.last_mut().expect("scope").insert(
-                    param.name.clone(),
-                    Local {
-                        symbol,
-                        ty: *ty,
-                        bound: None,
-                    },
-                );
+                self.scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(param.name.clone(), Local::new(symbol, *ty));
                 continue;
             }
             if *ty == LlvmType::Ptr {
@@ -2863,14 +2871,10 @@ impl<'a> Generator<'a> {
                     symbol
                 ));
             }
-            self.scopes.last_mut().expect("scope").insert(
-                param.name.clone(),
-                Local {
-                    symbol,
-                    ty: *ty,
-                    bound: None,
-                },
-            );
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(param.name.clone(), Local::new(symbol, *ty));
         }
         self.locals(&process.declarations)?;
         if process.handler.is_some() {
@@ -2990,14 +2994,10 @@ impl<'a> Generator<'a> {
                     }
                     _ => {}
                 }
-                self.scopes.last_mut().expect("scope").insert(
-                    param.name.clone(),
-                    Local {
-                        symbol,
-                        ty: *ty,
-                        bound: None,
-                    },
-                );
+                self.scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(param.name.clone(), Local::new(symbol, *ty));
                 continue;
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
@@ -3031,14 +3031,10 @@ impl<'a> Generator<'a> {
                     symbol
                 ));
             }
-            self.scopes.last_mut().expect("scope").insert(
-                param.name.clone(),
-                Local {
-                    symbol,
-                    ty: *ty,
-                    bound: None,
-                },
-            );
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(param.name.clone(), Local::new(symbol, *ty));
         }
         self.locals(&proc_def.declarations)?;
         if proc_def.handler.is_some() {
@@ -3177,14 +3173,10 @@ impl<'a> Generator<'a> {
                         "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
                         field, id.0, object, index
                     ));
-                    self.scopes.last_mut().expect("scope").insert(
-                        name.clone(),
-                        Local {
-                            symbol: field,
-                            ty,
-                            bound: None,
-                        },
-                    );
+                    self.scopes
+                        .last_mut()
+                        .expect("scope")
+                        .insert(name.clone(), Local::new(field, ty));
                 }
                 pushed_scope = true;
             }
@@ -3262,14 +3254,10 @@ impl<'a> Generator<'a> {
                 "{} = getelementptr %moreta.{}, ptr {}, i32 0, i32 {}",
                 field, id.0, object, index
             ));
-            self.scopes.last_mut().expect("scope").insert(
-                name.clone(),
-                Local {
-                    symbol: field.clone(),
-                    ty,
-                    bound: None,
-                },
-            );
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .insert(name.clone(), Local::new(field.clone(), ty));
             let Some(ast_expr) = self.moreta_inits.get(&(id, name.clone())).cloned() else {
                 continue;
             };
@@ -3417,11 +3405,7 @@ impl<'a> Generator<'a> {
                 }
                 self.scopes.last_mut().expect("scope").insert(
                     var.name.clone(),
-                    Local {
-                        symbol: symbol.clone(),
-                        ty,
-                        bound: bound_info(&resolved),
-                    },
+                    Local::bounded(symbol.clone(), ty, bound_info(&resolved)),
                 );
                 if let Some(init) = &var.init {
                     let expr = self.lowered.exprs.get(init.value.span()).ok_or_else(|| {
@@ -4782,14 +4766,10 @@ impl<'a> Generator<'a> {
                                 ));
                             }
                         }
-                        self.scopes.last_mut().expect("scope").insert(
-                            binding.clone(),
-                            Local {
-                                symbol: local,
-                                ty,
-                                bound: None,
-                            },
-                        );
+                        self.scopes
+                            .last_mut()
+                            .expect("scope")
+                            .insert(binding.clone(), Local::new(local, ty));
                     }
                     self.stmts(&alternative.actions)?;
                     self.scopes.pop();
@@ -5384,11 +5364,7 @@ impl<'a> Generator<'a> {
         }
         self.globals
             .get(&(import.module, import.name.clone()))
-            .map(|global| Local {
-                symbol: global.symbol.clone(),
-                ty: global.ty,
-                bound: global.bound,
-            })
+            .map(Local::from_global)
     }
 
     fn location(&self, name: &str) -> Result<Local, String> {
@@ -5396,11 +5372,7 @@ impl<'a> Generator<'a> {
             .or_else(|| {
                 self.globals
                     .get(&(self.module, name.to_owned()))
-                    .map(|global| Local {
-                        symbol: global.symbol.clone(),
-                        ty: global.ty,
-                        bound: global.bound,
-                    })
+                    .map(Local::from_global)
             })
             .or_else(|| self.imported_global(name))
             .ok_or_else(|| format!("llvm backend: unknown location `{name}`"))
@@ -6617,14 +6589,11 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&inner);
-                let previous = self.scopes.last_mut().expect("scope").insert(
-                    counter.clone(),
-                    Local {
-                        symbol: symbol.clone(),
-                        ty: LlvmType::I64,
-                        bound: None,
-                    },
-                );
+                let previous = self
+                    .scopes
+                    .last_mut()
+                    .expect("scope")
+                    .insert(counter.clone(), Local::new(symbol.clone(), LlvmType::I64));
                 self.scopes.push(HashMap::new());
                 self.stmts(body)?;
                 self.scopes.pop();
@@ -9377,11 +9346,7 @@ impl<'a> Generator<'a> {
         let local = self.find_local(name).or_else(|| {
             self.globals
                 .get(&(self.module, name.to_owned()))
-                .map(|global| Local {
-                    symbol: global.symbol.clone(),
-                    ty: global.ty,
-                    bound: global.bound,
-                })
+                .map(Local::from_global)
         });
         if let Some(local) = local {
             self.check_defined_name(name)?;
@@ -9445,11 +9410,7 @@ impl<'a> Generator<'a> {
             .or_else(|| {
                 self.globals
                     .get(&(self.module, name.to_owned()))
-                    .map(|global| Local {
-                        symbol: global.symbol.clone(),
-                        ty: global.ty,
-                        bound: global.bound,
-                    })
+                    .map(Local::from_global)
             })
             .or_else(|| self.imported_global(name))
             .ok_or_else(|| format!("llvm backend: unknown assignment target `{name}`"))
