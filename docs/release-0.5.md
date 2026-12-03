@@ -37,12 +37,18 @@ user-facing language features are required for this cycle.
 2. Migrate remaining simple CLI tests incrementally as helpers fit.
 3. Reduce remaining duplicated backend mapping code outside ownership.
 
-## Semantic hardening candidates
+## Semantic hardening
+
+Completed:
+
+- Path-sensitive `OUT` definite assignment: every control-flow branch must assign
+  the parameter, or the call raises `OUT parameter `x` was not assigned`.
+
+Candidates:
 
 1. Bit strings longer than 512 bits.
 2. Full `Undefined` tracking for locals, partial structures, and paths.
-3. Path-sensitive `OUT` definite-assignment checking.
-4. Interpreter parity for LLVM-only region timeouts and main-process `STOP`.
+3. Interpreter parity for LLVM-only region timeouts and main-process `STOP`.
 
 ## Verification baseline
 

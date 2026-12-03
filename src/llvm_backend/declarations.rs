@@ -238,6 +238,57 @@ pub(super) fn assign_target_name(target: &ir::AssignTarget) -> Option<&str> {
     }
 }
 
+pub(super) fn stmts_definitely_assign_name(stmts: &[Stmt], name: &str) -> bool {
+    for stmt in stmts {
+        if stmt_definitely_assigns_name(stmt, name) {
+            return true;
+        }
+    }
+    false
+}
+
+fn stmt_definitely_assigns_name(stmt: &Stmt, name: &str) -> bool {
+    match stmt {
+        Stmt::Assign { target, .. } => assign_target_name(target) == Some(name),
+        Stmt::Begin { actions, .. } | Stmt::Module { actions, .. } => {
+            stmts_definitely_assign_name(actions, name)
+        }
+        Stmt::If {
+            branches,
+            else_actions,
+            ..
+        } => {
+            !branches.is_empty()
+                && branches
+                    .iter()
+                    .all(|branch| stmts_definitely_assign_name(&branch.body, name))
+                && else_actions
+                    .as_ref()
+                    .is_some_and(|actions| stmts_definitely_assign_name(actions, name))
+        }
+        Stmt::Case {
+            alternatives,
+            else_actions,
+            ..
+        } => {
+            !alternatives.is_empty()
+                && alternatives
+                    .iter()
+                    .all(|alternative| stmts_definitely_assign_name(&alternative.body, name))
+                && else_actions
+                    .as_ref()
+                    .is_some_and(|actions| stmts_definitely_assign_name(actions, name))
+        }
+        Stmt::Labelled { action, .. } | Stmt::Handled { action, .. } => {
+            stmt_definitely_assigns_name(action, name)
+        }
+        Stmt::Timing { body, timeout, .. } => {
+            stmts_definitely_assign_name(body, name) && stmts_definitely_assign_name(timeout, name)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn stmts_assign_name(stmts: &[Stmt], name: &str) -> bool {
     struct Visitor<'a> {
         name: &'a str,

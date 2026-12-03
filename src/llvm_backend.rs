@@ -707,7 +707,7 @@ pub fn generate(
                 .params
                 .iter()
                 .filter(|param| param.passing == Passing::Out)
-                .filter(|param| !stmts_assign_name(body.as_slice(), &param.name))
+                .filter(|param| !stmts_definitely_assign_name(body.as_slice(), &param.name))
                 .map(|param| param.name.clone())
                 .collect::<Vec<_>>();
             if !missing.is_empty() {

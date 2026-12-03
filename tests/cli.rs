@@ -7788,6 +7788,65 @@ END M;
 }
 
 #[test]
+fn llvm_out_parameters_require_definite_assignment() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let assigned = Package::new(
+        "z200c-llvm-out-assigned",
+        "llvmoutassigned",
+        r#"
+M: MODULE
+  DCL value INT INIT := 1;
+  P: PROC (x INT OUT);
+    IF value = 1 THEN
+      x := 7;
+    ELSE
+      x := 9;
+    FI;
+  END P;
+  DCL result INT;
+  P(result);
+  ASSERT result = 7;
+  WRITELINE("llvm out assigned ok");
+END M;
+"#,
+    );
+    assert_success(&assigned.compile_llvm());
+    let run = assigned.run();
+    assert_success(&run);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "llvm out assigned ok\n"
+    );
+
+    let missing = Package::new(
+        "z200c-llvm-out-missing",
+        "llvmoutmissing",
+        r#"
+M: MODULE
+  DCL value INT INIT := 0;
+  P: PROC (x INT OUT);
+    IF value = 1 THEN
+      x := 7;
+    FI;
+  END P;
+  DCL result INT;
+  P(result);
+END M;
+"#,
+    );
+    assert_success(&missing.compile_llvm());
+    let run = missing.run();
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("OUT parameter `x` was not assigned"),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
