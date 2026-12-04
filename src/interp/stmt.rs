@@ -177,7 +177,14 @@ impl<'a> Interpreter<'a> {
                     self.deadline = Some(deadline);
                     let flow = self.exec_stmts(body, frame);
                     self.deadline = previous;
-                    match flow? {
+                    let flow = match flow {
+                        Ok(flow) => flow,
+                        Err(error) if error.exception.as_deref() == Some("Z200_TIMEOUT") => {
+                            Flow::Timeout
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    match flow {
                         Flow::Timeout => {
                             let flow = self.exec_stmts(timeout, frame)?;
                             if !matches!(flow, Flow::Normal) {

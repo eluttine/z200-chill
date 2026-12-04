@@ -221,13 +221,13 @@ fn resume_process(
                     .sleepers
                     .push((deadline, runnable.entry));
             }
-            ProcessYield::AcquireObject { object } => {
+            ProcessYield::AcquireObject { object, deadline } => {
                 scheduler
                     .borrow_mut()
                     .object_waiters
                     .entry(object)
                     .or_default()
-                    .push(runnable.entry);
+                    .push((deadline, runnable.entry));
             }
             ProcessYield::TaskWait { object } => {
                 scheduler
@@ -237,13 +237,13 @@ fn resume_process(
                     .or_default()
                     .push(runnable.entry);
             }
-            ProcessYield::AcquireRegion { region } => {
+            ProcessYield::AcquireRegion { region, deadline } => {
                 scheduler
                     .borrow_mut()
                     .region_waiters
                     .entry(region)
                     .or_default()
-                    .push(runnable.entry);
+                    .push((deadline, runnable.entry));
             }
         },
         corosensei::CoroutineResult::Return(result) => {
@@ -735,9 +735,11 @@ enum ProcessYield {
     },
     AcquireRegion {
         region: usize,
+        deadline: Option<Instant>,
     },
     AcquireObject {
         object: usize,
+        deadline: Option<Instant>,
     },
     TaskWait {
         object: usize,
@@ -846,9 +848,9 @@ struct ScheduleState {
     task_workers: HashSet<usize>,
     task_stopped: HashSet<usize>,
     region_owner: HashMap<usize, usize>,
-    region_waiters: HashMap<usize, Vec<ProcessEntry>>,
+    region_waiters: HashMap<usize, Vec<(Option<Instant>, ProcessEntry)>>,
     object_owner: HashMap<usize, usize>,
-    object_waiters: HashMap<usize, Vec<ProcessEntry>>,
+    object_waiters: HashMap<usize, Vec<(Option<Instant>, ProcessEntry)>>,
     main_wait: Option<MainWait>,
     main_wake: Option<ProcessInput>,
 }
@@ -899,7 +901,7 @@ fn cooperative_delay(
     })
 }
 
-fn cooperative_acquire_region(region: usize) -> Result<(), Error> {
+fn cooperative_acquire_region(region: usize, deadline: Option<Instant>) -> Result<(), Error> {
     CURRENT_YIELDER.with(|slot| {
         let ptr = slot.get();
         if ptr.is_null() {
@@ -910,7 +912,15 @@ fn cooperative_acquire_region(region: usize) -> Result<(), Error> {
             ));
         }
         unsafe {
-            let _: ProcessInput = (*ptr).suspend(ProcessYield::AcquireRegion { region });
+            let input: ProcessInput =
+                (*ptr).suspend(ProcessYield::AcquireRegion { region, deadline });
+            if let ProcessInput::Timeout = input {
+                return Err(Error::exception(
+                    "Z200_TIMEOUT",
+                    Span::new(SourceId(0), 0, 0),
+                    "region call timed out",
+                ));
+            }
         }
         Ok(())
     })
@@ -997,7 +1007,7 @@ fn cooperative_task_wait(object: usize) -> Result<ProcessInput, Error> {
     })
 }
 
-fn cooperative_acquire_object(object: usize) -> Result<(), Error> {
+fn cooperative_acquire_object(object: usize, deadline: Option<Instant>) -> Result<(), Error> {
     CURRENT_YIELDER.with(|slot| {
         let ptr = slot.get();
         if ptr.is_null() {
@@ -1008,7 +1018,15 @@ fn cooperative_acquire_object(object: usize) -> Result<(), Error> {
             ));
         }
         unsafe {
-            let _: ProcessInput = (*ptr).suspend(ProcessYield::AcquireObject { object });
+            let input: ProcessInput =
+                (*ptr).suspend(ProcessYield::AcquireObject { object, deadline });
+            if let ProcessInput::Timeout = input {
+                return Err(Error::exception(
+                    "Z200_TIMEOUT",
+                    Span::new(SourceId(0), 0, 0),
+                    "region call timed out",
+                ));
+            }
         }
         Ok(())
     })
@@ -1070,11 +1088,23 @@ fn next_timed_deadline(scheduler: &Rc<RefCell<ScheduleState>>) -> Option<Instant
                 )
         })
         .min();
+    let region_deadline = state
+        .region_waiters
+        .values()
+        .flat_map(|waiters| waiters.iter().filter_map(|(deadline, _)| *deadline))
+        .min();
+    let object_deadline = state
+        .object_waiters
+        .values()
+        .flat_map(|waiters| waiters.iter().filter_map(|(deadline, _)| *deadline))
+        .min();
     [
         waiting_deadline,
         receiver_deadline,
         sleeper_deadline,
         buffer_deadline,
+        region_deadline,
+        object_deadline,
     ]
     .into_iter()
     .flatten()
@@ -1164,6 +1194,40 @@ fn expire_timed_waiters(scheduler: &Rc<RefCell<ScheduleState>>) {
     for receivers in state.receivers.values_mut() {
         receivers.retain(|(id, _, _)| !expired_ids.contains(id));
     }
+    for waiters in state.region_waiters.values_mut() {
+        let mut index = 0;
+        while index < waiters.len() {
+            if waiters[index].0.is_some_and(|deadline| deadline <= now) {
+                let (_, entry) = waiters.remove(index);
+                expired.push(Runnable {
+                    input: ProcessInput::Timeout,
+                    entry,
+                });
+            } else {
+                index += 1;
+            }
+        }
+    }
+    state
+        .region_waiters
+        .retain(|_, waiters| !waiters.is_empty());
+    for waiters in state.object_waiters.values_mut() {
+        let mut index = 0;
+        while index < waiters.len() {
+            if waiters[index].0.is_some_and(|deadline| deadline <= now) {
+                let (_, entry) = waiters.remove(index);
+                expired.push(Runnable {
+                    input: ProcessInput::Timeout,
+                    entry,
+                });
+            } else {
+                index += 1;
+            }
+        }
+    }
+    state
+        .object_waiters
+        .retain(|_, waiters| !waiters.is_empty());
     let mut index = 0;
     while index < state.sleepers.len() {
         if state.sleepers[index].0 <= now {
@@ -5138,7 +5202,7 @@ impl<'a> Interpreter<'a> {
                     .insert(object, self.process_id);
             }
             Some(owner) if owner == self.process_id => {}
-            Some(_) => cooperative_acquire_object(object)?,
+            Some(_) => cooperative_acquire_object(object, self.deadline)?,
         }
         self.object_depths.insert(object, 1);
         Ok(())
@@ -5156,7 +5220,7 @@ impl<'a> Interpreter<'a> {
         let mut scheduler = self.scheduler.borrow_mut();
         if let Some(waiters) = scheduler.object_waiters.get_mut(&object) {
             if !waiters.is_empty() {
-                let entry = waiters.remove(0);
+                let (_, entry) = waiters.remove(0);
                 scheduler.object_owner.insert(object, entry.id);
                 scheduler.ready.push_back(Runnable {
                     input: ProcessInput::None,
@@ -5182,7 +5246,7 @@ impl<'a> Interpreter<'a> {
                     .insert(region, self.process_id);
             }
             Some(owner) if owner == self.process_id => {}
-            Some(_) => cooperative_acquire_region(region)?,
+            Some(_) => cooperative_acquire_region(region, self.deadline)?,
         }
         self.region_depths.insert(region, 1);
         Ok(())
@@ -5200,7 +5264,7 @@ impl<'a> Interpreter<'a> {
         let mut scheduler = self.scheduler.borrow_mut();
         if let Some(waiters) = scheduler.region_waiters.get_mut(&region) {
             if !waiters.is_empty() {
-                let entry = waiters.remove(0);
+                let (_, entry) = waiters.remove(0);
                 scheduler.region_owner.insert(region, entry.id);
                 scheduler.ready.push_back(Runnable {
                     input: ProcessInput::None,

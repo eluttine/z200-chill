@@ -74,7 +74,8 @@ asserts end-to-end delivery invariants.
   a coroutine remains deferred.
 - Timeouts are enforced at blocking points (`DELAY`, `RECEIVE`, buffer waits), not
   during arbitrary long-running computation.
-- Region-call timeout supervision is not implemented.
+- Region-call timeout supervision is implemented for region/task lock waits in
+  both the interpreter and LLVM runtime.
 - Task-object workers are stopped by `TERMINATE` or when a statically declared task
   object's enclosing scope ends.
 - Buffer grant encoding supports referable element modes, including structure modes.
