@@ -1342,6 +1342,10 @@ void z_lock_leave(ZLock *lock) {
 }
 
 /* --- Runtime lifecycle and scheduler ----------------------------------- */
+int z_runtime_abi_version(void) {
+    return Z200_RUNTIME_ABI_VERSION;
+}
+
 void z_runtime_init(void) {
     if (z_runtime_initialized) {
         return;

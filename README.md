@@ -6,11 +6,11 @@ CHILL was designed for large, long-lived, high-reliability systems (such as tele
 
 ## Project Status
 
-Early development. `z200c` currently provides:
+Current release: `v0.5.0`. `z200c` currently provides:
 
 - **Packages and CLI** — `Chill.toml` loading, multi-file packages, package-directory and grant-file dependencies, and single-file `.ch` scripts without a manifest.
 - **Frontend** — lexer, parser, AST, and a typed expression/statement IR for the supported CHILL subset.
-- **LLVM preview backend** — `z200c compile --llvm` emits textual LLVM IR and supports text, powersets, associations, module-mode objects, and cooperative concurrency; see [docs/llvm.md](docs/llvm.md). The C backend remains the default.
+- **LLVM preview backend** — `z200c compile --backend=llvm` emits textual LLVM IR and supports the broad native language subset, including text, powersets, associations, module-mode objects, and cooperative concurrency; see [docs/llvm.md](docs/llvm.md). The C backend remains the default sequential backend.
 - **Native backend** — `z200c compile` emits C for a sequential subset, including procedures, arrays, structures, powersets, scalar references, runtime checks, and exception handlers, and builds a native executable; the interpreter remains the reference for unsupported features.
 - **Modes and checks** — mode checking, static exception-flow checks, and stable diagnostic codes with multiple errors reported together; see [docs/diagnostics.md](docs/diagnostics.md).
 - **Modules and interfaces** — `GRANT`/`SEIZE`, qualified names, `GRANT ALL`/`SEIZE ALL`, `PREFIXED`, `TO` friends, structure-mode `FORBID`, `SPEC MODULE` body validation, and TOML grant files.

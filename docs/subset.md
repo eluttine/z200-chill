@@ -138,13 +138,17 @@ Implemented in `z200c`:
 
 Not implemented yet (rejected or deferred with a diagnostic):
 
-- full main-process termination semantics;
-- region-call timeout supervision and priority/fairness scheduling guarantees;
+- running the main module body as a coroutine and priority/fairness scheduling
+  guarantees;
 - deeper interface/`IMPLEMENTS` rules beyond exact public-component matching and full
-  moreta visibility rules.
+  moreta visibility rules;
+- complete association/access attribute modification and arbitrary file models;
+- nested `REF`/`ROW` modes and arrays of buffers;
+- LLVM bit strings longer than 512 bits and full `Undefined` dataflow tracking.
 
-The interpreter is a bootstrap for validating semantics; native code generation is a
-later milestone.
+The interpreter is the semantic reference. The C backend provides the portable
+sequential native subset; the LLVM backend provides the broad native preview,
+including concurrency and moreta objects.
 
 ---
 

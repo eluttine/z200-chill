@@ -7,8 +7,8 @@ stabilization**.
 
 ## Goals
 
-1. Explicit backend selection via CLI and `Chill.toml`.
-2. Stabilize and document the LLVM runtime ABI.
+1. [x] Explicit backend selection via CLI and `Chill.toml`.
+2. [x] Stabilize and document the LLVM runtime ABI.
 3. Improve backend test matrix and missing-toolchain diagnostics.
 4. Refresh stale language-support documentation.
 5. Close one semantic hardening gap.
@@ -24,10 +24,10 @@ stabilization**.
 
 ## Runtime ABI work
 
-- Version the runtime ABI.
-- Separate supported entry points from internal helpers.
-- Document packaging/linking expectations.
-- Add ABI smoke coverage for generated LLVM and the runtime library.
+- [x] Version the runtime ABI.
+- [x] Generated LLVM checks `z_runtime_abi_version()` at startup.
+- [x] Document packaging/linking expectations in [runtime-abi.md](runtime-abi.md).
+- [ ] Further separate supported entry points from internal helpers.
 
 ## Regression work
 

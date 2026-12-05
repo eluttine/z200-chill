@@ -96,12 +96,28 @@ impl Package {
             .unwrap()
     }
 
+    fn compile_llvm_with_env(&self, key: &str, value: &str) -> Output {
+        z200c()
+            .arg("compile")
+            .arg("--llvm")
+            .arg(&self.dir)
+            .env(key, value)
+            .output()
+            .unwrap()
+    }
+
     fn binary(&self) -> PathBuf {
         self.dir.join(format!("target/z200c/{}-llvm", self.name))
     }
 
     fn run(&self) -> Output {
         Command::new(self.binary()).output().unwrap()
+    }
+
+    fn run_default(&self) -> Output {
+        Command::new(self.dir.join(format!("target/z200c/{}", self.name)))
+            .output()
+            .unwrap()
     }
 
     fn run_with_env(&self, key: &str, value: &str) -> Output {
@@ -7861,6 +7877,26 @@ END M;
 }
 
 #[test]
+fn llvm_reports_missing_compiler() {
+    let package = Package::new(
+        "z200c-llvm-missing-compiler",
+        "llvmmissingcc",
+        r#"
+M: MODULE
+  WRITELINE("never");
+END M;
+"#,
+    );
+    let output = package.compile_llvm_with_env("Z200C_LLVM_CC", "definitely-not-a-compiler");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot run LLVM compiler `definitely-not-a-compiler`"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn backend_selection_cli_and_manifest() {
     let source = r#"
 M: MODULE
@@ -7870,9 +7906,7 @@ END M;
 
     let c_package = Package::new("z200c-backend-c", "backendc", source);
     assert_success(&c_package.compile_backend("c"));
-    let run = Command::new(c_package.dir.join("target/z200c/backendc"))
-        .output()
-        .unwrap();
+    let run = c_package.run_default();
     assert_success(&run);
     assert_eq!(String::from_utf8_lossy(&run.stdout), "backend ok\n");
 
