@@ -1,5 +1,7 @@
 # 0.5 development plan
 
+Status: **complete**. Release checklist: [release-0.5.0.md](release-0.5.0.md).
+
 Branch: `0.5-dev`
 
 Release focus: **structural refactoring and semantic hardening**. No new

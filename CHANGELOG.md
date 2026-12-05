@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.5.0
+
+Release focus: structural refactoring and semantic hardening. No new
+user-facing language surface is introduced in this release.
+
+### Refactored
+
+- LLVM backend split into focused modules:
+  `types`, `declarations`, `expr`, `stmt`, and `moreta`.
+- Interpreter expression and statement evaluation split into `interp/expr` and
+  `interp/stmt`.
+- Shared `StmtVisitor` / `walk_stmts` traversal in the IR.
+- LLVM runtime declarations centralized in one constant.
+- `Local`/`Global` constructors replace ad-hoc construction.
+- LLVM ownership classification unified between declarations and codegen.
+- Runtime source grouped into explicit sections.
+- Reusable `Package` helpers in CLI tests; newer LLVM tests migrated.
+
+### Hardened
+
+- `OUT` parameters require definite assignment along all branches.
+- Main-process `STOP` semantics match between interpreter and LLVM backend.
+- Interpreter region/task lock waits now honor enclosing timeouts and run
+  `TIMEOUT` actions, matching the LLVM backend.
+- Added `main_process_stop.ch` and `region_call_timeout.ch` fixtures.
+
+### Known limitations
+
+- C backend remains the default native backend and intentionally stops before
+  moreta and concurrency.
+- LLVM bit strings longer than 512 bits are rejected.
+- `Undefined` tracking remains conservative for locals and partial structures.
+- The LLVM runtime ABI is internal to this compiler/runtime pair.
+
 ## 0.4.0
 
 Release focus: hardening the LLVM concurrency preview and closing semantic gaps
