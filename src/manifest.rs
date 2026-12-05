@@ -42,11 +42,29 @@ pub struct Package {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    C,
+    Llvm,
+}
+
+impl Backend {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "c" => Ok(Self::C),
+            "llvm" => Ok(Self::Llvm),
+            other => Err(format!("unknown backend `{other}`; expected `c` or `llvm`")),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Build {
     pub entry: PathBuf,
     /// `None` means auto-discover `.ch` files next to the entry.
     pub sources: Option<Vec<PathBuf>>,
+    /// `None` uses the compiler default backend.
+    pub backend: Option<Backend>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,6 +91,8 @@ struct RawBuild {
     entry: Option<String>,
     #[serde(default)]
     sources: Option<Vec<String>>,
+    #[serde(default)]
+    backend: Option<String>,
 }
 
 impl Manifest {
@@ -131,6 +151,13 @@ impl Manifest {
             }
         };
 
+        let backend = raw
+            .build
+            .backend
+            .as_deref()
+            .map(Backend::parse)
+            .transpose()?;
+
         let mut dependencies = HashMap::new();
         for (name, path) in raw.dependencies {
             let name = name.trim();
@@ -162,6 +189,7 @@ impl Manifest {
             build: Build {
                 entry: PathBuf::from(entry),
                 sources,
+                backend,
             },
             dependencies,
             pieces,
@@ -202,6 +230,32 @@ entry = "src/main.ch"
                 PathBuf::from("src/extra.ch")
             ])
         );
+    }
+
+    #[test]
+    fn parses_backend_selection() {
+        for (value, expected) in [
+            ("c", Backend::C),
+            ("llvm", Backend::Llvm),
+            ("LLVM", Backend::Llvm),
+        ] {
+            let text = MANIFEST.replace(
+                "entry = \"src/main.ch\"",
+                &format!("entry = \"src/main.ch\"\nbackend = \"{value}\"",),
+            );
+            let manifest = Manifest::parse(&text).unwrap();
+            assert_eq!(manifest.build.backend, Some(expected));
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_backend() {
+        let text = MANIFEST.replace(
+            "entry = \"src/main.ch\"",
+            "entry = \"src/main.ch\"\nbackend = \"wasm\"",
+        );
+        let err = Manifest::parse(&text).unwrap_err();
+        assert!(err.contains("unknown backend"));
     }
 
     #[test]

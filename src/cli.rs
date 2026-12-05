@@ -3,7 +3,7 @@ use crate::diagnostics;
 use crate::grant;
 use crate::interp;
 use crate::lexer;
-use crate::manifest::{Build, Manifest, Package};
+use crate::manifest::{Backend, Build, Manifest, Package};
 use crate::parser;
 use crate::program;
 use crate::sema;
@@ -38,11 +38,31 @@ where
             run_package(Path::new(&target))
         }
         Some("compile") => {
-            let mut llvm = false;
+            let mut backend = None;
             let mut target = None;
-            for arg in args {
+            while let Some(arg) = args.next() {
                 if arg == "--llvm" {
-                    llvm = true;
+                    backend = Some(Backend::Llvm);
+                } else if let Some(value) = arg.strip_prefix("--backend=") {
+                    match Backend::parse(value) {
+                        Ok(value) => backend = Some(value),
+                        Err(message) => {
+                            eprintln!("error: {message}");
+                            return 2;
+                        }
+                    }
+                } else if arg == "--backend" {
+                    let Some(value) = args.next() else {
+                        eprintln!("error: --backend requires `c` or `llvm`");
+                        return 2;
+                    };
+                    match Backend::parse(&value) {
+                        Ok(value) => backend = Some(value),
+                        Err(message) => {
+                            eprintln!("error: {message}");
+                            return 2;
+                        }
+                    }
                 } else if target.is_none() {
                     target = Some(arg);
                 } else {
@@ -50,7 +70,7 @@ where
                     return 2;
                 }
             }
-            compile_package(Path::new(target.as_deref().unwrap_or(".")), llvm)
+            compile_package(Path::new(target.as_deref().unwrap_or(".")), backend)
         }
         Some("grant") | Some("build") => {
             let target = args.next().unwrap_or_else(|| ".".to_owned());
@@ -88,8 +108,8 @@ fn run_package(target: &Path) -> i32 {
     }
 }
 
-fn compile_package(target: &Path, llvm: bool) -> i32 {
-    match compile_impl(target, llvm) {
+fn compile_package(target: &Path, backend: Option<Backend>) -> i32 {
+    match compile_impl(target, backend) {
         Ok(path) => {
             println!("wrote {}", path.display());
             0
@@ -101,8 +121,11 @@ fn compile_package(target: &Path, llvm: bool) -> i32 {
     }
 }
 
-fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
+fn compile_impl(target: &Path, requested_backend: Option<Backend>) -> Result<PathBuf, String> {
     let package = load_package(target, false)?;
+    let backend = requested_backend
+        .or(package.manifest.build.backend)
+        .unwrap_or(Backend::C);
     let check = sema::analyze_with_externals(
         &package.program,
         crate::manifest::WidthProfile::default(),
@@ -129,7 +152,7 @@ fn compile_impl(target: &Path, llvm: bool) -> Result<PathBuf, String> {
     let out_dir = package.package_dir.join("target").join("z200c");
     let runtime_lib = prepare_native_runtime(&out_dir)?;
 
-    if llvm {
+    if backend == Backend::Llvm {
         let llvm_source = crate::llvm_backend::generate(
             &package.program,
             &check,
@@ -472,6 +495,7 @@ fn load_script(target: &Path) -> Result<LoadedPackage, String> {
         build: Build {
             entry: entry_name,
             sources: Some(Vec::new()),
+            backend: None,
         },
         dependencies: std::collections::HashMap::new(),
         pieces: std::collections::HashMap::new(),
@@ -1091,7 +1115,7 @@ fn print_help() {
 Usage:
   z200c check [path]    Parse and mode-check a package
   z200c run [path]      Execute a package
-  z200c compile [--llvm] [path]
+  z200c compile [--backend=c|llvm] [path]
                         Compile a supported subset with the C or LLVM backend
   z200c grant [path]    Parse, check, and write the package grant file
   z200c build [path]    Alias for `grant`

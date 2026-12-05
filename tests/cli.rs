@@ -73,6 +73,20 @@ impl Package {
         }
     }
 
+    fn compile(&self) -> Output {
+        z200c().arg("compile").arg(&self.dir).output().unwrap()
+    }
+
+    fn compile_backend(&self, backend: &str) -> Output {
+        z200c()
+            .arg("compile")
+            .arg("--backend")
+            .arg(backend)
+            .arg(&self.dir)
+            .output()
+            .unwrap()
+    }
+
     fn compile_llvm(&self) -> Output {
         z200c()
             .arg("compile")
@@ -7844,6 +7858,47 @@ END M;
         "stderr: {}",
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+#[test]
+fn backend_selection_cli_and_manifest() {
+    let source = r#"
+M: MODULE
+  WRITELINE("backend ok");
+END M;
+"#;
+
+    let c_package = Package::new("z200c-backend-c", "backendc", source);
+    assert_success(&c_package.compile_backend("c"));
+    let run = Command::new(c_package.dir.join("target/z200c/backendc"))
+        .output()
+        .unwrap();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "backend ok\n");
+
+    let llvm_package = Package::new("z200c-backend-llvm", "backendllvm", source);
+    assert_success(&llvm_package.compile_backend("llvm"));
+    let run = llvm_package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "backend ok\n");
+
+    let manifest_package = Package::new("z200c-backend-manifest", "backendmanifest", source);
+    std::fs::write(
+        manifest_package.dir.join("Chill.toml"),
+        r#"
+[package]
+name = "backendmanifest"
+
+[build]
+entry = "src/main.ch"
+backend = "llvm"
+"#,
+    )
+    .unwrap();
+    assert_success(&manifest_package.compile());
+    let run = manifest_package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "backend ok\n");
 }
 
 #[test]

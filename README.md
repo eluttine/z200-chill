@@ -22,7 +22,7 @@ Early development. `z200c` currently provides:
 cargo run -- check examples/hello
 cargo run -- run examples/hello
 cargo run -- compile examples/hello
-cargo run -- compile --llvm examples/hello
+cargo run -- compile --backend=llvm examples/hello
 cargo run -- grant examples/spec
 ```
 
