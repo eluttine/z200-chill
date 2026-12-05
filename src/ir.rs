@@ -538,6 +538,73 @@ pub enum Stmt {
     },
 }
 
+pub trait StmtVisitor {
+    fn visit_stmt(&mut self, _stmt: &Stmt) {}
+}
+
+pub fn walk_stmts<V: StmtVisitor>(stmts: &[Stmt], visitor: &mut V) {
+    for stmt in stmts {
+        visitor.visit_stmt(stmt);
+        walk_children(stmt, visitor);
+    }
+}
+
+fn walk_children<V: StmtVisitor>(stmt: &Stmt, visitor: &mut V) {
+    match stmt {
+        Stmt::Timing { body, timeout, .. } => {
+            walk_stmts(body, visitor);
+            walk_stmts(timeout, visitor);
+        }
+        Stmt::Cycle { body, .. } | Stmt::Do { body, .. } => walk_stmts(body, visitor),
+        Stmt::Begin { actions, .. } | Stmt::Module { actions, .. } => walk_stmts(actions, visitor),
+        Stmt::If {
+            branches,
+            else_actions,
+            ..
+        } => {
+            for branch in branches {
+                walk_stmts(&branch.body, visitor);
+            }
+            if let Some(actions) = else_actions {
+                walk_stmts(actions, visitor);
+            }
+        }
+        Stmt::Case {
+            alternatives,
+            else_actions,
+            ..
+        } => {
+            for alternative in alternatives {
+                walk_stmts(&alternative.body, visitor);
+            }
+            if let Some(actions) = else_actions {
+                walk_stmts(actions, visitor);
+            }
+        }
+        Stmt::Labelled { action, .. } | Stmt::Handled { action, .. } => {
+            walk_stmts(std::slice::from_ref(action.as_ref()), visitor)
+        }
+        Stmt::ReceiveCase {
+            alternatives,
+            else_actions,
+            ..
+        } => {
+            for alternative in alternatives {
+                walk_stmts(&alternative.actions, visitor);
+            }
+            if let Some(actions) = else_actions {
+                walk_stmts(actions, visitor);
+            }
+        }
+        Stmt::DelayCase { alternatives, .. } => {
+            for alternative in alternatives {
+                walk_stmts(&alternative.actions, visitor);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Debug)]
 pub struct BranchIr {
     pub condition: Node,

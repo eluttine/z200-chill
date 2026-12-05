@@ -7,6 +7,7 @@ static ZRcEntry *z_rc_entries = NULL;
 
 static size_t z_rc_live = 0;
 
+/* --- Reference-counted payloads and string helpers ---------------------- */
 size_t z_rc_live_count(void) {
     return z_rc_live;
 }
@@ -710,6 +711,7 @@ static void z_signal_copy_values(ZWaitGroup *group, const int64_t *values, int64
     group->value_count = limit;
 }
 
+/* --- Events, signals, buffers, and timing ----------------------------- */
 void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProcess *target, int64_t priority) {
     z_last_sender_process = z_current_process;
     ZSignalWaiter *best = NULL;
@@ -1169,6 +1171,7 @@ static void z_task_worker(void *env) {
     }
 }
 
+/* --- Region/task locks and task workers ------------------------------- */
 ZTask *z_task_for(void *object) {
     ZTask *task = z_tasks;
     while (task != NULL) {
@@ -1338,6 +1341,7 @@ void z_lock_leave(ZLock *lock) {
     free(waiter);
 }
 
+/* --- Runtime lifecycle and scheduler ----------------------------------- */
 void z_runtime_init(void) {
     if (z_runtime_initialized) {
         return;
@@ -1576,6 +1580,7 @@ void z_runtime_shutdown(void) {
     z_runtime_terminated = 0;
 }
 
+/* --- Arrays, slices, powersets, ranges, and integer checks ------------ */
 int64_t z_check_index(int64_t index, int64_t low, int64_t high) {
     if (index < low || index > high) { z_fail("RANGEFAIL", "array index out of bounds"); }
     return index;
@@ -1703,6 +1708,7 @@ void *z_check_ref(const void *pointer) {
     return (void *)pointer;
 }
 
+/* --- Bit strings ------------------------------------------------------ */
 #define Z_BITS_WORDS 8
 #define Z_BITS_MAX (Z_BITS_WORDS * 64)
 
@@ -2380,6 +2386,7 @@ int z_association_is_associated(const ZAssociation *association) {
     return association->associated;
 }
 
+/* --- Associations and access locations -------------------------------- */
 int64_t z_access_usage(const ZAccess *access) {
     if (!access->connected) {
         z_fail("NOTCONNECTED", "access location is not connected");
@@ -2546,6 +2553,7 @@ void z_write_record(
     }
 }
 
+/* --- Text locations --------------------------------------------------- */
 const char *z_text_view(const ZText *text) {
     const char *record = text->record_alias != NULL
         ? *text->record_alias

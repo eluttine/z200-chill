@@ -1,0 +1,1058 @@
+use super::*;
+
+impl<'a> Interpreter<'a> {
+    pub(super) fn eval_ir(&mut self, expr: &ir::Expr) -> Result<Value, Error> {
+        match expr {
+            ir::Expr::Integer {
+                value, ty, span, ..
+            } => self.make_int(*value, type_kind(*ty), *span),
+            ir::Expr::Float { value, .. } => Ok(Value::Float(*value)),
+            ir::Expr::SetValue { value, .. } => Ok(Value::Set(*value)),
+            ir::Expr::FloatConversion { arg, span, .. } => {
+                let value = self.eval_ir(arg)?;
+                match value {
+                    Value::Float(value) => Ok(Value::Float(value)),
+                    Value::Int { value, .. } => Ok(Value::Float(value as f64)),
+                    _ => Err(Error::coded(
+                        "E0507",
+                        *span,
+                        "conversion to FLOAT requires a numeric value",
+                    )),
+                }
+            }
+            ir::Expr::Bool { value, .. } => Ok(Value::Bool(*value)),
+            ir::Expr::Char { value, .. } => Ok(Value::Char(*value)),
+            ir::Expr::String { value, .. } => Ok(Value::String(value.clone())),
+            ir::Expr::Bits { value, .. } => Ok(Value::Bits(value.clone())),
+            ir::Expr::Null { .. } => Ok(Value::Ref(None)),
+            ir::Expr::This { span, .. } => {
+                if self.process_id == usize::MAX {
+                    return Err(Error::coded(
+                        "E0500",
+                        *span,
+                        "THIS is only valid inside a process",
+                    ));
+                }
+                Ok(Value::Instance(self.process_id))
+            }
+            ir::Expr::Start {
+                process,
+                args,
+                passing,
+                targets,
+                span,
+                ..
+            } => {
+                let Some(process_ref) = self.lookup_process(process) else {
+                    return Err(Error::coded(
+                        "E0505",
+                        *span,
+                        format!("unknown process `{process}`"),
+                    ));
+                };
+                let call_args = self.prepare_call_args(args, passing, targets, *span)?;
+                self.spawn_process(process_ref, call_args, *span)
+                    .map(Value::Instance)
+            }
+            ir::Expr::SelfValue { span, .. } => {
+                let Some(id) = self.self_modes.last().copied() else {
+                    return Err(Error::coded(
+                        "E0500",
+                        *span,
+                        "SELF is only valid inside a module-mode component",
+                    ));
+                };
+                self.current_self_value(id, *span)
+            }
+            ir::Expr::SelfField {
+                component,
+                path,
+                span,
+                ..
+            } => {
+                let value = self.read_var(component, *span)?;
+                read_path(value, path, *span)
+            }
+            ir::Expr::AddressOf { target, span, .. } => {
+                let slot = self.slot_for_target(target, *span)?;
+                Ok(Value::Ref(Some(self.intern_slot(slot))))
+            }
+            ir::Expr::DerefIndex {
+                reference,
+                indices,
+                array,
+                ty,
+                span,
+            } => {
+                let slot = self.eval_reference(reference, *span)?;
+                let value = self.read_slot(&slot, *span)?;
+                let mut index_values = Vec::with_capacity(indices.len());
+                for index in indices {
+                    let index_value = self.eval_ir(index)?;
+                    let (index, _) = self.expect_int(index_value, index.span())?;
+                    index_values.push(index);
+                }
+                let offset = array_offset(*array, &index_values, *span)?;
+                let value = read_array_at(value, offset, *span)?;
+                if self.slot_ty(&slot) == *ty {
+                    Ok(value)
+                } else {
+                    self.convert(value, *ty, *span)
+                }
+            }
+            ir::Expr::Deref { base, ty, span, .. } => {
+                let slot = self.eval_reference(base, *span)?;
+                let cell_ty = self.slot_ty(&slot);
+                let value = self.read_slot(&slot, *span)?;
+                if cell_ty != *ty {
+                    return Err(Error::coded(
+                        "E0507",
+                        *span,
+                        "reference mode does not match the referenced location",
+                    ));
+                }
+                if matches!(value, Value::Undefined) {
+                    return Err(Error::coded("E0504", *span, "use of undefined value"));
+                }
+                self.convert(value, *ty, *span)
+            }
+            ir::Expr::Allocate {
+                mode,
+                value,
+                constructor_args,
+                span,
+                ..
+            } => {
+                let value = if let Some(args) = constructor_args {
+                    let mut values = Vec::with_capacity(args.len());
+                    for arg in args {
+                        values.push(self.eval_ir(arg)?);
+                    }
+                    let Type::Moreta(id) = mode else {
+                        return Err(Error::coded(
+                            "E0500",
+                            *span,
+                            "constructor arguments require a module mode",
+                        ));
+                    };
+                    self.create_moreta_object_with_args(*id, values, *span)?
+                } else {
+                    match value {
+                        Some(value) => {
+                            let value = self.eval_ir(value)?;
+                            self.convert(value, *mode, *span)?
+                        }
+                        None => default_value(&self.modes, *mode),
+                    }
+                };
+                let cell = Rc::new(RefCell::new(Var::new(*mode, value)));
+                if let Type::Moreta(id) = mode {
+                    if self.modes.get_moreta(*id).kind == crate::ast::MoretaKind::Task {
+                        self.start_task_worker(Rc::clone(&cell), *span)?;
+                    }
+                }
+                Ok(Value::Ref(Some(self.intern_ref(cell, true))))
+            }
+            ir::Expr::Name { name, span, .. } => self.read_var(name, *span),
+            ir::Expr::Builtin {
+                builtin,
+                args,
+                span,
+                ..
+            } => {
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval_ir(arg)?);
+                }
+                match builtin {
+                    crate::builtins::Builtin::Write => {
+                        if let Some(value) = values.first() {
+                            let Value::String(text) = value else {
+                                return Err(Error::coded("E0507", *span, "WRITE requires CHARS"));
+                            };
+                            print!("{text}");
+                            use std::io::Write as _;
+                            std::io::stdout()
+                                .flush()
+                                .map_err(|error| Error::coded("E0500", *span, error.to_string()))?;
+                        }
+                        Ok(Value::Undefined)
+                    }
+                    crate::builtins::Builtin::WriteLine => {
+                        if let Some(value) = values.first() {
+                            let Value::String(text) = value else {
+                                return Err(Error::coded(
+                                    "E0507",
+                                    *span,
+                                    "WRITELINE requires CHARS",
+                                ));
+                            };
+                            println!("{text}");
+                        } else {
+                            println!();
+                        }
+                        Ok(Value::Undefined)
+                    }
+                    crate::builtins::Builtin::AbsoluteTime => {
+                        if values.is_empty() {
+                            return Ok(Value::Time(unix_time_ms()));
+                        }
+                        if values.len() != 6 {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "ABSTIME currently supports zero or six arguments",
+                            ));
+                        }
+                        let mut parts = [0i128; 6];
+                        for (index, value) in values.into_iter().enumerate() {
+                            let (part, _) = self.expect_int(value, *span)?;
+                            parts[index] = part;
+                        }
+                        let days =
+                            days_from_civil(parts[0] as i32, parts[1] as u32, parts[2] as u32);
+                        let seconds = days * 86_400 + parts[3] * 3_600 + parts[4] * 60 + parts[5];
+                        Ok(Value::Time(seconds * 1_000))
+                    }
+                    crate::builtins::Builtin::Duration(unit) => {
+                        let Some(value) = values.first() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "duration built-in requires an argument",
+                            ));
+                        };
+                        let (value, _) = self.expect_int(value.clone(), *span)?;
+                        let multiplier = match unit {
+                            crate::builtins::DurationUnit::Milliseconds => 1,
+                            crate::builtins::DurationUnit::Seconds => 1_000,
+                            crate::builtins::DurationUnit::Minutes => 60_000,
+                            crate::builtins::DurationUnit::Hours => 3_600_000,
+                            crate::builtins::DurationUnit::Days => 86_400_000,
+                        };
+                        let milliseconds = value.checked_mul(multiplier).ok_or_else(|| {
+                            Error::coded("E0502", *span, "duration value overflow")
+                        })?;
+                        Ok(Value::Duration(milliseconds))
+                    }
+                    crate::builtins::Builtin::Terminate => {
+                        let Some(Value::Ref(reference)) = values.first() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "TERMINATE requires a reference value",
+                            ));
+                        };
+                        let Some(handle) = reference else {
+                            return Err(Error::exception(
+                                "EMPTY",
+                                *span,
+                                "EMPTY: TERMINATE of NULL",
+                            ));
+                        };
+                        if !self
+                            .ref_allocated
+                            .borrow()
+                            .get(*handle)
+                            .copied()
+                            .unwrap_or(false)
+                        {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "TERMINATE requires an allocated reference value",
+                            ));
+                        }
+                        let slot = self.refs.borrow().get(*handle).cloned().flatten();
+                        if let Some(RefSlot::Cell(cell)) = slot {
+                            let (value, ty) = {
+                                let var = cell.borrow();
+                                (var.value.clone(), var.ty)
+                            };
+                            if let Type::Moreta(id) = ty {
+                                if self.modes.get_moreta(id).kind == crate::ast::MoretaKind::Task {
+                                    self.stop_task_worker(Rc::as_ptr(&cell) as usize)?;
+                                }
+                                if let Some((_, destructor_span)) = self.modes.moreta_destructor(id)
+                                {
+                                    self.invoke_component_on_value(
+                                        id,
+                                        destructor_span,
+                                        value,
+                                        Vec::new(),
+                                        *span,
+                                    )?;
+                                }
+                            }
+                            write_var_value(&mut cell.borrow_mut(), Value::Undefined);
+                        }
+                        if let Some(slot) = self.refs.borrow_mut().get_mut(*handle) {
+                            *slot = None;
+                        }
+                        Ok(Value::Undefined)
+                    }
+                    crate::builtins::Builtin::GetTextIndex
+                    | crate::builtins::Builtin::SetTextIndex => Err(Error::coded(
+                        "E0500",
+                        *span,
+                        "internal: text index built-in was not lowered",
+                    )),
+                    crate::builtins::Builtin::ReadLine => {
+                        let mut line = String::new();
+                        std::io::stdin()
+                            .read_line(&mut line)
+                            .map_err(|error| Error::coded("E0500", *span, error.to_string()))?;
+                        let line = line.trim_end_matches(['\n', '\r']).to_owned();
+                        Ok(Value::String(line))
+                    }
+                }
+            }
+            ir::Expr::TextIo {
+                kind,
+                target,
+                index,
+                ops,
+                io,
+                span,
+            } => {
+                let cell = self.find_var_cell(target).ok_or_else(|| {
+                    Error::coded("E0505", *span, format!("unknown variable `{target}`"))
+                })?;
+                let (source, text_index, text_state, text_length) = {
+                    let var = cell.borrow();
+                    if let Some(text) = var.text.clone() {
+                        let text_length = match var.ty {
+                            Type::Text { length, .. } => Some(length),
+                            _ => None,
+                        };
+                        let state = text.borrow();
+                        let source = match &state.record.borrow().value {
+                            Value::String(text) => text.clone(),
+                            _ => {
+                                return Err(Error::coded(
+                                    "E0500",
+                                    *span,
+                                    "text record must be CHARS",
+                                ))
+                            }
+                        };
+                        (source, state.index, Some(text.clone()), text_length)
+                    } else {
+                        let source = match &var.value {
+                            Value::String(text) => text.clone(),
+                            _ => {
+                                return Err(Error::coded(
+                                    "E0500",
+                                    *span,
+                                    "text location must be CHARS",
+                                ))
+                            }
+                        };
+                        (source, 0, None, None)
+                    }
+                };
+                let text_access = text_state.as_ref().and_then(|text| {
+                    let access = text.borrow().access.clone();
+                    let access = access.borrow();
+                    match &access.value {
+                        Value::Access(state) => state.clone(),
+                        _ => None,
+                    }
+                });
+                let transfer_index = match index {
+                    Some(index) => {
+                        let value = self.eval_ir(index)?;
+                        let (index, _) = self.expect_int(value, index.span())?;
+                        Some(index)
+                    }
+                    None => None,
+                };
+                let mut cursor = if text_access.is_some() {
+                    0
+                } else {
+                    transfer_index.unwrap_or(text_index)
+                };
+                if cursor < 0 {
+                    return Err(textfail(*span, "negative text index"));
+                }
+                let mut chars: Vec<char> = if matches!(kind, crate::builtins::TextIo::Read) {
+                    if let Some(access) = &text_access {
+                        match self.read_text_record(access, transfer_index, *span)? {
+                            Some(record) => {
+                                if let Some(length) = text_length {
+                                    if record.chars().count() > length {
+                                        return Err(textfail(
+                                            *span,
+                                            "record exceeds the text length",
+                                        ));
+                                    }
+                                }
+                                record.chars().collect()
+                            }
+                            None => return Ok(Value::Undefined),
+                        }
+                    } else {
+                        source.chars().collect()
+                    }
+                } else {
+                    source.chars().collect()
+                };
+                let mut io_index = 0;
+                match kind {
+                    crate::builtins::TextIo::Write => {
+                        for op in ops {
+                            match op {
+                                crate::builtins::FormatOp::Text(text) => {
+                                    write_text_at(&mut chars, &mut cursor, text, *span)?;
+                                }
+                                crate::builtins::FormatOp::Convert(conversion) => {
+                                    let width = self.resolve_text_width(
+                                        conversion.width,
+                                        io,
+                                        &mut io_index,
+                                        *span,
+                                    )?;
+                                    let Some(crate::ir::TextIoArg::Value(argument)) =
+                                        io.get(io_index)
+                                    else {
+                                        return Err(textfail(*span, "missing io list value"));
+                                    };
+                                    io_index += 1;
+                                    let value = self.eval_ir(argument)?;
+                                    let representation =
+                                        format_value(&value, conversion, width, *span)?;
+                                    write_text_at(&mut chars, &mut cursor, &representation, *span)?;
+                                }
+                                crate::builtins::FormatOp::Edit(editing) => {
+                                    let width = self.resolve_text_width(
+                                        editing.width,
+                                        io,
+                                        &mut io_index,
+                                        *span,
+                                    )?;
+                                    apply_editing_write(
+                                        &mut chars,
+                                        &mut cursor,
+                                        editing,
+                                        width,
+                                        *span,
+                                    )?;
+                                }
+                                crate::builtins::FormatOp::Io(control) => {
+                                    apply_io_write(&mut chars, &mut cursor, *control, *span)?;
+                                }
+                            }
+                        }
+                        let rendered: String = chars.into_iter().collect();
+                        if let Some(length) = text_length {
+                            if rendered.chars().count() > length {
+                                return Err(textfail(*span, "text record exceeds the text length"));
+                            }
+                        }
+                        {
+                            let mut var = cell.borrow_mut();
+                            if let Some(text) = &text_state {
+                                let record = text.borrow().record.clone();
+                                record.borrow_mut().value = Value::String(rendered.clone());
+                            }
+                            var.value = Value::String(rendered.clone());
+                        }
+                        if let Some(text) = &text_state {
+                            text.borrow_mut().index = 0;
+                        }
+                        if let Some(access) = &text_access {
+                            self.write_text_record(access, transfer_index, &rendered, *span)?;
+                        }
+                    }
+                    crate::builtins::TextIo::Read => {
+                        for op in ops {
+                            match op {
+                                crate::builtins::FormatOp::Text(text) => {
+                                    read_text_exact(&chars, &mut cursor, text, *span)?;
+                                }
+                                crate::builtins::FormatOp::Convert(conversion) => {
+                                    let width = self.resolve_text_width(
+                                        conversion.width,
+                                        io,
+                                        &mut io_index,
+                                        *span,
+                                    )?;
+                                    let Some(crate::ir::TextIoArg::Location(name)) =
+                                        io.get(io_index)
+                                    else {
+                                        return Err(textfail(*span, "missing io list location"));
+                                    };
+                                    io_index += 1;
+                                    let target_ty = self
+                                        .find_var_cell(name)
+                                        .map(|cell| cell.borrow().ty)
+                                        .ok_or_else(|| {
+                                            Error::coded(
+                                                "E0505",
+                                                *span,
+                                                format!("unknown variable `{name}`"),
+                                            )
+                                        })?;
+                                    let value = read_conversion(
+                                        &chars,
+                                        &mut cursor,
+                                        conversion,
+                                        width,
+                                        target_ty,
+                                        *span,
+                                    )?;
+                                    self.assign_var(name, value, *span)?;
+                                }
+                                crate::builtins::FormatOp::Edit(editing) => {
+                                    let width = self.resolve_text_width(
+                                        editing.width,
+                                        io,
+                                        &mut io_index,
+                                        *span,
+                                    )?;
+                                    apply_editing_read(&chars, &mut cursor, editing, width, *span)?;
+                                }
+                                crate::builtins::FormatOp::Io(control) => {
+                                    apply_io_read(&chars, &mut cursor, *control, *span)?;
+                                }
+                            }
+                        }
+                        if text_access.is_some() {
+                            let record: String = chars.into_iter().collect();
+                            let mut var = cell.borrow_mut();
+                            if let Some(text) = &text_state {
+                                let record_cell = text.borrow().record.clone();
+                                record_cell.borrow_mut().value = Value::String(record.clone());
+                            }
+                            var.value = Value::String(record);
+                        }
+                    }
+                }
+                if let Some(text) = &text_state {
+                    text.borrow_mut().index = 0;
+                }
+                Ok(Value::Undefined)
+            }
+            ir::Expr::TextIndex {
+                get,
+                target,
+                value,
+                span,
+                ..
+            } => {
+                let cell = self.find_var_cell(target).ok_or_else(|| {
+                    Error::coded("E0505", *span, format!("unknown variable `{target}`"))
+                })?;
+                let (text_length, text) = {
+                    let var = cell.borrow();
+                    let Type::Text { length, .. } = var.ty else {
+                        return Err(Error::coded(
+                            "E0507",
+                            *span,
+                            "text index requires a TEXT or WTEXT location",
+                        ));
+                    };
+                    let text = var.text.clone().ok_or_else(|| {
+                        Error::coded("E0507", *span, "text location has no text state")
+                    })?;
+                    (length as i128, text)
+                };
+                if *get {
+                    let index = text.borrow().index;
+                    Ok(Value::Int {
+                        value: index,
+                        kind: Some(IntKind::Int),
+                    })
+                } else {
+                    let value = value.as_ref().ok_or_else(|| {
+                        Error::coded("E0500", *span, "SETTEXTINDEX requires an index")
+                    })?;
+                    let value = self.eval_ir(value)?;
+                    let (index, _) = self.expect_int(value, *span)?;
+                    if index < 0 || index > text_length {
+                        return Err(Error::exception(
+                            "TEXTFAIL",
+                            *span,
+                            format!("TEXTFAIL: text index {index} is outside 0..{text_length}"),
+                        ));
+                    }
+                    text.borrow_mut().index = index;
+                    Ok(Value::Undefined)
+                }
+            }
+            ir::Expr::TextSub {
+                op,
+                target,
+                source,
+                source_ref,
+                span,
+                ..
+            } => {
+                use crate::builtins::TextSubOp;
+                let cell = self.find_var_cell(target).ok_or_else(|| {
+                    Error::coded("E0505", *span, format!("unknown variable `{target}`"))
+                })?;
+                let text = {
+                    let var = cell.borrow();
+                    if !matches!(var.ty, Type::Text { .. }) {
+                        return Err(Error::coded(
+                            "E0507",
+                            *span,
+                            "text sub-location requires a TEXT or WTEXT location",
+                        ));
+                    }
+                    var.text.clone().ok_or_else(|| {
+                        Error::coded("E0500", *span, "text location has no text state")
+                    })?
+                };
+                match op {
+                    TextSubOp::GetAccess => {
+                        let access = text.borrow().access.clone();
+                        Ok(Value::Ref(Some(self.intern_ref(access, false))))
+                    }
+                    TextSubOp::GetRecord => {
+                        let record = text.borrow().record.clone();
+                        Ok(Value::Ref(Some(self.intern_ref(record, false))))
+                    }
+                    TextSubOp::SetAccess => {
+                        let source_cell = self.transfer_cell(
+                            source.as_deref().unwrap_or_default(),
+                            source_ref.as_ref(),
+                            *span,
+                        )?;
+                        if !matches!(source_cell.borrow().ty, Type::Access(_)) {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "SETTEXTACCESS requires an ACCESS location",
+                            ));
+                        }
+                        text.borrow_mut().access = source_cell;
+                        Ok(Value::Undefined)
+                    }
+                    TextSubOp::SetRecord => {
+                        let source_cell = self.transfer_cell(
+                            source.as_deref().unwrap_or_default(),
+                            source_ref.as_ref(),
+                            *span,
+                        )?;
+                        let record_value = source_cell.borrow().value.clone();
+                        {
+                            let mut var = cell.borrow_mut();
+                            var.value = record_value;
+                        }
+                        text.borrow_mut().record = source_cell;
+                        Ok(Value::Undefined)
+                    }
+                }
+            }
+            ir::Expr::StructLiteral { values, ty, .. } => {
+                let Type::Struct(id) = ty else {
+                    return Err(Error::coded(
+                        "E0507",
+                        expr.span(),
+                        "structure literal has no structure mode",
+                    ));
+                };
+                let fields = self.modes.get(*id).fields.clone();
+                if values.len() != fields.len() {
+                    return Err(Error::coded(
+                        "E0507",
+                        expr.span(),
+                        "structure literal field count mismatch",
+                    ));
+                }
+                let mut lowered = Vec::with_capacity(values.len());
+                for (node, field) in values.iter().zip(fields) {
+                    let value = self.eval_ir(node)?;
+                    lowered.push((
+                        field.name.clone(),
+                        self.convert(value, field.ty, node.span())?,
+                    ));
+                }
+                Ok(Value::Struct(lowered))
+            }
+            ir::Expr::ArrayLiteral { values, array, .. } => {
+                let element = array.element.ty();
+                let mut lowered = Vec::with_capacity(values.len());
+                for node in values {
+                    let value = self.eval_ir(node)?;
+                    lowered.push(self.convert(value, element, node.span())?);
+                }
+                Ok(Value::Array {
+                    low: array.low,
+                    values: lowered,
+                })
+            }
+            ir::Expr::MultiArrayLiteral { values, array, .. } => {
+                let element = array.element.ty();
+                let mut lowered = Vec::with_capacity(values.len());
+                for node in values {
+                    let value = self.eval_ir(node)?;
+                    lowered.push(self.convert(value, element, node.span())?);
+                }
+                Ok(Value::Array {
+                    low: array.dimensions()[0].low,
+                    values: lowered,
+                })
+            }
+            ir::Expr::MethodCall {
+                object,
+                deref,
+                proc_span,
+                args,
+                passing,
+                targets,
+                span,
+                ..
+            } => {
+                let call_args = self.prepare_call_args(args, passing, targets, *span)?;
+                if object == "<deref>" {
+                    let Some(reference) = deref else {
+                        return Err(Error::coded(
+                            "E0500",
+                            *span,
+                            "internal: dereferenced method call has no reference",
+                        ));
+                    };
+                    let slot = self.eval_reference(reference, *span)?;
+                    let ty = self.slot_ty(&slot);
+                    let value = self.read_slot(&slot, *span)?;
+                    let temp = "\u{0}deref".to_owned();
+                    self.locals.push(Scope::default());
+                    self.locals
+                        .last_mut()
+                        .expect("deref method scope")
+                        .vars
+                        .insert(temp.clone(), Rc::new(RefCell::new(Var::new(ty, value))));
+                    let result = self.call_method(&temp, *proc_span, call_args, *span, false);
+                    let updated = self
+                        .locals
+                        .last_mut()
+                        .expect("deref method scope")
+                        .vars
+                        .remove(&temp)
+                        .map(|cell| cell.borrow().value.clone());
+                    self.locals.pop();
+                    if let Some(updated) = updated {
+                        self.write_slot(&slot, updated, *span)?;
+                    }
+                    result
+                } else if object == "<self>" {
+                    let Some(cell) = self.self_cells.last().cloned() else {
+                        return Err(Error::coded(
+                            "E0500",
+                            *span,
+                            "SELF method call outside a module-mode component",
+                        ));
+                    };
+                    let Some(id) = self.self_modes.last().copied() else {
+                        return Err(Error::coded(
+                            "E0500",
+                            *span,
+                            "SELF method call outside a module-mode component",
+                        ));
+                    };
+                    let value = self.current_self_value(id, *span)?;
+                    let temp = "\u{0}self".to_owned();
+                    let temp_cell = Rc::new(RefCell::new(Var::new(Type::Moreta(id), value)));
+                    self.locals
+                        .last_mut()
+                        .expect("local scope")
+                        .vars
+                        .insert(temp.clone(), Rc::clone(&temp_cell));
+                    let result = self.call_method(&temp, *proc_span, call_args, *span, false);
+                    let updated = self
+                        .locals
+                        .last_mut()
+                        .expect("local scope")
+                        .vars
+                        .remove(&temp)
+                        .map(|cell| cell.borrow().value.clone());
+                    if let Some(updated) = updated {
+                        cell.borrow_mut().value = updated;
+                    }
+                    self.refresh_self_locals(id, *span)?;
+                    result
+                } else {
+                    self.call_method(object, *proc_span, call_args, *span, true)
+                }
+            }
+            ir::Expr::Association {
+                op,
+                first,
+                first_ref,
+                second,
+                index,
+                usage,
+                where_expr,
+                value,
+                ty,
+                span,
+            } => self.exec_association(
+                *op,
+                first,
+                first_ref.as_ref(),
+                second.as_deref(),
+                index.as_ref(),
+                usage.as_ref(),
+                where_expr.as_ref(),
+                value.as_ref(),
+                *ty,
+                *span,
+            ),
+            ir::Expr::PowerSetLiteral { entries, ty, span } => {
+                let Type::PowerSet(set) = ty else {
+                    return Err(Error::coded(
+                        "E0500",
+                        *span,
+                        "internal: powerset literal has wrong mode",
+                    ));
+                };
+                let mut values = std::collections::BTreeSet::new();
+                for (value, end) in entries {
+                    let value = self.eval_ir(value)?;
+                    let start = powerset_member_rep(set.member, value, *span)?;
+                    if let Some(end) = end {
+                        let end = self.eval_ir(end)?;
+                        let end = powerset_member_rep(set.member, end, *span)?;
+                        if start <= end {
+                            for member in start..=end {
+                                values.insert(member);
+                            }
+                        }
+                    } else {
+                        values.insert(start);
+                    }
+                }
+                Ok(Value::PowerSet(values))
+            }
+            ir::Expr::LabelledArrayLiteral { entries, array, .. } => {
+                let element = array.element.ty();
+                let mut values =
+                    vec![Value::Undefined; (array.high - array.low + 1).max(0) as usize];
+                for (indices, node) in entries {
+                    if indices.is_empty() {
+                        continue;
+                    }
+                    let value = self.eval_ir(node)?;
+                    let value = self.convert(value, element, node.span())?;
+                    for index in indices {
+                        values[(index - array.low) as usize] = value.clone();
+                    }
+                }
+                Ok(Value::Array {
+                    low: array.low,
+                    values,
+                })
+            }
+            ir::Expr::ArraySlice {
+                name,
+                offset,
+                count,
+                array,
+                span,
+            } => {
+                let value = self.read_var(name, *span)?;
+                read_array_slice(value, *offset, *count, array.low, *span)
+            }
+            ir::Expr::MultiArraySlice {
+                name,
+                source,
+                result,
+                span,
+            } => {
+                let value = self.read_var(name, *span)?;
+                extract_multidim_slice(value, *source, *result, *span)
+            }
+            ir::Expr::ArraySliceDynamic {
+                name,
+                first,
+                last,
+                up,
+                low,
+                span,
+                ..
+            } => {
+                let value = self.read_var(name, *span)?;
+                let len = array_len(&value, *span)?;
+                let first_value = self.eval_ir(first)?;
+                let (first_value, _) = self.expect_int(first_value, first.span())?;
+                let last_value = self.eval_ir(last)?;
+                let (last_value, _) = self.expect_int(last_value, last.span())?;
+                let (offset, count) =
+                    dynamic_slice_range(len, *low, first_value, last_value, *up, *span)?;
+                read_array_slice(value, offset, count, *low, *span)
+            }
+            ir::Expr::Index {
+                name,
+                indices,
+                array,
+                span,
+                ..
+            } => {
+                let value = self.read_var(name, *span)?;
+                let mut index_values = Vec::with_capacity(indices.len());
+                for index in indices {
+                    let index_value = self.eval_ir(index)?;
+                    let (index, _) = self.expect_int(index_value, index.span())?;
+                    index_values.push(index);
+                }
+                let offset = array_offset(*array, &index_values, *span)?;
+                read_array_at(value, offset, *span)
+            }
+            ir::Expr::Conversion {
+                kind, arg, span, ..
+            } => {
+                let value = self.eval_ir(arg)?;
+                let (value, _) = self.expect_int(value, *span)?;
+                self.make_int(value, Some(*kind), *span)
+            }
+            ir::Expr::BaseCall {
+                mode,
+                name,
+                args,
+                passing,
+                targets,
+                ty: _,
+                span,
+            } => {
+                let Type::Moreta(id) = mode else {
+                    return Err(Error::coded(
+                        "E0507",
+                        *span,
+                        "base call requires a module mode",
+                    ));
+                };
+                let Some(proc_def) = self.moreta_proc_def(*id, name) else {
+                    return Err(Error::coded(
+                        "E0505",
+                        *span,
+                        format!("unknown base-mode procedure `{name}`"),
+                    ));
+                };
+                let call_args = self.prepare_call_args(args, passing, targets, *span)?;
+                self.call_base_proc(*id, proc_def, call_args, *span)
+            }
+            ir::Expr::Call {
+                name,
+                args,
+                passing,
+                targets,
+                ty: _,
+                span,
+            } => {
+                let Some(proc_ref) = self.lookup_proc(name) else {
+                    return Err(Error::coded(
+                        "E0505",
+                        *span,
+                        format!("unknown name `{name}`"),
+                    ));
+                };
+                if proc_ref.def.params.len() != args.len() {
+                    return Err(Error::coded(
+                        "E0506",
+                        *span,
+                        format!(
+                            "procedure `{name}` expects {} argument(s), found {}",
+                            proc_ref.def.params.len(),
+                            args.len()
+                        ),
+                    ));
+                }
+
+                let call_args = self.prepare_call_args(args, passing, targets, *span)?;
+                self.call_proc(proc_ref, call_args, *span)
+            }
+            ir::Expr::Unary {
+                op,
+                operand,
+                ty,
+                span,
+            } => {
+                let value = self.eval_ir(operand)?;
+                match op {
+                    UnaryOp::Neg => match value {
+                        Value::Float(value) => Ok(Value::Float(-value)),
+                        value => {
+                            let (value, _) = self.expect_int(value, *span)?;
+                            let negated = value.checked_neg().ok_or_else(|| {
+                                Error::coded_exception(
+                                    "E0502",
+                                    "OVERFLOW",
+                                    *span,
+                                    "OVERFLOW in unary `-`",
+                                )
+                            })?;
+                            self.make_int(negated, type_kind(*ty), *span)
+                        }
+                    },
+                    UnaryOp::Not => match value {
+                        Value::Bool(value) => Ok(Value::Bool(!value)),
+                        Value::Bits(value) => Ok(Value::Bits(
+                            value
+                                .chars()
+                                .map(|bit| if bit == '1' { '0' } else { '1' })
+                                .collect(),
+                        )),
+                        _ => Err(Error::coded(
+                            "E0507",
+                            *span,
+                            "expected a BOOL or bit string value",
+                        )),
+                    },
+                }
+            }
+            ir::Expr::Field {
+                base, field, span, ..
+            } => {
+                let object = match base.as_ref() {
+                    ir::Expr::Name { name, .. } => self.task_object_key(name),
+                    _ => None,
+                };
+                if let Some(object) = object {
+                    self.acquire_object(object)?;
+                }
+                let result = (|| {
+                    let value = self.eval_ir(base)?;
+                    read_field(value, field, *span)
+                })();
+                if let Some(object) = object {
+                    self.release_object(object);
+                }
+                result
+            }
+            ir::Expr::Binary {
+                op,
+                left,
+                right,
+                ty,
+                span,
+            } => match op {
+                BinaryOp::AndIf => {
+                    let left_value = self.eval_ir(left)?;
+                    if !self.as_bool(left_value, *span)? {
+                        Ok(Value::Bool(false))
+                    } else {
+                        let right_value = self.eval_ir(right)?;
+                        Ok(Value::Bool(self.as_bool(right_value, *span)?))
+                    }
+                }
+                BinaryOp::OrIf => {
+                    let left_value = self.eval_ir(left)?;
+                    if self.as_bool(left_value, *span)? {
+                        Ok(Value::Bool(true))
+                    } else {
+                        let right_value = self.eval_ir(right)?;
+                        Ok(Value::Bool(self.as_bool(right_value, *span)?))
+                    }
+                }
+                _ => {
+                    let left_value = self.eval_ir(left)?;
+                    let right_value = self.eval_ir(right)?;
+                    self.apply_binary(*op, left_value, right_value, Some(*ty), *span)
+                }
+            },
+        }
+    }
+}
