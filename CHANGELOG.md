@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.6.0
+
+Release focus: backend maturity, explicit backend selection, and runtime ABI
+stabilization.
+
+### Added
+
+- CLI backend selection:
+  - `z200c compile --backend=c`
+  - `z200c compile --backend=llvm`
+  - `--llvm` remains a compatibility alias.
+- Manifest backend selection with `[build] backend = "c" | "llvm"`.
+- LLVM runtime ABI version `1`, exposed through `z_runtime_abi_version()`.
+- Generated LLVM programs check the runtime ABI at startup.
+- Backend matrix regression covering a shared C/LLVM language subset.
+- Missing-`clang` diagnostic coverage via `Z200C_LLVM_CC`.
+- `docs/runtime-abi.md`.
+
+### Changed
+
+- Refreshed `docs/subset.md`, `README.md`, `docs/manifest.md`, `docs/backend.md`,
+  and `docs/llvm.md` for current backend status.
+- Documented runtime ABI packaging/linking expectations.
+
+### Known limitations
+
+- The C backend remains the default native backend and intentionally stops before
+  moreta and concurrency.
+- LLVM bit strings are limited to 512 bits.
+- `Undefined` tracking remains conservative for locals and partial structures.
+- The LLVM runtime ABI is internal to this compiler/runtime pair.
+
 ## 0.5.0
 
 Release focus: structural refactoring and semantic hardening. No new

@@ -1,5 +1,7 @@
 # 0.6 development plan
 
+Status: **complete**. Release checklist: [release-0.6.0.md](release-0.6.0.md).
+
 Branch: `0.6-dev`
 
 Release focus: **backend maturity, explicit backend selection, and runtime ABI
@@ -11,8 +13,8 @@ stabilization**.
 2. [x] Stabilize and document the LLVM runtime ABI.
 3. Improve backend test matrix and missing-toolchain diagnostics.
 4. Refresh stale language-support documentation.
-5. Close one semantic hardening gap.
-6. Evaluate, but do not necessarily switch, the default backend.
+5. Defer semantic hardening to 0.7.
+6. Evaluate, but do not switch, the default backend.
 
 ## Explicit backend selection
 
@@ -31,17 +33,19 @@ stabilization**.
 
 ## Regression work
 
-- Add backend CLI/manifest tests.
-- Exercise both backends through the shared test package helper.
-- Add a missing-`clang` diagnostic test.
+- [x] Add backend CLI/manifest tests.
+- [x] Exercise both backends through the shared test package helper.
+- [x] Add a missing-`clang` diagnostic test.
+- [x] Add a shared backend matrix test.
 - Keep external finite/bounded examples and `examples/pipeline` in the gate.
 
-## Semantic hardening candidates
+## Deferred to 0.7
 
 1. Arbitrary-length bit strings in LLVM.
 2. Full `Undefined` tracking for locals and partial structures.
 3. Deeper moreta visibility/interface rules.
 4. More complete association/file models.
+5. Backend default evaluation.
 
 ## Verification baseline
 

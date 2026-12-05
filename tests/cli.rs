@@ -7897,6 +7897,46 @@ END M;
 }
 
 #[test]
+fn backend_matrix_core_language() {
+    let source = r#"
+M: MODULE
+  NEWMODE Pair = STRUCT (left INT, right INT);
+  Sum: PROC (p Pair) RETURNS (INT);
+    RESULT p.left + p.right;
+  END Sum;
+
+  DCL values ARRAY(1:3) INT INIT := [1, 2, 3];
+  DCL pair Pair INIT := [10, 32];
+  DCL total INT INIT := 0;
+  DCL i INT;
+
+  DO FOR i := 1 TO 3;
+    total := total + values(i);
+  OD;
+  ASSERT total = 6;
+  ASSERT Sum(pair) = 42;
+  ASSERT "chill" // "!" = "chill!";
+  WRITELINE("matrix ok");
+END M;
+"#;
+    for (backend, name) in [("c", "backendmatrixc"), ("llvm", "backendmatrixllvm")] {
+        let package = Package::new(&format!("z200c-backend-matrix-{backend}"), name, source);
+        assert_success(&package.compile_backend(backend));
+        let run = if backend == "c" {
+            package.run_default()
+        } else {
+            package.run()
+        };
+        assert_success(&run);
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "matrix ok\n",
+            "backend {backend}"
+        );
+    }
+}
+
+#[test]
 fn backend_selection_cli_and_manifest() {
     let source = r#"
 M: MODULE
