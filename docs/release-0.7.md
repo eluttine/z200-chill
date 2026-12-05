@@ -1,15 +1,18 @@
 # 0.7 development plan
 
+Status: **complete**. Release checklist: [release-0.7.0.md](release-0.7.0.md).
+
 Branch: `0.7-dev`
 
 Release focus: **semantic hardening after backend maturity**.
 
 ## Goals
 
-1. Arbitrary-length LLVM bit strings.
-2. Full `Undefined` tracking for locals and partial structures.
-3. Deeper moreta visibility/interface rules if time permits.
-4. More complete association/file models if time permits.
+1. [x] Arbitrary-length LLVM bit strings.
+2. [x] `Undefined` tracking for local scalar/structure roots.
+3. Deferred: per-field partial-structure tracking.
+4. Deferred: deeper moreta visibility/interface rules.
+5. Deferred: more complete association/file models.
 
 ## Completed
 

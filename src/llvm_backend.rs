@@ -4895,7 +4895,9 @@ impl<'a> Generator<'a> {
         });
         if let Some(local) = local {
             self.check_defined_name(name)?;
-            self.check_local_defined(&local.symbol);
+            if !matches!(local.ty, LlvmType::Struct(_)) {
+                self.check_local_defined(&local.symbol);
+            }
             if local.ty.is_array() || matches!(local.ty, LlvmType::Text { .. } | LlvmType::PowerSet)
             {
                 return Ok(Value {
