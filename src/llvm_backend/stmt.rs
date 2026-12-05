@@ -102,7 +102,7 @@ impl<'a> Generator<'a> {
                 let base_ty = llvm_type(array, self.modes)?;
                 let pointer = self.pointer_index(checked, base_ty, indices, array)?;
                 let target = llvm_type(ty, self.modes)?;
-                if target == LlvmType::Ptr || self.type_owns(target)? {
+                if is_owned_string(target) || self.type_owns(target)? {
                     self.store_owned_value(&pointer, target, value)?;
                 } else {
                     let value = self.expr(value)?;
@@ -156,7 +156,7 @@ impl<'a> Generator<'a> {
                     pointer = next;
                     current = field_ty;
                 }
-                if current == LlvmType::Ptr || self.type_owns(current)? {
+                if is_owned_string(current) || self.type_owns(current)? {
                     self.store_owned_value(&pointer, current, value)?;
                 } else {
                     let value = self.expr(value)?;
@@ -287,7 +287,7 @@ impl<'a> Generator<'a> {
                 } else if matches!(expected, LlvmType::Access { .. }) {
                     let value = self.expr(value)?;
                     self.access_assign(&pointer, &value)?;
-                } else if expected == LlvmType::Ptr || self.type_owns(expected)? {
+                } else if is_owned_string(expected) || self.type_owns(expected)? {
                     self.store_owned_value(&pointer, expected, value)?;
                 } else {
                     let value = self.expr(value)?;
@@ -327,7 +327,7 @@ impl<'a> Generator<'a> {
                 if element_ty == LlvmType::PowerSet {
                     let value = self.expr(value)?;
                     self.ps_assign(&pointer, &value)?;
-                } else if element_ty == LlvmType::Ptr || self.type_owns(element_ty)? {
+                } else if is_owned_string(element_ty) || self.type_owns(element_ty)? {
                     self.store_owned_value(&pointer, element_ty, value)?;
                 } else {
                     let value = self.expr(value)?;
@@ -418,7 +418,7 @@ impl<'a> Generator<'a> {
                         return Ok(());
                     }
                 }
-                if local.ty == LlvmType::Ptr {
+                if is_owned_string(local.ty) {
                     if *op == crate::ast::AssignOp::Assign {
                         let value = self.expr(value)?;
                         self.check_bound(&value, local.bound)?;
@@ -463,7 +463,7 @@ impl<'a> Generator<'a> {
                             crate::ast::AssignOp::Mul => BinaryOp::Mul,
                             crate::ast::AssignOp::Div => BinaryOp::Div,
                             crate::ast::AssignOp::Concat => {
-                                if local.ty != LlvmType::Ptr {
+                                if !is_owned_string(local.ty) {
                                     return Err(
                                         "llvm backend: `//=` requires a string target".to_owned()
                                     );
@@ -544,7 +544,7 @@ impl<'a> Generator<'a> {
                             Some(kind) => self.check_int_kind(value, kind)?,
                             None => value,
                         };
-                        if ty == LlvmType::Ptr {
+                        if is_owned_string(ty) {
                             self.string_assign(&symbol, &value.repr);
                         } else {
                             self.inst(&format!(
@@ -956,7 +956,7 @@ impl<'a> Generator<'a> {
                         let local = self.temp(&format!("{}_addr", ident(binding)));
                         self.inst(&format!("{} = alloca {}", local, ty.text()));
                         match ty {
-                            LlvmType::Ptr => {
+                            LlvmType::Ptr | LlvmType::Bits => {
                                 return Err(
                                     "llvm backend: string-valued signal bindings are not supported yet"
                                         .to_owned(),

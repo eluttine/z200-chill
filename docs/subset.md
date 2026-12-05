@@ -144,7 +144,7 @@ Not implemented yet (rejected or deferred with a diagnostic):
   moreta visibility rules;
 - complete association/access attribute modification and arbitrary file models;
 - nested `REF`/`ROW` modes and arrays of buffers;
-- LLVM bit strings longer than 512 bits and full `Undefined` dataflow tracking.
+- full `Undefined` dataflow tracking.
 
 The interpreter is the semantic reference. The C backend provides the portable
 sequential native subset; the LLVM backend provides the broad native preview,

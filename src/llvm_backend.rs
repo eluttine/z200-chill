@@ -111,15 +111,15 @@ declare i64 @z_neg(i64)
 declare double @z_fdiv(double, double)
 declare void @z_check_bounded_string(ptr, i64, i32, i32)
 declare void @z_check_text_string(ptr, i64, i32)
-declare void @z_check_bounded_bits(ptr byval(%ZBits) align 8, i64, i32)
-declare %ZBits @z_bits_literal(i64, ptr)
-declare %ZBits @z_bits_not(ptr byval(%ZBits) align 8)
-declare %ZBits @z_bits_and(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
-declare %ZBits @z_bits_or(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
-declare %ZBits @z_bits_xor(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
-declare %ZBits @z_bits_concat(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
-declare i32 @z_bits_equal(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
-declare i32 @z_bits_compare(ptr byval(%ZBits) align 8, ptr byval(%ZBits) align 8)
+declare void @z_check_bounded_bits(ptr, i64, i32)
+declare ptr @z_bits_literal(i64, ptr)
+declare ptr @z_bits_not(ptr)
+declare ptr @z_bits_and(ptr, ptr)
+declare ptr @z_bits_or(ptr, ptr)
+declare ptr @z_bits_xor(ptr, ptr)
+declare ptr @z_bits_concat(ptr, ptr)
+declare i32 @z_bits_equal(ptr, ptr)
+declare i32 @z_bits_compare(ptr, ptr)
 declare i64 @z_pow(i64, i64)
 declare void @z_fail(ptr, ptr)
 declare i64 @z_check_index(i64, i64, i64)
@@ -280,7 +280,6 @@ pub fn generate(
     out.push_str("%ZText = type { ptr, ptr, i64, i64, %ZAccess, ptr }\n");
     out.push_str("%ZPowerSet = type { ptr, i64 }\n");
     out.push_str("%ZAssociation = type { ptr, i32, i32, i32 }\n");
-    out.push_str("%ZBits = type { i64, i64, i64, i64, i64, i64, i64, i64, i64 }\n");
     out.push_str("%ZEvent = type { ptr, i64, i64 }\n");
     out.push_str("%ZSignal = type { ptr, ptr }\n");
     out.push_str("%ZBuffer = type { ptr, ptr, i64, i64, ptr, ptr }\n");
@@ -646,7 +645,7 @@ pub fn generate(
                     let global = globals
                         .get(&(*index, var.name.clone()))
                         .expect("global collected");
-                    if global.ty == LlvmType::Ptr {
+                    if is_owned_string(global.ty) {
                         out.push_str(&format!(
                             "{} = internal global ptr @str_empty\n",
                             global.symbol
@@ -1035,7 +1034,7 @@ pub fn generate(
                 let Some(global) = globals.get(&(*index, var.name.clone())) else {
                     continue;
                 };
-                if global.ty == LlvmType::Ptr {
+                if is_owned_string(global.ty) {
                     let tmp = format!("%drop_g_{}_{}", index, ident(&var.name));
                     out.push_str(&format!("  {} = load ptr, ptr {}\n", tmp, global.symbol));
                     out.push_str(&format!("  call void @z_string_drop(ptr {})\n", tmp));
@@ -1251,7 +1250,7 @@ impl<'a> Generator<'a> {
                     .ok_or_else(|| "llvm backend: missing initializer expression".to_owned())?;
                 if global.ty.is_array() {
                     self.store_array(&global.symbol, global.ty, &expr)?;
-                } else if global.ty == LlvmType::Ptr {
+                } else if is_owned_string(global.ty) {
                     let value = self.expr(&expr)?;
                     self.check_bound(&value, global.bound)?;
                     self.string_assign(&global.symbol, &value.repr);
@@ -1353,7 +1352,7 @@ impl<'a> Generator<'a> {
                     .insert(param.name.clone(), Local::new(symbol, *ty));
                 continue;
             }
-            if *ty == LlvmType::Ptr {
+            if is_owned_string(*ty) {
                 self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
                 let loaded = self.temp("process_string");
                 self.inst(&format!("{} = load ptr, ptr {}", loaded, field));
@@ -1506,7 +1505,7 @@ impl<'a> Generator<'a> {
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
             self.inst(&format!("{} = alloca {}", symbol, ty.text()));
-            if *ty == LlvmType::Ptr {
+            if is_owned_string(*ty) {
                 self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
                 self.string_assign(&symbol, &format!("%arg_{}", ident(&param.name)));
                 self.string_slot_push(&symbol);
@@ -1599,7 +1598,7 @@ impl<'a> Generator<'a> {
                 }
                 self.inst(&format!("{} = alloca {}", symbol, ty.text()));
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), zero(ty), symbol));
-                if ty == LlvmType::Ptr {
+                if is_owned_string(ty) {
                     self.string_slot_push(&symbol);
                 } else if let LlvmType::Text { .. } = ty {
                     self.inst(&format!(
@@ -1685,7 +1684,7 @@ impl<'a> Generator<'a> {
                     })?;
                     if ty.is_array() {
                         self.store_array(&symbol, ty, &expr)?;
-                    } else if ty == LlvmType::Ptr {
+                    } else if is_owned_string(ty) {
                         let value = self.expr(&expr)?;
                         self.check_bound(&value, bound_info(&resolved))?;
                         self.string_assign(&symbol, &value.repr);
@@ -3718,7 +3717,7 @@ impl<'a> Generator<'a> {
         ty: LlvmType,
     ) -> Result<String, String> {
         match ty {
-            LlvmType::Ptr => {
+            LlvmType::Ptr | LlvmType::Bits => {
                 let left_value = self.temp("cmp_string_left");
                 self.inst(&format!("{} = load ptr, ptr {}", left_value, left));
                 let right_value = self.temp("cmp_string_right");
@@ -3832,7 +3831,7 @@ impl<'a> Generator<'a> {
         ));
         let result = self.temp("cmp_elem");
         match element {
-            ArrayElement::Ptr => {
+            ArrayElement::Ptr | ArrayElement::Bits => {
                 let left_value = self.temp("cmp_string_left");
                 self.inst(&format!("{} = load ptr, ptr {}", left_value, left_pointer));
                 let right_value = self.temp("cmp_string_right");
@@ -3865,30 +3864,6 @@ impl<'a> Generator<'a> {
             }
             ArrayElement::Struct(id) => {
                 return self.compare_struct_at(&left_pointer, &right_pointer, id);
-            }
-            ArrayElement::Bits => {
-                let left_value = self.temp("cmp_bits_left");
-                self.inst(&format!(
-                    "{} = load %ZBits, ptr {}",
-                    left_value, left_pointer
-                ));
-                let right_value = self.temp("cmp_bits_right");
-                self.inst(&format!(
-                    "{} = load %ZBits, ptr {}",
-                    right_value, right_pointer
-                ));
-                let left_slot = self.temp("cmp_bits_left_slot");
-                self.inst(&format!("{} = alloca %ZBits", left_slot));
-                self.inst(&format!("store %ZBits {}, ptr {}", left_value, left_slot));
-                let right_slot = self.temp("cmp_bits_right_slot");
-                self.inst(&format!("{} = alloca %ZBits", right_slot));
-                self.inst(&format!("store %ZBits {}, ptr {}", right_value, right_slot));
-                let comparison = self.temp("cmp_bits");
-                self.inst(&format!(
-                    "{} = call i32 @z_bits_equal(ptr byval(%ZBits) align 8 {}, ptr byval(%ZBits) align 8 {})",
-                    comparison, left_slot, right_slot
-                ));
-                self.inst(&format!("{} = icmp ne i32 {}, 0", result, comparison));
             }
             ArrayElement::PowerSet => {
                 let comparison = self.temp("cmp_ps");
@@ -4226,8 +4201,6 @@ impl<'a> Generator<'a> {
         }
         let tmp = self.temp("bin");
         if ty == LlvmType::Bits {
-            let left_slot = self.bits_slot(&left)?;
-            let right_slot = self.bits_slot(&right)?;
             let function = match op {
                 BinaryOp::And | BinaryOp::AndIf => "z_bits_and",
                 BinaryOp::Or | BinaryOp::OrIf => "z_bits_or",
@@ -4250,8 +4223,8 @@ impl<'a> Generator<'a> {
                         _ => unreachable!(),
                     };
                     self.inst(&format!(
-                        "{} = call i32 @{}(ptr byval(%ZBits) align 8 {}, ptr byval(%ZBits) align 8 {})",
-                        comparison, function, left_slot, right_slot
+                        "{} = call i32 @{}(ptr {}, ptr {})",
+                        comparison, function, left.repr, right.repr
                     ));
                     let result = self.temp("bits_result");
                     self.inst(&format!(
@@ -4271,13 +4244,10 @@ impl<'a> Generator<'a> {
                 }
             };
             self.inst(&format!(
-                "{} = call %ZBits @{}(ptr byval(%ZBits) align 8 {}, ptr byval(%ZBits) align 8 {})",
-                tmp, function, left_slot, right_slot
+                "{} = call ptr @{}(ptr {}, ptr {})",
+                tmp, function, left.repr, right.repr
             ));
-            return Ok(Value {
-                repr: tmp,
-                ty: LlvmType::Bits,
-            });
+            return Ok(self.own_bits(tmp));
         }
         if ty == LlvmType::Ref {
             if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
@@ -4297,7 +4267,7 @@ impl<'a> Generator<'a> {
                 ty: LlvmType::I1,
             });
         }
-        if ty == LlvmType::Ptr {
+        if is_owned_string(ty) {
             match op {
                 BinaryOp::Concat => {
                     self.inst(&format!(
@@ -4986,26 +4956,15 @@ impl<'a> Generator<'a> {
                 ));
             }
             BoundKind::Bits => {
-                let slot = self.bits_slot(value)?;
                 self.inst(&format!(
-                    "call void @z_check_bounded_bits(ptr byval(%ZBits) align 8 {}, i64 {}, i32 {})",
-                    slot,
+                    "call void @z_check_bounded_bits(ptr {}, i64 {}, i32 {})",
+                    value.repr,
                     bound.length,
                     i32::from(bound.varying)
                 ));
             }
         }
         Ok(())
-    }
-
-    fn bits_slot(&mut self, value: &Value) -> Result<String, String> {
-        if value.ty != LlvmType::Bits {
-            return Err("llvm backend: expected a bit string value".to_owned());
-        }
-        let slot = self.temp("bits_slot");
-        self.inst(&format!("{} = alloca %ZBits", slot));
-        self.inst(&format!("store %ZBits {}, ptr {}", value.repr, slot));
-        Ok(slot)
     }
 
     fn convert(&mut self, value: Value, ty: LlvmType) -> Result<Value, String> {
@@ -5100,7 +5059,7 @@ impl<'a> Generator<'a> {
 
     fn copy_value_at(&mut self, target: &str, source: &str, ty: LlvmType) -> Result<(), String> {
         match ty {
-            LlvmType::Ptr => {
+            LlvmType::Ptr | LlvmType::Bits => {
                 let value = self.temp("copy_string");
                 self.inst(&format!("{} = load ptr, ptr {}", value, source));
                 self.string_assign(target, &value);
@@ -5145,7 +5104,7 @@ impl<'a> Generator<'a> {
         element: ArrayElement,
     ) -> Result<(), String> {
         match element {
-            ArrayElement::Ptr => {
+            ArrayElement::Ptr | ArrayElement::Bits => {
                 let value = self.temp("copy_string");
                 self.inst(&format!("{} = load ptr, ptr {}", value, source));
                 self.string_assign(target, &value);
@@ -5176,7 +5135,7 @@ impl<'a> Generator<'a> {
         let value = self.expr(value)?;
         let value = self.convert(value, ty)?;
         match ty {
-            LlvmType::Ptr => self.string_assign(target, &value.repr),
+            LlvmType::Ptr | LlvmType::Bits => self.string_assign(target, &value.repr),
             LlvmType::Struct(_) => {
                 let source = self.struct_value_pointer(value, ty)?;
                 self.copy_struct(target, &source, ty)?;
@@ -5222,7 +5181,7 @@ impl<'a> Generator<'a> {
             LlvmType::Text {
                 length, low, high, ..
             } => (location.symbol.clone(), length, low, high, None),
-            LlvmType::Ptr => {
+            LlvmType::Ptr | LlvmType::Bits => {
                 let text = self.temp("text_string");
                 self.inst(&format!("{} = alloca %ZText", text));
                 self.inst(&format!("store %ZText zeroinitializer, ptr {}", text));
@@ -5354,7 +5313,7 @@ impl<'a> Generator<'a> {
                             )?;
                             self.inst(&format!("store i32 {}, ptr {}", value.repr, local.symbol));
                         }
-                        LlvmType::Ptr => {
+                        LlvmType::Ptr | LlvmType::Bits => {
                             self.inst(&format!(
                                 "{} = call ptr @z_text_read_string_format(ptr {}, i64 {}, i64 {})",
                                 read, text_ptr, length, width
@@ -5580,7 +5539,7 @@ impl<'a> Generator<'a> {
                     target, value.repr
                 ));
             }
-            LlvmType::Ptr => {
+            LlvmType::Ptr | LlvmType::Bits => {
                 self.inst(&format!(
                     "call void @z_text_assign(ptr {}, ptr {}, i64 {})",
                     target, value.repr, length
@@ -5610,6 +5569,17 @@ impl<'a> Generator<'a> {
         Value {
             repr: value,
             ty: LlvmType::Ptr,
+        }
+    }
+
+    fn own_bits(&mut self, value: String) -> Value {
+        let slot = self.temp("owned_bits");
+        self.inst(&format!("{} = alloca ptr", slot));
+        self.inst(&format!("store ptr {}, ptr {}", value, slot));
+        self.string_slot_push(&slot);
+        Value {
+            repr: value,
+            ty: LlvmType::Bits,
         }
     }
 

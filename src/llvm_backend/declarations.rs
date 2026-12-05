@@ -440,6 +440,7 @@ pub(super) fn emit_struct_types(
 pub(super) fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, String> {
     match ty {
         LlvmType::Ptr
+        | LlvmType::Bits
         | LlvmType::Text { .. }
         | LlvmType::PowerSet
         | LlvmType::Association
@@ -461,7 +462,7 @@ pub(super) fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, St
 
 pub(super) fn array_element_owns(element: ArrayElement, modes: &ModeTable) -> Result<bool, String> {
     match element {
-        ArrayElement::Ptr | ArrayElement::PowerSet => Ok(true),
+        ArrayElement::Ptr | ArrayElement::Bits | ArrayElement::PowerSet => Ok(true),
         ArrayElement::Struct(id) => llvm_type_owns(LlvmType::Struct(id), modes),
         _ => Ok(false),
     }
@@ -615,7 +616,7 @@ pub(super) fn emit_drop_value(
 ) -> Result<(), String> {
     let prefix = "  ".repeat(indent);
     match ty {
-        LlvmType::Ptr => {
+        LlvmType::Ptr | LlvmType::Bits => {
             out.push_str(&format!(
                 "{prefix}call void @z_string_drop_slot(ptr {pointer})\n"
             ));
@@ -894,7 +895,7 @@ pub(super) fn zero(ty: LlvmType) -> String {
         LlvmType::I1 => "false".to_owned(),
         LlvmType::I32 | LlvmType::I64 => "0".to_owned(),
         LlvmType::Double => "0.0".to_owned(),
-        LlvmType::Ptr => "@str_empty".to_owned(),
+        LlvmType::Ptr | LlvmType::Bits => "@str_empty".to_owned(),
         LlvmType::Ref => "null".to_owned(),
         LlvmType::Range { .. } => "0".to_owned(),
         LlvmType::Slice(_) => "zeroinitializer".to_owned(),
@@ -904,7 +905,6 @@ pub(super) fn zero(ty: LlvmType) -> String {
         | LlvmType::Association
         | LlvmType::Access { .. }
         | LlvmType::Moreta(_)
-        | LlvmType::Bits
         | LlvmType::Event => "zeroinitializer".to_owned(),
         LlvmType::Array(_, _) => "zeroinitializer".to_owned(),
         LlvmType::Buffer => "zeroinitializer".to_owned(),

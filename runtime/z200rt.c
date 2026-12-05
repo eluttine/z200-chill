@@ -1654,22 +1654,6 @@ void z_check_text_string(const char *value, int64_t length, int wide) {
     }
 }
 
-void z_check_bounded_bits(ZBits value, int64_t length, int varying) {
-    int fits = varying ? value.len <= length : value.len == length;
-    if (!fits) {
-        char message[160];
-        snprintf(
-            message,
-            sizeof(message),
-            "bit string length %lld does not fit BOOLS(%lld)%s",
-            (long long)value.len,
-            (long long)length,
-            varying ? " VARYING" : ""
-        );
-        z_fail("TEXTFAIL", message);
-    }
-}
-
 int64_t z_add(int64_t a, int64_t b) {
     int64_t result;
     if (__builtin_add_overflow(a, b, &result)) { z_fail("OVERFLOW", "integer overflow"); }
@@ -1713,145 +1697,86 @@ void *z_check_ref(const void *pointer) {
 }
 
 /* --- Bit strings ------------------------------------------------------ */
-#define Z_BITS_WORDS 8
-#define Z_BITS_MAX (Z_BITS_WORDS * 64)
 
-static void z_bits_load(const ZBits *value, uint64_t words[Z_BITS_WORDS]) {
-    words[0] = value->w0;
-    words[1] = value->w1;
-    words[2] = value->w2;
-    words[3] = value->w3;
-    words[4] = value->w4;
-    words[5] = value->w5;
-    words[6] = value->w6;
-    words[7] = value->w7;
-}
-
-static void z_bits_store(ZBits *value, const uint64_t words[Z_BITS_WORDS]) {
-    value->w0 = words[0];
-    value->w1 = words[1];
-    value->w2 = words[2];
-    value->w3 = words[3];
-    value->w4 = words[4];
-    value->w5 = words[5];
-    value->w6 = words[6];
-    value->w7 = words[7];
-}
-
-static int z_bits_bit(ZBits value, int64_t index) {
-    uint64_t words[Z_BITS_WORDS];
-    z_bits_load(&value, words);
-    return (int)((words[index / 64] >> (63 - (index % 64))) & 1u);
-}
-
-static ZBits z_bits_empty(void) {
-    ZBits value;
-    memset(&value, 0, sizeof(value));
-    return value;
-}
-
-static void z_bits_set(ZBits *value, int64_t index, int bit) {
-    uint64_t words[Z_BITS_WORDS];
-    z_bits_load(value, words);
-    uint64_t mask = (uint64_t)1 << (63 - (index % 64));
-    if (bit) {
-        words[index / 64] |= mask;
-    } else {
-        words[index / 64] &= ~mask;
+char *z_bits_literal(int64_t len, const char *text) {
+    if (len < 0) {
+        z_fail("RANGE", "negative bit string length");
     }
-    z_bits_store(value, words);
-}
-
-ZBits z_bits_literal(int64_t len, const char *text) {
-    ZBits value = z_bits_empty();
-    if (len > Z_BITS_MAX) {
-        z_fail("RANGE", "bit string exceeds the LLVM backend limit");
-    }
-    value.len = len;
+    char *value = (char *)z_rc_alloc((size_t)len + 1);
+    memcpy(value, text, (size_t)len);
+    value[len] = '\0';
     for (int64_t i = 0; i < len; i++) {
-        z_bits_set(&value, i, text[i] == '1');
+        if (value[i] != '0' && value[i] != '1') {
+            z_rc_release(value);
+            z_fail("TEXTFAIL", "invalid bit string literal");
+        }
     }
     return value;
 }
 
-ZBits z_bits_not(ZBits value) {
-    uint64_t words[Z_BITS_WORDS];
-    z_bits_load(&value, words);
-    for (int i = 0; i < Z_BITS_WORDS; i++) {
-        words[i] = ~words[i];
+char *z_bits_not(const char *value) {
+    size_t len = strlen(value);
+    char *result = (char *)z_rc_alloc(len + 1);
+    for (size_t i = 0; i < len; i++) {
+        result[i] = value[i] == '1' ? '0' : '1';
     }
-    int64_t used = (value.len + 63) / 64;
-    for (int i = (int)used; i < Z_BITS_WORDS; i++) {
-        words[i] = 0;
-    }
-    if (used > 0 && value.len % 64 != 0) {
-        words[used - 1] &= ~(uint64_t)0 << (64 - (value.len % 64));
-    }
-    z_bits_store(&value, words);
-    return value;
+    result[len] = '\0';
+    return result;
 }
 
-static ZBits z_bits_combine(int op, ZBits left, ZBits right) {
-    if (left.len != right.len) {
+static char *z_bits_combine(int op, const char *left, const char *right) {
+    size_t len = strlen(left);
+    if (len != strlen(right)) {
         z_fail("RANGE", "bit strings must have the same length");
     }
-    uint64_t a[Z_BITS_WORDS];
-    uint64_t b[Z_BITS_WORDS];
-    z_bits_load(&left, a);
-    z_bits_load(&right, b);
-    for (int i = 0; i < Z_BITS_WORDS; i++) {
-        if (op == 0) {
-            a[i] &= b[i];
-        } else if (op == 1) {
-            a[i] |= b[i];
-        } else {
-            a[i] ^= b[i];
-        }
+    char *result = (char *)z_rc_alloc(len + 1);
+    for (size_t i = 0; i < len; i++) {
+        int l = left[i] == '1';
+        int r = right[i] == '1';
+        int bit = op == 0 ? (l && r) : op == 1 ? (l || r) : (l != r);
+        result[i] = bit ? '1' : '0';
     }
-    z_bits_store(&left, a);
-    return left;
+    result[len] = '\0';
+    return result;
 }
 
-ZBits z_bits_and(ZBits left, ZBits right) { return z_bits_combine(0, left, right); }
-ZBits z_bits_or(ZBits left, ZBits right) { return z_bits_combine(1, left, right); }
-ZBits z_bits_xor(ZBits left, ZBits right) { return z_bits_combine(2, left, right); }
+char *z_bits_and(const char *left, const char *right) { return z_bits_combine(0, left, right); }
+char *z_bits_or(const char *left, const char *right) { return z_bits_combine(1, left, right); }
+char *z_bits_xor(const char *left, const char *right) { return z_bits_combine(2, left, right); }
 
-ZBits z_bits_concat(ZBits left, ZBits right) {
-    if (left.len + right.len > Z_BITS_MAX) {
-        z_fail("RANGE", "bit string exceeds the LLVM backend limit");
-    }
-    ZBits value = z_bits_empty();
-    value.len = left.len + right.len;
-    for (int64_t i = 0; i < left.len; i++) {
-        z_bits_set(&value, i, z_bits_bit(left, i));
-    }
-    for (int64_t i = 0; i < right.len; i++) {
-        z_bits_set(&value, left.len + i, z_bits_bit(right, i));
-    }
-    return value;
+char *z_bits_concat(const char *left, const char *right) {
+    size_t left_len = strlen(left);
+    size_t right_len = strlen(right);
+    char *result = (char *)z_rc_alloc(left_len + right_len + 1);
+    memcpy(result, left, left_len);
+    memcpy(result + left_len, right, right_len);
+    result[left_len + right_len] = '\0';
+    return result;
 }
 
-int z_bits_equal(ZBits left, ZBits right) {
-    return left.len == right.len
-        && left.w0 == right.w0 && left.w1 == right.w1
-        && left.w2 == right.w2 && left.w3 == right.w3
-        && left.w4 == right.w4 && left.w5 == right.w5
-        && left.w6 == right.w6 && left.w7 == right.w7;
+int z_bits_equal(const char *left, const char *right) {
+    return strcmp(left, right) == 0;
 }
 
-int z_bits_compare(ZBits left, ZBits right) {
-    int64_t common = left.len < right.len ? left.len : right.len;
-    for (int64_t i = 0; i < common; i++) {
-        int l = z_bits_bit(left, i);
-        int r = z_bits_bit(right, i);
-        if (l != r) {
-            return l < r ? -1 : 1;
-        }
+int z_bits_compare(const char *left, const char *right) {
+    return strcmp(left, right);
+}
+
+void z_check_bounded_bits(const char *value, int64_t length, int varying) {
+    int64_t actual = (int64_t)strlen(value);
+    int fits = varying ? actual <= length : actual == length;
+    if (!fits) {
+        char message[160];
+        snprintf(
+            message,
+            sizeof(message),
+            "bit string length %lld does not fit BOOLS(%lld)%s",
+            (long long)actual,
+            (long long)length,
+            varying ? " VARYING" : ""
+        );
+        z_fail("TEXTFAIL", message);
     }
-    if (left.len == right.len) {
-        return 0;
-    }
-    return left.len < right.len ? -1 : 1;
 }
 
 ZPowerSet z_ps_empty(void) {

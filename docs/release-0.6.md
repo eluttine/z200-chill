@@ -41,7 +41,7 @@ stabilization**.
 
 ## Deferred to 0.7
 
-1. Arbitrary-length bit strings in LLVM.
+1. [x] Arbitrary-length bit strings in LLVM.
 2. Full `Undefined` tracking for locals and partial structures.
 3. Deeper moreta visibility/interface rules.
 4. More complete association/file models.

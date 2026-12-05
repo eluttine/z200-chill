@@ -27,7 +27,7 @@ impl<'a> Generator<'a> {
                 ty.text(),
                 local.symbol
             ));
-            if ty == LlvmType::Ptr {
+            if is_owned_string(ty) {
                 self.string_assign(&field, &loaded);
             } else {
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, field));
@@ -56,7 +56,7 @@ impl<'a> Generator<'a> {
             ));
             let loaded = self.temp("reload_value");
             self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
-            if ty == LlvmType::Ptr {
+            if is_owned_string(ty) {
                 self.inst(&format!(
                     "call void @z_string_assign(ptr {}, ptr {})",
                     local.symbol, loaded
@@ -186,7 +186,7 @@ impl<'a> Generator<'a> {
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
             self.inst(&format!("{} = alloca {}", symbol, ty.text()));
-            if *ty == LlvmType::Ptr {
+            if is_owned_string(*ty) {
                 self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
                 self.string_assign(&symbol, &format!("%arg_{}", ident(&param.name)));
                 self.string_slot_push(&symbol);
@@ -265,7 +265,7 @@ impl<'a> Generator<'a> {
             }
             let symbol = self.temp(&format!("{}_value", ident(component_name)));
             self.inst(&format!("{} = alloca {}", symbol, ty.text()));
-            if ty == LlvmType::Ptr {
+            if is_owned_string(ty) {
                 self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
                 let loaded = self.temp("self_string");
                 self.inst(&format!("{} = load ptr, ptr {}", loaded, field));
@@ -304,7 +304,7 @@ impl<'a> Generator<'a> {
                 .ok_or_else(|| "llvm backend: missing method component".to_owned())?;
             let loaded = self.temp("self_commit");
             self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), symbol));
-            if ty == LlvmType::Ptr {
+            if is_owned_string(ty) {
                 self.string_assign(&field, &loaded);
             } else {
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), loaded, field));
@@ -389,7 +389,7 @@ impl<'a> Generator<'a> {
             ));
             let loaded = self.temp("self_refresh");
             self.inst(&format!("{} = load {}, ptr {}", loaded, ty.text(), field));
-            if ty == LlvmType::Ptr {
+            if is_owned_string(ty) {
                 self.inst(&format!(
                     "call void @z_string_assign(ptr {}, ptr {})",
                     local.symbol, loaded
@@ -528,7 +528,7 @@ impl<'a> Generator<'a> {
                 .get(ast_expr.span())
                 .ok_or_else(|| "llvm backend: missing component initializer".to_owned())?;
             match ty {
-                LlvmType::Ptr => {
+                LlvmType::Ptr | LlvmType::Bits => {
                     let value = self.expr(&expr)?;
                     self.string_assign(&field, &value.repr);
                 }
