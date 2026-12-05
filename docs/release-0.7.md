@@ -17,6 +17,10 @@ Release focus: **semantic hardening after backend maturity**.
   matching interpreter semantics and removing the 512-bit limit.
 - Bit-string ownership reuses the existing string cleanup and assignment paths.
 - Added arbitrary-length bit-string regression coverage.
+- LLVM local scalar and structure values now carry runtime defined flags;
+  reading an uninitialized local raises `UNDEFINED: undefined value`.
+- Structure-root defined flags mark a structure defined after its first field
+  assignment. Per-field partial-structure tracking remains future work.
 
 ## Verification baseline
 

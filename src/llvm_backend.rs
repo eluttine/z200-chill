@@ -38,6 +38,7 @@ struct Generator<'a> {
     task_calls: &'a HashMap<(crate::types::MoretaId, String), TaskCallSig>,
     missing_outs: &'a HashMap<(usize, String), Vec<String>>,
     undefined_globals: &'a HashSet<(usize, String)>,
+    defined_flags: HashMap<String, String>,
     moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
     self_symbol: Option<String>,
     self_mode: Option<crate::types::MoretaId>,
@@ -740,6 +741,7 @@ pub fn generate(
                     task_calls: &task_calls,
                     missing_outs: &missing_outs,
                     undefined_globals: &undefined_globals,
+                    defined_flags: HashMap::new(),
                     moreta_sigs: &moreta_sigs,
                     self_symbol: None,
                     self_mode: None,
@@ -807,6 +809,7 @@ pub fn generate(
                 task_calls: &task_calls,
                 missing_outs: &missing_outs,
                 undefined_globals: &undefined_globals,
+                defined_flags: HashMap::new(),
                 moreta_sigs: &moreta_sigs,
                 self_symbol: None,
                 self_mode: None,
@@ -861,6 +864,7 @@ pub fn generate(
             task_calls: &task_calls,
             missing_outs: &missing_outs,
             undefined_globals: &undefined_globals,
+            defined_flags: HashMap::new(),
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
             self_mode: None,
@@ -943,6 +947,7 @@ pub fn generate(
             task_calls: &task_calls,
             missing_outs: &missing_outs,
             undefined_globals: &undefined_globals,
+            defined_flags: HashMap::new(),
             moreta_sigs: &moreta_sigs,
             self_symbol: None,
             self_mode: None,
@@ -1673,6 +1678,23 @@ impl<'a> Generator<'a> {
                         }
                     }
                     self.check_moreta_invariants(&symbol, id)?;
+                }
+                let needs_defined_flag = var.init.is_none()
+                    && matches!(
+                        ty,
+                        LlvmType::I1
+                            | LlvmType::I32
+                            | LlvmType::I64
+                            | LlvmType::Double
+                            | LlvmType::Range { .. }
+                            | LlvmType::Struct(_)
+                            | LlvmType::Bits
+                    );
+                if needs_defined_flag {
+                    let flag = self.temp("defined");
+                    self.inst(&format!("{} = alloca i1", flag));
+                    self.inst(&format!("store i1 false, ptr {}", flag));
+                    self.defined_flags.insert(symbol.clone(), flag);
                 }
                 self.scopes.last_mut().expect("scope").insert(
                     var.name.clone(),
@@ -2454,6 +2476,7 @@ impl<'a> Generator<'a> {
             ir::Expr::Name { name, .. } => {
                 self.check_defined_name(name)?;
                 let location = self.location(name)?;
+                self.check_local_defined(&location.symbol);
                 self.field_pointer_from(location.symbol, location.ty, field)
             }
             ir::Expr::Field {
@@ -4823,6 +4846,34 @@ impl<'a> Generator<'a> {
         }
     }
 
+    fn mark_defined_name(&mut self, name: &str) {
+        let Some(local) = self.find_local(name) else {
+            return;
+        };
+        if let Some(flag) = self.defined_flags.get(&local.symbol).cloned() {
+            self.inst(&format!("store i1 true, ptr {}", flag));
+        }
+    }
+
+    fn check_local_defined(&mut self, symbol: &str) {
+        let Some(flag) = self.defined_flags.get(symbol).cloned() else {
+            return;
+        };
+        let value = self.temp("defined_check");
+        self.inst(&format!("{} = load i1, ptr {}", value, flag));
+        let ok = self.new_label("defined_ok");
+        let fail = self.new_label("defined_fail");
+        self.inst(&format!("br i1 {}, label %{}, label %{}", value, ok, fail));
+        self.terminated = true;
+        self.start_block(&fail);
+        let code = self.string_constant("UNDEFINED");
+        let message = self.string_constant("undefined value");
+        self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+        self.inst("unreachable");
+        self.start_block(&ok);
+        self.terminated = false;
+    }
+
     fn check_defined_name(&mut self, name: &str) -> Result<(), String> {
         if self.globals.get(&(self.module, name.to_owned())).is_some()
             && self
@@ -4844,6 +4895,7 @@ impl<'a> Generator<'a> {
         });
         if let Some(local) = local {
             self.check_defined_name(name)?;
+            self.check_local_defined(&local.symbol);
             if local.ty.is_array() || matches!(local.ty, LlvmType::Text { .. } | LlvmType::PowerSet)
             {
                 return Ok(Value {

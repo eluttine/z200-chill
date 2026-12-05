@@ -7686,6 +7686,7 @@ fn llvm_run_fail_diagnostics() {
         "float_division_zero",
         "out_param_unassigned",
         "undefined_field",
+        "local_undefined",
         "terminate_null",
         "unhandled_cause",
     ] {

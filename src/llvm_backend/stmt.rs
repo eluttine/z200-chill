@@ -227,6 +227,7 @@ impl<'a> Generator<'a> {
                             .to_owned(),
                     );
                 }
+                self.mark_defined_name(root);
                 let (mut pointer, mut current) = if indices.is_empty() {
                     let location = self.location(root)?;
                     (location.symbol, location.ty)
@@ -347,6 +348,7 @@ impl<'a> Generator<'a> {
                 value,
                 ..
             } => {
+                self.mark_defined_name(name);
                 let local = self.local(name)?;
                 if local.ty.is_array() {
                     if *op != crate::ast::AssignOp::Assign {
