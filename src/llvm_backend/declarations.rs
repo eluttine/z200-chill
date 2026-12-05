@@ -437,6 +437,38 @@ pub(super) fn emit_struct_types(
     Ok(())
 }
 
+pub(super) fn expr_field_path(expr: &ir::Expr) -> Option<(String, Vec<String>)> {
+    match expr {
+        ir::Expr::Name { name, .. } => Some((name.clone(), Vec::new())),
+        ir::Expr::Field { base, field, .. } => {
+            let (root, mut path) = expr_field_path(base)?;
+            path.push(field.clone());
+            Some((root, path))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn collect_struct_leaf_paths(
+    id: ModeId,
+    modes: &ModeTable,
+    prefix: Vec<String>,
+    out: &mut Vec<Vec<String>>,
+) {
+    for field in &modes.get(id).fields {
+        let mut path = prefix.clone();
+        path.push(field.name.clone());
+        if let Type::Struct(nested) = field.ty {
+            collect_struct_leaf_paths(nested, modes, path, out);
+        } else if !matches!(
+            field.ty,
+            Type::Array(_) | Type::MultiArray(_) | Type::Text { .. }
+        ) {
+            out.push(path);
+        }
+    }
+}
+
 pub(super) fn llvm_type_owns(ty: LlvmType, modes: &ModeTable) -> Result<bool, String> {
     match ty {
         LlvmType::Ptr
