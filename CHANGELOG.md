@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.7.0
+
+Release focus: semantic hardening after backend maturity.
+
+### Added
+
+- Arbitrary-length LLVM bit strings.
+  - Bit strings are represented as refcounted byte strings of `0`/`1` characters.
+  - Removed the previous 512-bit limit.
+  - Added 600-bit regression coverage for `NOT`, `AND`, `OR`, `XOR`,
+    concatenation, and ordering.
+- Local `Undefined` tracking in LLVM.
+  - Uninitialized local scalar, range, bit-string, and structure values carry a
+    runtime defined flag.
+  - Reads fail with `UNDEFINED: undefined value`.
+  - Structure roots become defined after the first field assignment.
+  - Added `run_fail/local_undefined.ch`.
+
+### Known limitations
+
+- Per-field `Undefined` tracking inside partially initialized structures remains
+  future work.
+- Deeper moreta visibility/interface rules and complete association/file models
+  remain deferred.
+- C backend remains the default sequential backend.
+- The LLVM runtime ABI remains internal to this compiler/runtime pair.
+
 ## 0.6.0
 
 Release focus: backend maturity, explicit backend selection, and runtime ABI

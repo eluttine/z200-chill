@@ -34,15 +34,12 @@ impl<'a> Generator<'a> {
                 let name = self.string_constant(value);
                 let tmp = self.temp("bits");
                 self.inst(&format!(
-                    "{} = call %ZBits @z_bits_literal(i64 {}, ptr {})",
+                    "{} = call ptr @z_bits_literal(i64 {}, ptr {})",
                     tmp,
                     value.len(),
                     name
                 ));
-                Ok(Value {
-                    repr: tmp,
-                    ty: LlvmType::Bits,
-                })
+                Ok(self.own_bits(tmp))
             }
             ir::Expr::Name { name, .. } => self.load_name(name),
             ir::Expr::Unary { op, operand, .. } => {
@@ -73,16 +70,12 @@ impl<'a> Generator<'a> {
                         })
                     }
                     (UnaryOp::Not, LlvmType::Bits) => {
-                        let slot = self.bits_slot(&operand)?;
                         let tmp = self.temp("bits_not");
                         self.inst(&format!(
-                            "{} = call %ZBits @z_bits_not(ptr byval(%ZBits) align 8 {})",
-                            tmp, slot
+                            "{} = call ptr @z_bits_not(ptr {})",
+                            tmp, operand.repr
                         ));
-                        Ok(Value {
-                            repr: tmp,
-                            ty: LlvmType::Bits,
-                        })
+                        Ok(self.own_bits(tmp))
                     }
                     _ => Err("llvm backend: unsupported unary operation".to_owned()),
                 }
@@ -911,7 +904,7 @@ impl<'a> Generator<'a> {
                 ));
                 if let Some(value) = value {
                     match target {
-                        LlvmType::Ptr => {
+                        LlvmType::Ptr | LlvmType::Bits => {
                             let value = self.expr(value)?;
                             self.string_assign(&object, &value.repr);
                         }
@@ -1278,7 +1271,7 @@ impl<'a> Generator<'a> {
                         LlvmType::Text {
                             length, low, high, ..
                         } => (location.symbol.clone(), length, low, high, None),
-                        LlvmType::Ptr => {
+                        LlvmType::Ptr | LlvmType::Bits => {
                             let text = self.temp("text_string");
                             self.inst(&format!("{} = alloca %ZText", text));
                             self.inst(&format!("store %ZText zeroinitializer, ptr {}", text));
@@ -1421,7 +1414,7 @@ impl<'a> Generator<'a> {
                                         overflow
                                     ));
                                 }
-                                LlvmType::Ptr => {
+                                LlvmType::Ptr | LlvmType::Bits => {
                                     self.inst(&format!(
                                         "call void @z_text_write_string_format(ptr {}, ptr {}, i64 {}, i64 {}, i32 {}, i32 {}, i32 {})",
                                         text_ptr,

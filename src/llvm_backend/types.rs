@@ -27,7 +27,7 @@ impl ArrayElement {
             Self::PowerSet => "%ZPowerSet".to_owned(),
             Self::Ref => "ptr".to_owned(),
             Self::Moreta(id) => format!("%moreta.{}", id.0),
-            Self::Bits => "%ZBits".to_owned(),
+            Self::Bits => "ptr".to_owned(),
         }
     }
 }
@@ -45,6 +45,10 @@ pub(super) struct BoundInfo {
     pub(super) length: usize,
     pub(super) varying: bool,
     pub(super) wide: bool,
+}
+
+pub(super) fn is_owned_string(ty: LlvmType) -> bool {
+    matches!(ty, LlvmType::Ptr | LlvmType::Bits)
 }
 
 pub(super) fn bound_info(ty: &Type) -> Option<BoundInfo> {
@@ -146,7 +150,7 @@ impl LlvmType {
             Self::Association => "%ZAssociation".to_owned(),
             Self::Access { .. } => "%ZAccess".to_owned(),
             Self::Moreta(id) => format!("%moreta.{}", id.0),
-            Self::Bits => "%ZBits".to_owned(),
+            Self::Bits => "ptr".to_owned(),
             Self::Event => "%ZEvent".to_owned(),
         }
     }

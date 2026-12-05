@@ -35,8 +35,8 @@ optimized builds are fast again.
   - `READLINE`,
   - `Z200C_RC_STATS=1` reporting through the runtime,
 - named structure modes:
-  - `UNDEFINED` reads for never-initialized, never-written module structure
-    variables,
+  - `UNDEFINED` reads for never-initialized, never-written module structures and
+    for uninitialized local scalar/structure values,
   - scalar and nested structure fields,
   - field reads and writes,
   - whole-structure assignment,
@@ -63,7 +63,7 @@ optimized builds are fast again.
   - heap `ALLOCATE` / `GETSTACK` for module modes, structures, integers,
     strings, text, and powersets, with `TERMINATE` cleanup,
   - `GETSTACK` currently aliases `ALLOCATE`, matching the interpreter,
-- bit strings (`BOOLS`, `BOOLS(n)`, fixed and `VARYING`) up to 512 bits:
+- bit strings (`BOOLS`, `BOOLS(n)`, fixed and `VARYING`) of arbitrary length:
   - fixed and varying length checks,
   - `B'...'`, `O'...'`, and `H'...'` literals,
   - `NOT`, `AND`, `OR`, `XOR`, `//`, equality, and ordering,
@@ -192,7 +192,6 @@ procedures, and local declaration structure.
 ## Explicitly unsupported for now
 
 - sets beyond scalar set values
-- bit strings longer than 512 bits in the LLVM backend
 - bounds checks beyond scalar integer overflow, division by zero, `RANGE`,
   arrays, slices, text records, bounded strings, and bounded bit strings
 - dynamic module dispatch and cross-package grants beyond linked `SEIZE`

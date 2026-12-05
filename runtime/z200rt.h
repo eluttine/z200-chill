@@ -231,14 +231,9 @@ int64_t z_neg(int64_t a);
 int64_t z_check_int(int64_t value, int64_t low, int64_t high);
 int64_t z_check_range(int64_t value, int64_t low, int64_t high);
 void *z_check_ref(const void *pointer);
-typedef struct {
-    int64_t len;
-    uint64_t w0, w1, w2, w3, w4, w5, w6, w7;
-} ZBits;
-
 void z_check_bounded_string(const char *value, int64_t length, int wide, int varying);
 void z_check_text_string(const char *value, int64_t length, int wide);
-void z_check_bounded_bits(ZBits value, int64_t length, int varying);
+void z_check_bounded_bits(const char *value, int64_t length, int varying);
 
 typedef struct ZTask ZTask;
 
@@ -247,14 +242,14 @@ void z_task_enqueue(ZTask *task, void (*entry)(void *), const void *env, int64_t
 void z_task_stop(void *object);
 void z_task_shutdown_all(void);
 
-ZBits z_bits_literal(int64_t len, const char *text);
-ZBits z_bits_not(ZBits value);
-ZBits z_bits_and(ZBits left, ZBits right);
-ZBits z_bits_or(ZBits left, ZBits right);
-ZBits z_bits_xor(ZBits left, ZBits right);
-ZBits z_bits_concat(ZBits left, ZBits right);
-int z_bits_equal(ZBits left, ZBits right);
-int z_bits_compare(ZBits left, ZBits right);
+char *z_bits_literal(int64_t len, const char *text);
+char *z_bits_not(const char *value);
+char *z_bits_and(const char *left, const char *right);
+char *z_bits_or(const char *left, const char *right);
+char *z_bits_xor(const char *left, const char *right);
+char *z_bits_concat(const char *left, const char *right);
+int z_bits_equal(const char *left, const char *right);
+int z_bits_compare(const char *left, const char *right);
 
 ZPowerSet z_ps_empty(void);
 void z_ps_assign(ZPowerSet *target, ZPowerSet value);
