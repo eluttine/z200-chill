@@ -63,6 +63,8 @@ struct Generator<'a> {
     result_kind: Option<crate::types::IntKind>,
 }
 
+const RUNTIME_ABI_VERSION: i32 = 1;
+
 const RUNTIME_DECLARATIONS: &str = r#"declare i32 @puts(ptr)
 declare i32 @printf(ptr, ...)
 declare void @abort()
@@ -71,6 +73,7 @@ declare void @z_runtime_init()
 declare void @z_runtime_shutdown()
 declare void @z_runtime_terminate()
 declare i32 @z_runtime_terminated_flag()
+declare i32 @z_runtime_abi_version()
 declare ptr @z_process_start(ptr, ptr, i64)
 declare ptr @z_task_for(ptr)
 declare void @z_task_enqueue(ptr, ptr, ptr, i64)
@@ -975,8 +978,27 @@ pub fn generate(
     let rc_fmt = format!("@str_{}", strings.len());
     strings.push((rc_fmt.clone(), "live-payloads: %zu\n".to_owned()));
 
+    let abi_code = format!("@str_{}", strings.len());
+    strings.push((abi_code.clone(), "ABIFAIL".to_owned()));
+    let abi_message = format!("@str_{}", strings.len());
+    strings.push((
+        abi_message.clone(),
+        "LLVM runtime ABI version mismatch".to_owned(),
+    ));
     out.push_str("define i32 @main() {\nentry:\n");
     out.push_str("  call void @z_runtime_init()\n");
+    out.push_str("  %runtime_abi = call i32 @z_runtime_abi_version()\n");
+    out.push_str(&format!(
+        "  %runtime_abi_ok = icmp eq i32 %runtime_abi, {RUNTIME_ABI_VERSION}\n"
+    ));
+    out.push_str("  br i1 %runtime_abi_ok, label %runtime_abi_valid, label %runtime_abi_invalid\n");
+    out.push_str("runtime_abi_invalid:\n");
+    out.push_str(&format!(
+        "  call void @z_fail(ptr {}, ptr {})\n",
+        abi_code, abi_message
+    ));
+    out.push_str("  unreachable\n");
+    out.push_str("runtime_abi_valid:\n");
     if modules.is_empty() {
         out.push_str("  call void @z_runtime_shutdown()\n");
     } else {

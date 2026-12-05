@@ -1,7 +1,8 @@
 # Native C Backend
 
 `z200c compile [path]` emits C and uses the system C compiler to produce a native
-executable in `target/z200c/<package>`.
+executable in `target/z200c/<package>`. Select LLVM with
+`z200c compile --backend=llvm [path]` or `backend = "llvm"` in `[build]`.
 
 The interpreter remains the reference implementation. The native backend deliberately
 accepts only a small, deterministic subset and reports a clear diagnostic for anything

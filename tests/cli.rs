@@ -73,11 +73,35 @@ impl Package {
         }
     }
 
+    fn compile(&self) -> Output {
+        z200c().arg("compile").arg(&self.dir).output().unwrap()
+    }
+
+    fn compile_backend(&self, backend: &str) -> Output {
+        z200c()
+            .arg("compile")
+            .arg("--backend")
+            .arg(backend)
+            .arg(&self.dir)
+            .output()
+            .unwrap()
+    }
+
     fn compile_llvm(&self) -> Output {
         z200c()
             .arg("compile")
             .arg("--llvm")
             .arg(&self.dir)
+            .output()
+            .unwrap()
+    }
+
+    fn compile_llvm_with_env(&self, key: &str, value: &str) -> Output {
+        z200c()
+            .arg("compile")
+            .arg("--llvm")
+            .arg(&self.dir)
+            .env(key, value)
             .output()
             .unwrap()
     }
@@ -88,6 +112,12 @@ impl Package {
 
     fn run(&self) -> Output {
         Command::new(self.binary()).output().unwrap()
+    }
+
+    fn run_default(&self) -> Output {
+        Command::new(self.dir.join(format!("target/z200c/{}", self.name)))
+            .output()
+            .unwrap()
     }
 
     fn run_with_env(&self, key: &str, value: &str) -> Output {
@@ -7844,6 +7874,105 @@ END M;
         "stderr: {}",
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+#[test]
+fn llvm_reports_missing_compiler() {
+    let package = Package::new(
+        "z200c-llvm-missing-compiler",
+        "llvmmissingcc",
+        r#"
+M: MODULE
+  WRITELINE("never");
+END M;
+"#,
+    );
+    let output = package.compile_llvm_with_env("Z200C_LLVM_CC", "definitely-not-a-compiler");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot run LLVM compiler `definitely-not-a-compiler`"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn backend_matrix_core_language() {
+    let source = r#"
+M: MODULE
+  NEWMODE Pair = STRUCT (left INT, right INT);
+  Sum: PROC (p Pair) RETURNS (INT);
+    RESULT p.left + p.right;
+  END Sum;
+
+  DCL values ARRAY(1:3) INT INIT := [1, 2, 3];
+  DCL pair Pair INIT := [10, 32];
+  DCL total INT INIT := 0;
+  DCL i INT;
+
+  DO FOR i := 1 TO 3;
+    total := total + values(i);
+  OD;
+  ASSERT total = 6;
+  ASSERT Sum(pair) = 42;
+  ASSERT "chill" // "!" = "chill!";
+  WRITELINE("matrix ok");
+END M;
+"#;
+    for (backend, name) in [("c", "backendmatrixc"), ("llvm", "backendmatrixllvm")] {
+        let package = Package::new(&format!("z200c-backend-matrix-{backend}"), name, source);
+        assert_success(&package.compile_backend(backend));
+        let run = if backend == "c" {
+            package.run_default()
+        } else {
+            package.run()
+        };
+        assert_success(&run);
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "matrix ok\n",
+            "backend {backend}"
+        );
+    }
+}
+
+#[test]
+fn backend_selection_cli_and_manifest() {
+    let source = r#"
+M: MODULE
+  WRITELINE("backend ok");
+END M;
+"#;
+
+    let c_package = Package::new("z200c-backend-c", "backendc", source);
+    assert_success(&c_package.compile_backend("c"));
+    let run = c_package.run_default();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "backend ok\n");
+
+    let llvm_package = Package::new("z200c-backend-llvm", "backendllvm", source);
+    assert_success(&llvm_package.compile_backend("llvm"));
+    let run = llvm_package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "backend ok\n");
+
+    let manifest_package = Package::new("z200c-backend-manifest", "backendmanifest", source);
+    std::fs::write(
+        manifest_package.dir.join("Chill.toml"),
+        r#"
+[package]
+name = "backendmanifest"
+
+[build]
+entry = "src/main.ch"
+backend = "llvm"
+"#,
+    )
+    .unwrap();
+    assert_success(&manifest_package.compile());
+    let run = manifest_package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "backend ok\n");
 }
 
 #[test]
