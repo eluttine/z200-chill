@@ -35,8 +35,8 @@ optimized builds are fast again.
   - `READLINE`,
   - `Z200C_RC_STATS=1` reporting through the runtime,
 - named structure modes:
-  - `UNDEFINED` reads for never-initialized, never-written module structures and
-    for uninitialized local scalar/structure values,
+  - `UNDEFINED` reads for uninitialized local scalar/structure field paths and
+    module-global structure field paths, using runtime defined flags,
   - scalar and nested structure fields,
   - field reads and writes,
   - whole-structure assignment,

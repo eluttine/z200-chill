@@ -227,7 +227,7 @@ impl<'a> Generator<'a> {
                             .to_owned(),
                     );
                 }
-                self.mark_defined_name(root);
+                self.mark_field_defined(root, path);
                 let (mut pointer, mut current) = if indices.is_empty() {
                     let location = self.location(root)?;
                     (location.symbol, location.ty)
