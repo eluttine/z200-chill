@@ -1,5 +1,7 @@
 # 0.9 development plan
 
+Status: **complete**. Release checklist: [release-0.9.0.md](release-0.9.0.md).
+
 Branch: `0.9-dev`
 
 Release focus: **observability and developer experience**.
@@ -18,13 +20,13 @@ Release focus: **observability and developer experience**.
 - Runtime `z_fail` and unhandled-exception output include
   `file:line:column` when a location is set.
 - Added source-location regression coverage.
+- Added `Z200C_LLVM_OPT=-O0` / `-O2` optimizer smoke coverage.
 
-## Remaining
+## Deferred
 
 1. Process/stack-overflow diagnostics.
-2. Optimizer smoke matrix (`Z200C_LLVM_OPT=0/2`).
-3. Moreta visibility/interface completeness.
-4. Association/file model completeness.
+2. Moreta visibility/interface completeness.
+3. Association/file model completeness.
 
 ## Verification baseline
 
