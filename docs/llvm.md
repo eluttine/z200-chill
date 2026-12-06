@@ -196,7 +196,8 @@ procedures, and local declaration structure.
   arrays, slices, text records, bounded strings, and bounded bit strings
 - dynamic module dispatch and cross-package grants beyond linked `SEIZE`
   variables and procedures
-- process stack-overflow diagnostics
+- process stack-overflow diagnostics are supported via guard pages and a
+  signal handler reporting `STACKOVERFLOW`
   (design: [llvm-concurrency.md](llvm-concurrency.md))
 - generics
 - `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)

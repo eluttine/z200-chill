@@ -8077,6 +8077,37 @@ END M;
 }
 
 #[test]
+fn llvm_reports_process_stack_overflow() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-stack-overflow",
+        "llvmstackoverflow",
+        r#"
+M: MODULE
+  Recurse: PROC (n INT);
+    DCL pad ARRAY (1:64) INT;
+    pad(1) := n;
+    Recurse(n + 1);
+  END Recurse;
+
+  P: PROCESS ();
+    Recurse(0);
+  END P;
+
+  START P();
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm());
+    let run = package.run_with_env("Z200C_PROCESS_STACK", "16384");
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("STACKOVERFLOW"), "stderr: {stderr}");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

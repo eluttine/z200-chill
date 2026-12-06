@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.0
+
+Release focus: runtime robustness and diagnostics.
+
+### Added
+
+- Process stacks now use `mmap` with a protected guard page.
+- `SIGSEGV`/`SIGBUS` handling on an alternate signal stack reports:
+  - `STACKOVERFLOW: process stack overflow` for guard-page faults,
+  - `SIGNAL: segmentation fault` for other fatal faults.
+- Stack-overflow regression coverage with `Z200C_PROCESS_STACK=16384`.
+
+### Known limitations
+
+- Deeper moreta interface inheritance/visibility validation.
+- Complete association/file models.
+- Further optimizer/performance coverage.
+- C backend remains the default sequential backend.
+- The LLVM runtime ABI remains internal.
+
 ## 0.9.0
 
 Release focus: observability and developer experience.
