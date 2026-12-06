@@ -99,7 +99,8 @@ Z.200 requirements.
   and grant files, e.g. `package!Module!Holder!Point`.
 
 Interface inheritance through `BASED_ON` is supported for `IMPLEMENTS` matching:
-inherited interface components are included in the required component set.
+inherited interface components are included in the required component set, including
+multiple interface bases.
 
 ## Not implemented
 

@@ -1,0 +1,32 @@
+M: MODULE
+  NEWMODE I1 = INTERFACE
+    GRANT x;
+    DCL x INT;
+  END I1;
+
+  NEWMODE I2 = INTERFACE
+    GRANT y;
+    DCL y INT;
+  END I2;
+
+  NEWMODE I3 = INTERFACE BASED_ON I1, I2
+    GRANT P;
+    P: PROC () END;
+  END I3;
+
+  NEWMODE T = MODULE SPEC
+    GRANT x, y, P;
+    DCL x INT;
+    DCL y INT;
+    P: PROC () END;
+  END T;
+  NEWMODE T = MODULE BODY IMPLEMENTS I3
+    DCL x INT INIT := 3;
+    DCL y INT INIT := 4;
+    P: PROC ();
+    END P;
+  END T;
+
+  DCL t T;
+  ASSERT t.x + t.y = 7;
+END M;
