@@ -1,5 +1,7 @@
 # 0.8 development plan
 
+Status: **complete**. Release checklist: [release-0.8.0.md](release-0.8.0.md).
+
 Branch: `0.8-dev`
 
 Release focus: **semantic completeness and observability**.

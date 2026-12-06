@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.8.0
+
+Release focus: semantic completeness and diagnostics hardening.
+
+### Added
+
+- Per-field `Undefined` tracking for local structures.
+  - Runtime defined flags per leaf field path.
+  - Nested field paths.
+  - Field assignment defines only the assigned path and descendants.
+  - Whole-structure assignment defines all leaf paths.
+- Runtime defined flags for module-global structure fields.
+  - Def-use ordering is enforced: reading before assignment fails even if the
+    field is assigned later.
+  - Address-taking marks the referenced field/path defined to avoid false
+    positives from reference-based writes.
+- New `run_fail` fixtures:
+  - `partial_struct_undefined.ch`
+  - `global_partial_struct_undefined.ch`
+  - `global_struct_order.ch`
+
+### Known limitations
+
+- Deeper moreta interface inheritance/visibility validation.
+- Complete association/file models.
+- LLVM debug/source-location metadata.
+- C backend remains the default sequential backend.
+- The LLVM runtime ABI remains internal.
+
 ## 0.7.0
 
 Release focus: semantic hardening after backend maturity.
