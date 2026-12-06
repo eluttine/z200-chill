@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.12.0
+
+Release focus: moreta and association conformance expansion.
+
+### Added
+
+- `interface_multiple_inheritance.ch`:
+  - `INTERFACE I3 BASED_ON I1, I2`,
+  - spec/body module implementing `I3`,
+  - inherited components from both bases required by `IMPLEMENTS`.
+- `association_attributes.ch`:
+  - `EXISTING`, `READABLE`, `WRITEABLE`, `INDEXABLE`, `SEQUENCIBLE`, `VARIABLE`,
+  - parameterless `MODIFY`,
+  - dissociation/re-association behavior.
+
+### Changed
+
+- `docs/moreta.md` documents multiple interface bases in `IMPLEMENTS` matching.
+
+### Known limitations
+
+- Deeper moreta interface/visibility validation.
+- Complete association/file models.
+- Further optimizer/performance coverage.
+- C backend remains the default sequential backend.
+- The LLVM runtime ABI remains internal.
+
 ## 0.11.0
 
 Release focus: moreta interface conformance coverage.
