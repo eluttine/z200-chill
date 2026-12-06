@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.11.0
+
+Release focus: moreta interface conformance coverage.
+
+### Added
+
+- `interface_inheritance_chain.ch` covering:
+  - `INTERFACE I2 BASED_ON I1`,
+  - `IMPLEMENTS I2` in a spec/body module,
+  - inherited interface components required by implementation matching.
+
+### Changed
+
+- `docs/moreta.md` now documents inherited interface matching through `BASED_ON`.
+
+### Known limitations
+
+- Deeper moreta visibility/interface validation beyond exact component matching.
+- Complete association/file models.
+- Further optimizer/performance coverage.
+- C backend remains the default sequential backend.
+- The LLVM runtime ABI remains internal.
+
 ## 0.10.0
 
 Release focus: runtime robustness and diagnostics.

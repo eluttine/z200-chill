@@ -98,10 +98,13 @@ Z.200 requirements.
 - Nested mode components keep their qualified `Mode!Component` path in mode symbols
   and grant files, e.g. `package!Module!Holder!Point`.
 
+Interface inheritance through `BASED_ON` is supported for `IMPLEMENTS` matching:
+inherited interface components are included in the required component set.
+
 ## Not implemented
 
-- deeper interface inheritance/implementation validation beyond exact component and
-  signature matching,
+- deeper interface/implementation validation beyond exact component and signature
+  matching,
 - complete moreta visibility rules beyond the supported public/internal/private and
   inherited-private behavior.
 
