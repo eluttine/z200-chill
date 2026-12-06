@@ -219,6 +219,7 @@ void z_cleanup_push(ZDropFn drop, void *value);
 void z_cleanup_run(ZCleanup *mark);
 void z_throw(const char *name);
 void z_fail(const char *code, const char *message);
+void z_set_location(const char *file, int64_t line, int64_t column);
 int64_t z_check_index(int64_t index, int64_t low, int64_t high);
 int64_t z_div(int64_t a, int64_t b);
 double z_fdiv(double a, double b);

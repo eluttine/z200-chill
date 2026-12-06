@@ -538,6 +538,37 @@ pub enum Stmt {
     },
 }
 
+impl Stmt {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Assign { span, .. }
+            | Self::Assert { span, .. }
+            | Self::Call { span, .. }
+            | Self::Start { span, .. }
+            | Self::Stop { span }
+            | Self::Delay { span, .. }
+            | Self::Continue { span, .. }
+            | Self::Send { span, .. }
+            | Self::ReceiveCase { span, .. }
+            | Self::DelayCase { span, .. }
+            | Self::Timing { span, .. }
+            | Self::Cycle { span, .. }
+            | Self::Return { span, .. }
+            | Self::Result { span, .. }
+            | Self::If { span, .. }
+            | Self::Do { span, .. }
+            | Self::Exit { span, .. }
+            | Self::Case { span, .. }
+            | Self::Labelled { span, .. }
+            | Self::Begin { span, .. }
+            | Self::Empty { span }
+            | Self::Cause { span, .. }
+            | Self::Module { span, .. }
+            | Self::Handled { span, .. } => *span,
+        }
+    }
+}
+
 pub trait StmtVisitor {
     fn visit_stmt(&mut self, _stmt: &Stmt) {}
 }

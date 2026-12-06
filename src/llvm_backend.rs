@@ -7,6 +7,7 @@ use crate::ast::{BinaryOp, Declaration, ModeRef, Module, Passing, ProcDef, Progr
 use crate::ir::{self, DoControlIr, Lowered, Node, Stmt};
 use crate::modes::ModeTable;
 use crate::sema::{CheckResult, ImportedKind};
+use crate::source::SourceMap;
 use crate::types::{ModeId, Type};
 use std::collections::{HashMap, HashSet};
 
@@ -39,6 +40,8 @@ struct Generator<'a> {
     missing_outs: &'a HashMap<(usize, String), Vec<String>>,
     undefined_globals: &'a HashSet<(usize, String)>,
     undefined_global_fields: &'a HashSet<(String, Vec<String>)>,
+    source_map: &'a SourceMap,
+    source_files: HashMap<crate::lexer::SourceId, String>,
     global_defined_flags: &'a HashMap<(usize, String), String>,
     global_field_defined_flags: &'a HashMap<(usize, String, Vec<String>), String>,
     defined_flags: HashMap<String, String>,
@@ -127,6 +130,7 @@ declare i32 @z_bits_equal(ptr, ptr)
 declare i32 @z_bits_compare(ptr, ptr)
 declare i64 @z_pow(i64, i64)
 declare void @z_fail(ptr, ptr)
+declare void @z_set_location(ptr, i64, i64)
 declare i64 @z_check_index(i64, i64, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare ptr @z_concat(ptr, ptr)
@@ -230,6 +234,7 @@ pub fn generate(
     program: &Program,
     check: &CheckResult,
     _package: &str,
+    source_map: &SourceMap,
     modes: &ModeTable,
     module_modes: &[HashMap<String, Type>],
     profile: crate::manifest::WidthProfile,
@@ -845,6 +850,8 @@ pub fn generate(
                     missing_outs: &missing_outs,
                     undefined_globals: &undefined_globals,
                     undefined_global_fields: &undefined_global_fields,
+                    source_map,
+                    source_files: HashMap::new(),
                     global_defined_flags: &global_defined_flags,
                     global_field_defined_flags: &global_field_defined_flags,
                     defined_flags: HashMap::new(),
@@ -917,6 +924,8 @@ pub fn generate(
                 missing_outs: &missing_outs,
                 undefined_globals: &undefined_globals,
                 undefined_global_fields: &undefined_global_fields,
+                source_map,
+                source_files: HashMap::new(),
                 global_defined_flags: &global_defined_flags,
                 global_field_defined_flags: &global_field_defined_flags,
                 defined_flags: HashMap::new(),
@@ -976,6 +985,8 @@ pub fn generate(
             missing_outs: &missing_outs,
             undefined_globals: &undefined_globals,
             undefined_global_fields: &undefined_global_fields,
+            source_map,
+            source_files: HashMap::new(),
             global_defined_flags: &global_defined_flags,
             global_field_defined_flags: &global_field_defined_flags,
             defined_flags: HashMap::new(),
@@ -1063,6 +1074,8 @@ pub fn generate(
             missing_outs: &missing_outs,
             undefined_globals: &undefined_globals,
             undefined_global_fields: &undefined_global_fields,
+            source_map,
+            source_files: HashMap::new(),
             global_defined_flags: &global_defined_flags,
             global_field_defined_flags: &global_field_defined_flags,
             defined_flags: HashMap::new(),
@@ -4986,6 +4999,24 @@ impl<'a> Generator<'a> {
                 other
             )),
         }
+    }
+
+    fn emit_location(&mut self, span: crate::lexer::Span) {
+        let Some(file) = self.source_map.get(span.source) else {
+            return;
+        };
+        let file_symbol = if let Some(symbol) = self.source_files.get(&span.source) {
+            symbol.clone()
+        } else {
+            let symbol = self.string_constant(&file.path.display().to_string());
+            self.source_files.insert(span.source, symbol.clone());
+            symbol
+        };
+        let (line, column) = crate::lexer::line_col(&file.text, span.start);
+        self.inst(&format!(
+            "call void @z_set_location(ptr {}, i64 {}, i64 {})",
+            file_symbol, line, column
+        ));
     }
 
     fn mark_defined_name(&mut self, name: &str) {

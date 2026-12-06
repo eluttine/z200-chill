@@ -8013,6 +8013,70 @@ END M;
 }
 
 #[test]
+fn llvm_runtime_failures_include_source_locations() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-source-locations",
+        "llvmsourcelocations",
+        r#"
+M: MODULE
+  ASSERT FALSE;
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm());
+    let run = package.run();
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("src/main.ch:3:"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("ASSERTFAIL: assertion failed"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn llvm_optimizer_levels() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let source = r#"
+M: MODULE
+  NEWMODE P = STRUCT(x INT, y INT);
+  DCL values ARRAY(1:4) INT INIT := [1, 2, 3, 4];
+  DCL p P INIT := [20, 22];
+  DCL total INT INIT := 0;
+  DCL i INT;
+
+  DO FOR i := 1 TO 4;
+    total := total + values(i);
+  OD;
+  ASSERT total = 10;
+  ASSERT p.x + p.y = 42;
+  ASSERT "opt" // "!" = "opt!";
+  WRITELINE("optimizer ok");
+END M;
+"#;
+    for (index, level) in ["-O0", "-O2"].into_iter().enumerate() {
+        let package = Package::new(
+            &format!("z200c-llvm-opt-{index}"),
+            &format!("llvmopt{index}"),
+            source,
+        );
+        assert_success(&package.compile_llvm_with_env("Z200C_LLVM_OPT", level));
+        let run = package.run();
+        assert_success(&run);
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "optimizer ok\n",
+            "optimization level {level}"
+        );
+    }
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

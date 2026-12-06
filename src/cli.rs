@@ -157,6 +157,7 @@ fn compile_impl(target: &Path, requested_backend: Option<Backend>) -> Result<Pat
             &package.program,
             &check,
             &package.manifest.package.name,
+            &package.source_map,
             &info.modes,
             &module_modes,
             crate::manifest::WidthProfile::default(),

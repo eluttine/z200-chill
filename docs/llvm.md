@@ -202,7 +202,8 @@ procedures, and local declaration structure.
 - `BUFFER` operations (`SEND`, `RECEIVE CASE`, buffer waits)
 
 Unsupported constructs return a diagnostic containing the backend name and the
-unsupported construct.
+unsupported construct. Runtime failures emitted by generated statements include
+source locations as `file:line:column`.
 
 ## Tests
 

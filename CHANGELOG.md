@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.0
+
+Release focus: observability and developer experience.
+
+### Added
+
+- Source locations in LLVM runtime failures.
+  - Statements emit `z_set_location(file, line, column)`.
+  - `z_fail` and unhandled-exception output include `file:line:column` when a
+    location is set.
+  - Added source-location regression coverage.
+- Optimizer smoke coverage for `Z200C_LLVM_OPT=-O0` and `-O2`.
+
+### Known limitations
+
+- Process stack-overflow diagnostics.
+- Deeper moreta interface inheritance/visibility validation.
+- Complete association/file models.
+- C backend remains the default sequential backend.
+- The LLVM runtime ABI remains internal.
+
 ## 0.8.0
 
 Release focus: semantic completeness and diagnostics hardening.
