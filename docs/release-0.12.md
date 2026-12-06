@@ -1,15 +1,17 @@
 # 0.12 development plan
 
+Status: **complete**. Release checklist: [release-0.12.0.md](release-0.12.0.md).
+
 Branch: `0.12-dev`
 
 Release focus: **conformance expansion for moreta interfaces and associations**.
 
 ## Goals
 
-1. Lock in multiple-interface inheritance and `IMPLEMENTS` matching.
-2. Lock in association attribute behavior and parameterless `MODIFY`.
-3. Continue visibility/association hardening if time permits.
-4. Further optimizer/performance coverage if time permits.
+1. [x] Lock in multiple-interface inheritance and `IMPLEMENTS` matching.
+2. [x] Lock in association attribute behavior and parameterless `MODIFY`.
+3. Deferred: deeper visibility/association hardening.
+4. Deferred: further optimizer/performance coverage.
 
 ## Completed
 
