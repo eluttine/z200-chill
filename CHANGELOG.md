@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.14.0
+
+Release focus: moreta interface mode matching.
+
+### Added
+
+- Interface mode components are matched by name and structural equivalence instead
+  of exact `ModeId`.
+- Structural comparison covers structure fields and arrays recursively.
+- `interface_mode_components.ch` covers implementation-local nested structure modes.
+- `sema_fail/interface_mode_component_mismatch.ch` rejects incompatible field shapes.
+
+### Known limitations
+
+- Deeper moreta visibility/interface validation.
+- Complete association/file models.
+- Further optimizer/performance coverage.
+- C backend remains the default sequential backend.
+- The LLVM runtime ABI remains internal.
+
 ## 0.13.0
 
 Release focus: association and file-model hardening.
