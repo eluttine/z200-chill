@@ -115,6 +115,15 @@ const char *z_readline(void) {
 }
 
 static const char *z_exception_name = "";
+static const char *z_current_file = NULL;
+static int64_t z_current_line = 0;
+static int64_t z_current_column = 0;
+
+void z_set_location(const char *file, int64_t line, int64_t column) {
+    z_current_file = file;
+    z_current_line = line;
+    z_current_column = column;
+}
 
 const char *z_exception_current(void) {
     return z_exception_name;
@@ -188,7 +197,11 @@ void z_fail(const char *code, const char *message) {
         z_cleanup_run(z_handlers->cleanup);
         longjmp(z_handlers->env, 1);
     }
-    fprintf(stderr, "%s: %s\n", code, message);
+    if (z_current_file != NULL) {
+        fprintf(stderr, "%s:%lld:%lld: %s: %s\n", z_current_file, (long long)z_current_line, (long long)z_current_column, code, message);
+    } else {
+        fprintf(stderr, "%s: %s\n", code, message);
+    }
     exit(1);
 }
 
@@ -1352,6 +1365,9 @@ void z_runtime_init(void) {
     }
     z_runtime_initialized = 1;
     z_runtime_terminated = 0;
+    z_current_file = NULL;
+    z_current_line = 0;
+    z_current_column = 0;
     z_virtual_time = getenv("Z200C_VIRTUAL_TIME") != NULL;
     z_virtual_now_ms = z_real_now_ms();
     z_max_process_steps = 0;

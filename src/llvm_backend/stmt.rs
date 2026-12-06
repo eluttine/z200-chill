@@ -2,6 +2,7 @@ use super::*;
 
 impl<'a> Generator<'a> {
     pub(super) fn stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
+        self.emit_location(stmt.span());
         match stmt {
             Stmt::Assign {
                 target:

@@ -8013,6 +8013,31 @@ END M;
 }
 
 #[test]
+fn llvm_runtime_failures_include_source_locations() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-source-locations",
+        "llvmsourcelocations",
+        r#"
+M: MODULE
+  ASSERT FALSE;
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm());
+    let run = package.run();
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("src/main.ch:3:"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("ASSERTFAIL: assertion failed"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
