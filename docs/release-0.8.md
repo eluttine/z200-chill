@@ -19,14 +19,16 @@ Release focus: **semantic completeness and observability**.
   - whole-structure assignment marks all leaf paths defined;
   - field assignment marks the assigned path and descendants.
 - Added `run_fail/partial_struct_undefined.ch`.
-- Module-global structure fields are tracked statically: a never-assigned leaf
-  field fails when read, even if another field was assigned.
-- Added `run_fail/global_partial_struct_undefined.ch`.
+- Module-global structure fields use runtime defined flags, including def-use
+  ordering: reading before assignment fails even if the field is assigned later.
+- Added `run_fail/global_partial_struct_undefined.ch` and
+  `run_fail/global_struct_order.ch`.
+- Taking an address marks the referenced field/path defined, so reference-based
+  writes do not trigger false positives.
 
 ## Remaining
 
-1. Runtime def-use ordering for module-global structure fields.
-2. Moreta visibility/interface completeness.
+1. Moreta visibility/interface completeness.
 3. Association/file model completeness.
 4. Debug/source-location support.
 

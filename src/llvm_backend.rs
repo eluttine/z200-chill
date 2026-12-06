@@ -39,6 +39,8 @@ struct Generator<'a> {
     missing_outs: &'a HashMap<(usize, String), Vec<String>>,
     undefined_globals: &'a HashSet<(usize, String)>,
     undefined_global_fields: &'a HashSet<(String, Vec<String>)>,
+    global_defined_flags: &'a HashMap<(usize, String), String>,
+    global_field_defined_flags: &'a HashMap<(usize, String, Vec<String>), String>,
     defined_flags: HashMap<String, String>,
     field_defined_flags: HashMap<(String, Vec<String>), String>,
     moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
@@ -640,6 +642,50 @@ pub fn generate(
     }
     out.push('\n');
 
+    let mut global_defined_flags = HashMap::new();
+    let mut global_field_defined_flags = HashMap::new();
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            let Declaration::Var(vars) = declaration else {
+                continue;
+            };
+            for var in vars {
+                if var.init.is_some() {
+                    continue;
+                }
+                let resolved = check
+                    .types
+                    .get(&var.span)
+                    .copied()
+                    .map(Ok)
+                    .unwrap_or_else(|| resolve_mode(&var.mode, module_modes, *index))?;
+                let Type::Struct(id) = resolved else {
+                    continue;
+                };
+                let global = globals
+                    .get(&(*index, var.name.clone()))
+                    .expect("global collected");
+                global_defined_flags.insert(
+                    (*index, var.name.clone()),
+                    format!("{}_defined", global.symbol),
+                );
+                let mut paths = Vec::new();
+                collect_struct_leaf_paths(id, modes, Vec::new(), &mut paths);
+                for path in paths {
+                    let suffix = path
+                        .iter()
+                        .map(|part| ident(part))
+                        .collect::<Vec<_>>()
+                        .join("_");
+                    global_field_defined_flags.insert(
+                        (*index, var.name.clone(), path),
+                        format!("{}_defined_{}", global.symbol, suffix),
+                    );
+                }
+            }
+        }
+    }
+
     let mut strings = Vec::new();
     for (index, module) in &modules {
         for declaration in &module.declarations {
@@ -659,6 +705,14 @@ pub fn generate(
                             global.symbol,
                             global.ty.text()
                         ));
+                    }
+                    if let Some(flag) = global_defined_flags.get(&(*index, var.name.clone())) {
+                        out.push_str(&format!("{} = internal global i1 false\n", flag));
+                    }
+                    for ((flag_index, flag_name, _), flag) in &global_field_defined_flags {
+                        if flag_index == index && flag_name == &var.name {
+                            out.push_str(&format!("{} = internal global i1 false\n", flag));
+                        }
                     }
                 }
             }
@@ -791,6 +845,8 @@ pub fn generate(
                     missing_outs: &missing_outs,
                     undefined_globals: &undefined_globals,
                     undefined_global_fields: &undefined_global_fields,
+                    global_defined_flags: &global_defined_flags,
+                    global_field_defined_flags: &global_field_defined_flags,
                     defined_flags: HashMap::new(),
                     field_defined_flags: HashMap::new(),
                     moreta_sigs: &moreta_sigs,
@@ -861,6 +917,8 @@ pub fn generate(
                 missing_outs: &missing_outs,
                 undefined_globals: &undefined_globals,
                 undefined_global_fields: &undefined_global_fields,
+                global_defined_flags: &global_defined_flags,
+                global_field_defined_flags: &global_field_defined_flags,
                 defined_flags: HashMap::new(),
                 field_defined_flags: HashMap::new(),
                 moreta_sigs: &moreta_sigs,
@@ -918,6 +976,8 @@ pub fn generate(
             missing_outs: &missing_outs,
             undefined_globals: &undefined_globals,
             undefined_global_fields: &undefined_global_fields,
+            global_defined_flags: &global_defined_flags,
+            global_field_defined_flags: &global_field_defined_flags,
             defined_flags: HashMap::new(),
             field_defined_flags: HashMap::new(),
             moreta_sigs: &moreta_sigs,
@@ -1003,6 +1063,8 @@ pub fn generate(
             missing_outs: &missing_outs,
             undefined_globals: &undefined_globals,
             undefined_global_fields: &undefined_global_fields,
+            global_defined_flags: &global_defined_flags,
+            global_field_defined_flags: &global_field_defined_flags,
             defined_flags: HashMap::new(),
             field_defined_flags: HashMap::new(),
             moreta_sigs: &moreta_sigs,
@@ -4928,6 +4990,22 @@ impl<'a> Generator<'a> {
 
     fn mark_defined_name(&mut self, name: &str) {
         let Some(local) = self.find_local(name) else {
+            if let Some(flag) = self
+                .global_defined_flags
+                .get(&(self.module, name.to_owned()))
+                .cloned()
+            {
+                self.inst(&format!("store i1 true, ptr {}", flag));
+            }
+            let flags = self
+                .global_field_defined_flags
+                .iter()
+                .filter(|((module, root, _), _)| *module == self.module && root == name)
+                .map(|(_, flag)| flag.clone())
+                .collect::<Vec<_>>();
+            for flag in flags {
+                self.inst(&format!("store i1 true, ptr {}", flag));
+            }
             return;
         };
         let symbol = local.symbol.clone();
@@ -4947,6 +5025,24 @@ impl<'a> Generator<'a> {
 
     fn mark_field_defined(&mut self, name: &str, path: &[String]) {
         let Some(local) = self.find_local(name) else {
+            if let Some(flag) = self
+                .global_defined_flags
+                .get(&(self.module, name.to_owned()))
+                .cloned()
+            {
+                self.inst(&format!("store i1 true, ptr {}", flag));
+            }
+            let flags = self
+                .global_field_defined_flags
+                .iter()
+                .filter(|((module, root, field_path), _)| {
+                    *module == self.module && root == name && field_path.starts_with(path)
+                })
+                .map(|(_, flag)| flag.clone())
+                .collect::<Vec<_>>();
+            for flag in flags {
+                self.inst(&format!("store i1 true, ptr {}", flag));
+            }
             return;
         };
         let symbol = local.symbol.clone();
@@ -4987,12 +5083,19 @@ impl<'a> Generator<'a> {
     }
 
     fn check_field_defined(&mut self, name: &str, path: &[String]) {
-        let Some(local) = self.find_local(name) else {
-            return;
-        };
+        if let Some(local) = self.find_local(name) {
+            if let Some(flag) = self
+                .field_defined_flags
+                .get(&(local.symbol.clone(), path.to_vec()))
+                .cloned()
+            {
+                self.check_flag(flag);
+                return;
+            }
+        }
         if let Some(flag) = self
-            .field_defined_flags
-            .get(&(local.symbol.clone(), path.to_vec()))
+            .global_field_defined_flags
+            .get(&(self.module, name.to_owned(), path.to_vec()))
             .cloned()
         {
             self.check_flag(flag);

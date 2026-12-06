@@ -7689,6 +7689,7 @@ fn llvm_run_fail_diagnostics() {
         "local_undefined",
         "partial_struct_undefined",
         "global_partial_struct_undefined",
+        "global_struct_order",
         "terminate_null",
         "unhandled_cause",
     ] {

@@ -238,7 +238,7 @@ pub(super) fn assign_target_name(target: &ir::AssignTarget) -> Option<&str> {
     }
 }
 
-fn assign_target_path(target: &ir::AssignTarget) -> Option<(String, Vec<String>)> {
+pub(super) fn assign_target_path(target: &ir::AssignTarget) -> Option<(String, Vec<String>)> {
     match target {
         ir::AssignTarget::Var(name) => Some((name.clone(), Vec::new())),
         ir::AssignTarget::Field { root, path, .. } => Some((root.clone(), path.clone())),

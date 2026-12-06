@@ -122,6 +122,13 @@ impl<'a> Generator<'a> {
                 ty: LlvmType::Ref,
             }),
             ir::Expr::AddressOf { target, .. } => {
+                if let Some((root, path)) = assign_target_path(target) {
+                    if path.is_empty() {
+                        self.mark_defined_name(&root);
+                    } else {
+                        self.mark_field_defined(&root, &path);
+                    }
+                }
                 let pointer = self.target_pointer(target)?;
                 Ok(Value {
                     repr: pointer,

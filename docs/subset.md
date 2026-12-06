@@ -144,8 +144,8 @@ Not implemented yet (rejected or deferred with a diagnostic):
   moreta visibility rules;
 - complete association/access attribute modification and arbitrary file models;
 - nested `REF`/`ROW` modes and arrays of buffers;
-- runtime def-use ordering for module-global structure fields (never-assigned
-  global field paths are detected statically).
+- deeper moreta visibility/interface rules beyond exact public-component matching
+  and complete association/file models.
 
 The interpreter is the semantic reference. The C backend provides the portable
 sequential native subset; the LLVM backend provides the broad native preview,
