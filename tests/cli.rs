@@ -8108,6 +8108,50 @@ END M;
 }
 
 #[test]
+fn association_read_write_attributes_follow_host_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let files = TempDir::new("z200c-assoc-permissions");
+    let record = files.join("record.txt");
+    std::fs::write(&record, "data\n").unwrap();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .open(&record)
+        .is_ok()
+    {
+        return;
+    }
+
+    let source = format!(
+        r#"
+M: MODULE
+  DCL a ASSOCIATION;
+  ASSOCIATE(a, "{}");
+  ASSERT EXISTING(a);
+  ASSERT READABLE(a);
+  ASSERT NOT WRITEABLE(a);
+  DISSOCIATE(a);
+  ASSERT NOT ISASSOCIATED(a);
+END M;
+"#,
+        record.display()
+    );
+    let package = Package::new(
+        "z200c-assoc-permissions-package",
+        "assocpermissions",
+        &source,
+    );
+
+    let interpreted = z200c().arg("run").arg(&package.dir).output().unwrap();
+    assert_success(&interpreted);
+
+    assert_success(&package.compile_llvm());
+    let run = package.run();
+    assert_success(&run);
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
