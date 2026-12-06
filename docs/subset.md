@@ -657,7 +657,8 @@ implementation is an intentional simplification of Z.200 file handling:
 - `ISASSOCIATED(association)` reports whether an association is present.
 - `EXISTING`, `READABLE`, `WRITEABLE`, `INDEXABLE`, `SEQUENCIBLE`, and `VARIABLE`
   report association attributes. In the current text-file model, readable/writeable
-  follow `existing`, sequencible is always true, and indexable/variable are false.
+  follow host-file read/write access, sequencible is always true, and
+  indexable/variable are false.
 - `DISSOCIATE(association)` clears the association.
 - `CREATE(association)` creates/truncates the associated file.
 - `DELETE(association)` removes the associated file.

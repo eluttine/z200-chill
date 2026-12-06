@@ -2064,8 +2064,16 @@ impl<'a> Interpreter<'a> {
                 let state = state.borrow();
                 let value = match op {
                     AssociationOp::Existing => state.existing,
-                    AssociationOp::Readable => state.existing,
-                    AssociationOp::Writeable => state.existing,
+                    AssociationOp::Readable => {
+                        state.existing && std::fs::File::open(&state.path).is_ok()
+                    }
+                    AssociationOp::Writeable => {
+                        state.existing
+                            && std::fs::OpenOptions::new()
+                                .write(true)
+                                .open(&state.path)
+                                .is_ok()
+                    }
                     AssociationOp::Indexable => state.indexable,
                     AssociationOp::Sequencible => true,
                     AssociationOp::Variable => false,

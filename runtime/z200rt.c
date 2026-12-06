@@ -2451,8 +2451,8 @@ int z_association_attribute(const ZAssociation *association, int attribute) {
     }
     switch (attribute) {
         case 0: return association->existing;
-        case 1: return association->existing;
-        case 2: return association->existing;
+        case 1: return association->existing && access(association->path, R_OK) == 0;
+        case 2: return association->existing && access(association->path, W_OK) == 0;
         case 3: return association->indexable;
         case 4: return 1;
         case 5: return 0;

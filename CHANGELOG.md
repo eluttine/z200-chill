@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.13.0
+
+Release focus: association and file-model hardening.
+
+### Fixed
+
+- `READABLE` and `WRITEABLE` association attributes now check host-file read/write
+  access instead of merely reporting file existence.
+- Added interpreter and LLVM regression coverage for a readable, non-writable
+  association.
+
+### Known limitations
+
+- Deeper moreta interface/visibility validation.
+- Complete association/file models beyond the simplified line-record model.
+- Further optimizer/performance coverage.
+- C backend remains the default sequential backend.
+- The LLVM runtime ABI remains internal.
+
 ## 0.12.0
 
 Release focus: moreta and association conformance expansion.
