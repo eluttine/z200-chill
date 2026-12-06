@@ -1,15 +1,17 @@
 # 0.11 development plan
 
+Status: **complete**. Release checklist: [release-0.11.0.md](release-0.11.0.md).
+
 Branch: `0.11-dev`
 
 Release focus: **moreta interface and visibility hardening**.
 
 ## Goals
 
-1. Lock in inherited interface `IMPLEMENTS` matching.
-2. Deeper interface/visibility validation where the behavior is well-defined.
-3. Association/file model improvements if time permits.
-4. Further optimizer/performance coverage if time permits.
+1. [x] Lock in inherited interface `IMPLEMENTS` matching.
+2. Deferred: deeper interface/visibility validation.
+3. Deferred: association/file model improvements.
+4. Deferred: further optimizer/performance coverage.
 
 ## Completed
 
