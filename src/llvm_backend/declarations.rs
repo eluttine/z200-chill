@@ -238,6 +238,48 @@ pub(super) fn assign_target_name(target: &ir::AssignTarget) -> Option<&str> {
     }
 }
 
+fn assign_target_path(target: &ir::AssignTarget) -> Option<(String, Vec<String>)> {
+    match target {
+        ir::AssignTarget::Var(name) => Some((name.clone(), Vec::new())),
+        ir::AssignTarget::Field { root, path, .. } => Some((root.clone(), path.clone())),
+        ir::AssignTarget::Index { name, .. }
+        | ir::AssignTarget::Slice { name, .. }
+        | ir::AssignTarget::SliceDynamic { name, .. }
+        | ir::AssignTarget::MultiSlice { name, .. } => Some((name.clone(), Vec::new())),
+        _ => None,
+    }
+}
+
+pub(super) fn stmts_assigned_paths(stmts: &[Stmt], name: &str) -> Vec<Vec<String>> {
+    struct Visitor<'a> {
+        name: &'a str,
+        paths: Vec<Vec<String>>,
+    }
+    impl ir::StmtVisitor for Visitor<'_> {
+        fn visit_stmt(&mut self, stmt: &Stmt) {
+            if let Stmt::Assign { target, .. } = stmt {
+                if let Some((root, path)) = assign_target_path(target) {
+                    if root == self.name {
+                        self.paths.push(path);
+                    }
+                }
+            }
+        }
+    }
+    let mut visitor = Visitor {
+        name,
+        paths: Vec::new(),
+    };
+    ir::walk_stmts(stmts, &mut visitor);
+    visitor.paths
+}
+
+pub(super) fn path_defined(path: &[String], assigned: &[Vec<String>]) -> bool {
+    assigned
+        .iter()
+        .any(|assigned| assigned.len() <= path.len() && path.starts_with(assigned))
+}
+
 pub(super) fn stmts_definitely_assign_name(stmts: &[Stmt], name: &str) -> bool {
     for stmt in stmts {
         if stmt_definitely_assigns_name(stmt, name) {

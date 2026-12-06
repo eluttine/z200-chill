@@ -38,6 +38,7 @@ struct Generator<'a> {
     task_calls: &'a HashMap<(crate::types::MoretaId, String), TaskCallSig>,
     missing_outs: &'a HashMap<(usize, String), Vec<String>>,
     undefined_globals: &'a HashSet<(usize, String)>,
+    undefined_global_fields: &'a HashSet<(String, Vec<String>)>,
     defined_flags: HashMap<String, String>,
     field_defined_flags: HashMap<(String, Vec<String>), String>,
     moreta_sigs: &'a HashMap<crate::lexer::Span, ProcSig>,
@@ -698,6 +699,53 @@ pub fn generate(
         }
     }
 
+    let mut undefined_global_fields = HashSet::new();
+    for (index, module) in &modules {
+        for declaration in &module.declarations {
+            let Declaration::Var(vars) = declaration else {
+                continue;
+            };
+            for var in vars {
+                if var.init.is_some() {
+                    continue;
+                }
+                let resolved = check
+                    .types
+                    .get(&var.span)
+                    .copied()
+                    .map(Ok)
+                    .unwrap_or_else(|| resolve_mode(&var.mode, module_modes, *index))?;
+                let Type::Struct(id) = resolved else {
+                    continue;
+                };
+                let mut referenced = false;
+                for expr in lowered.exprs.values() {
+                    if let ir::Expr::AddressOf { target, .. } = expr.as_ref() {
+                        if assign_target_name(target) == Some(var.name.as_str()) {
+                            referenced = true;
+                            break;
+                        }
+                    }
+                }
+                if referenced {
+                    continue;
+                }
+                let assigned = lowered
+                    .bodies
+                    .values()
+                    .flat_map(|body| stmts_assigned_paths(body.as_slice(), &var.name))
+                    .collect::<Vec<_>>();
+                let mut leaves = Vec::new();
+                collect_struct_leaf_paths(id, modes, Vec::new(), &mut leaves);
+                for path in leaves {
+                    if !path_defined(&path, &assigned) {
+                        undefined_global_fields.insert((var.name.clone(), path));
+                    }
+                }
+            }
+        }
+    }
+
     let mut missing_outs = HashMap::new();
     for (index, module) in &modules {
         for declaration in &module.declarations {
@@ -742,6 +790,7 @@ pub fn generate(
                     task_calls: &task_calls,
                     missing_outs: &missing_outs,
                     undefined_globals: &undefined_globals,
+                    undefined_global_fields: &undefined_global_fields,
                     defined_flags: HashMap::new(),
                     field_defined_flags: HashMap::new(),
                     moreta_sigs: &moreta_sigs,
@@ -811,6 +860,7 @@ pub fn generate(
                 task_calls: &task_calls,
                 missing_outs: &missing_outs,
                 undefined_globals: &undefined_globals,
+                undefined_global_fields: &undefined_global_fields,
                 defined_flags: HashMap::new(),
                 field_defined_flags: HashMap::new(),
                 moreta_sigs: &moreta_sigs,
@@ -867,6 +917,7 @@ pub fn generate(
             task_calls: &task_calls,
             missing_outs: &missing_outs,
             undefined_globals: &undefined_globals,
+            undefined_global_fields: &undefined_global_fields,
             defined_flags: HashMap::new(),
             field_defined_flags: HashMap::new(),
             moreta_sigs: &moreta_sigs,
@@ -951,6 +1002,7 @@ pub fn generate(
             task_calls: &task_calls,
             missing_outs: &missing_outs,
             undefined_globals: &undefined_globals,
+            undefined_global_fields: &undefined_global_fields,
             defined_flags: HashMap::new(),
             field_defined_flags: HashMap::new(),
             moreta_sigs: &moreta_sigs,
@@ -2490,6 +2542,14 @@ impl<'a> Generator<'a> {
     ) -> Result<(String, LlvmType), String> {
         if let Some((root, mut path)) = expr_field_path(base) {
             path.push(field.to_owned());
+            if self
+                .undefined_global_fields
+                .contains(&(root.clone(), path.clone()))
+            {
+                let code = self.string_constant("UNDEFINED");
+                let message = self.string_constant("undefined value");
+                self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+            }
             self.check_field_defined(&root, &path);
         }
         match base {
