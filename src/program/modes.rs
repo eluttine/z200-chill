@@ -866,8 +866,9 @@ fn build_mode_definition(
                                         name: candidate_name,
                                         ty: candidate_ty,
                                         visibility,
-                                    } if candidate_name == name
-                                        && candidate_ty == ty
+                                    } if candidate_name.rsplit('!').next()
+                                        == name.rsplit('!').next()
+                                        && structurally_equivalent(*candidate_ty, *ty, table)
                                         && *visibility == ComponentVisibility::Public
                                 )
                             })
@@ -945,6 +946,28 @@ pub(crate) fn resolve_mode_with(
             )
         }
     })
+}
+
+fn structurally_equivalent(left: Type, right: Type, table: &crate::modes::ModeTable) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left, right) {
+        (Type::Struct(left_id), Type::Struct(right_id)) => {
+            let left_fields = &table.get(left_id).fields;
+            let right_fields = &table.get(right_id).fields;
+            left_fields.len() == right_fields.len()
+                && left_fields.iter().zip(right_fields).all(|(left, right)| {
+                    left.name == right.name && structurally_equivalent(left.ty, right.ty, table)
+                })
+        }
+        (Type::Array(left), Type::Array(right)) => {
+            left.low == right.low
+                && left.high == right.high
+                && structurally_equivalent(left.element.ty(), right.element.ty(), table)
+        }
+        _ => false,
+    }
 }
 
 pub fn collect_interface(

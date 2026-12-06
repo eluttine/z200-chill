@@ -100,7 +100,9 @@ Z.200 requirements.
 
 Interface inheritance through `BASED_ON` is supported for `IMPLEMENTS` matching:
 inherited interface components are included in the required component set, including
-multiple interface bases.
+multiple interface bases. Mode components are matched by name and structural
+equivalence (fields, nested structures, and arrays), so implementation-local mode
+declarations can satisfy interface mode requirements.
 
 ## Not implemented
 
