@@ -1,7 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include "z200rt.h"
 #include <ucontext.h>
 #include <time.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 static ZRcEntry *z_rc_entries = NULL;
 
@@ -214,6 +218,7 @@ static void z_fail_record_index(int64_t index) {
 typedef struct ZProcess {
     ucontext_t context;
     void *stack;
+    size_t stack_size;
     void (*entry)(void *);
     void *env;
     ZHandler *handlers;
@@ -224,6 +229,85 @@ typedef struct ZProcess {
     int done;
     struct ZProcess *next;
 } ZProcess;
+
+typedef struct ZStackRegion {
+    void *base;
+    size_t size;
+    size_t guard;
+    struct ZStackRegion *next;
+} ZStackRegion;
+
+static ZStackRegion *z_stack_regions = NULL;
+static char *z_alt_stack = NULL;
+
+static void z_stack_signal_handler(int signal_number, siginfo_t *info, void *context) {
+    (void)signal_number;
+    (void)context;
+    const char *address = (const char *)info->si_addr;
+    for (ZStackRegion *region = z_stack_regions; region != NULL; region = region->next) {
+        const char *guard_start = (const char *)region->base;
+        const char *guard_end = guard_start + region->guard;
+        if (address >= guard_start && address < guard_end) {
+            const char message[] = "STACKOVERFLOW: process stack overflow\n";
+            write(2, message, sizeof(message) - 1);
+            _exit(1);
+        }
+    }
+    const char message[] = "SIGNAL: segmentation fault\n";
+    write(2, message, sizeof(message) - 1);
+    _exit(1);
+}
+
+static void z_install_stack_signal_handler(void) {
+    if (z_alt_stack != NULL) {
+        return;
+    }
+    long stack_size = sysconf(_SC_SIGSTKSZ);
+    if (stack_size < 16384) {
+        stack_size = 16384;
+    }
+    z_alt_stack = (char *)malloc((size_t)stack_size);
+    if (z_alt_stack == NULL) {
+        return;
+    }
+    stack_t alt_stack;
+    memset(&alt_stack, 0, sizeof(alt_stack));
+    alt_stack.ss_sp = z_alt_stack;
+    alt_stack.ss_size = (size_t)stack_size;
+    sigaltstack(&alt_stack, NULL);
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_sigaction = z_stack_signal_handler;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGSEGV, &action, NULL);
+    sigaction(SIGBUS, &action, NULL);
+}
+
+static void z_stack_register(void *base, size_t size, size_t guard) {
+    ZStackRegion *region = (ZStackRegion *)malloc(sizeof(ZStackRegion));
+    if (region == NULL) {
+        z_fail("STORAGE", "out of memory tracking process stack");
+    }
+    region->base = base;
+    region->size = size;
+    region->guard = guard;
+    region->next = z_stack_regions;
+    z_stack_regions = region;
+}
+
+static void z_stack_release(void *base) {
+    ZStackRegion **link = &z_stack_regions;
+    while (*link != NULL) {
+        ZStackRegion *region = *link;
+        if (region->base == base) {
+            *link = region->next;
+            free(region);
+            return;
+        }
+        link = &region->next;
+    }
+}
 
 typedef struct ZTimer {
     int64_t deadline;
@@ -1394,10 +1478,23 @@ ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_si
     if (process == NULL) {
         z_fail("STORAGE", "out of memory creating a process");
     }
-    process->stack = malloc(z_process_stack_size());
-    if (process->stack == NULL) {
+    size_t stack_size = z_process_stack_size();
+    long page_size_value = sysconf(_SC_PAGESIZE);
+    size_t page_size = page_size_value > 0 ? (size_t)page_size_value : 4096;
+    size_t guard_size = page_size;
+    size_t total_size = stack_size + guard_size;
+    void *mapping = mmap(NULL, total_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mapping == MAP_FAILED) {
         z_fail("STORAGE", "out of memory creating a process stack");
     }
+    if (mprotect(mapping, guard_size, PROT_NONE) != 0) {
+        munmap(mapping, total_size);
+        z_fail("STORAGE", "cannot protect process stack guard page");
+    }
+    process->stack = mapping;
+    process->stack_size = total_size;
+    z_stack_register(mapping, total_size, guard_size);
+    z_install_stack_signal_handler();
     if (env_size > 0 && env != NULL) {
         process->env = malloc((size_t)env_size);
         if (process->env == NULL) {
@@ -1410,8 +1507,8 @@ ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_si
     process->cleanups = NULL;
     process->done = 0;
     getcontext(&process->context);
-    process->context.uc_stack.ss_sp = process->stack;
-    process->context.uc_stack.ss_size = z_process_stack_size();
+    process->context.uc_stack.ss_sp = (char *)process->stack + guard_size;
+    process->context.uc_stack.ss_size = stack_size;
     process->context.uc_link = &z_scheduler_context;
     uintptr_t address = (uintptr_t)process;
     makecontext(
@@ -1506,7 +1603,8 @@ static void z_drain_ready(void) {
             z_handlers = z_main_handlers;
             z_cleanups = z_main_cleanups;
             free(process->env);
-            free(process->stack);
+            z_stack_release(process->stack);
+            munmap(process->stack, process->stack_size);
             free(process);
         }
     }
@@ -1558,7 +1656,8 @@ void z_runtime_pump_one(void) {
         z_handlers = z_main_handlers;
         z_cleanups = z_main_cleanups;
         free(process->env);
-        free(process->stack);
+        z_stack_release(process->stack);
+        munmap(process->stack, process->stack_size);
         free(process);
     }
 }
