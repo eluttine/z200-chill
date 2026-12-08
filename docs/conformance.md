@@ -140,6 +140,9 @@ The following areas are deliberately frozen for the supported-subset 1.0:
 
 Both documents define explicit non-goals as well as supported behaviour.
 
+Performance baselines and regression policy are tracked in
+[performance.md](performance.md).
+
 ## 6. Verification gate
 
 A release is considered conformant for this subset only when:

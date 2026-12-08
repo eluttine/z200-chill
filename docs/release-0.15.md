@@ -10,7 +10,7 @@ Release focus: **1.0 readiness and conformance boundary**.
 2. Define the runtime ABI/package policy.
 3. [x] Decide the default-backend direction.
 4. [x] Design/freeze moreta visibility and association/file-model scope.
-5. Establish a performance baseline.
+5. [x] Establish a performance baseline.
 
 ## Completed
 
@@ -28,6 +28,8 @@ Release focus: **1.0 readiness and conformance boundary**.
   the default at 1.0, with explicit `--backend=c` fallback.
 - Froze the 1.0 moreta visibility scope and association/file-model scope, with
   explicit non-goals.
+- Added a performance baseline and regression policy in
+  [performance.md](performance.md).
 - Documented the LLVM runtime ABI policy:
   - internal during 0.x,
   - package-local runtime remains the supported 1.0 deployment model,
