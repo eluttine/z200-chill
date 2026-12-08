@@ -33,3 +33,26 @@ Other symbols in `z200rt.c` are implementation details.
 - The runtime is not currently installed as a system library.
 - Any ABI change must bump `Z200_RUNTIME_ABI_VERSION` and update
   `RUNTIME_ABI_VERSION` in `src/llvm_backend.rs`.
+
+## Stability policy
+
+The runtime ABI is **internal** during `0.x`:
+
+- symbols may change without notice;
+- generated code and runtime objects must come from the same `z200c` installation;
+- no compatibility promise is made for pre-1.0 generated objects or runtime
+  archives.
+
+At the 1.0 freeze:
+
+- the package-local runtime model is the supported default;
+- the current ABI generation is frozen as version 1;
+- breaking changes increment `Z200_RUNTIME_ABI_VERSION`;
+- a future system-wide runtime is an additive deployment option, not a 1.0
+  requirement;
+- the supported boundary remains generated-code-to-runtime, not a general
+  third-party runtime API.
+
+The generated `main` checks the runtime ABI version at startup. Mixing generated
+objects and runtime libraries from different ABI generations fails with
+`ABIFAIL: LLVM runtime ABI version mismatch`.

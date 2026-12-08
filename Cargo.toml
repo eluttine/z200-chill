@@ -1,6 +1,6 @@
 [package]
 name = "z200c"
-version = "0.14.0"
+version = "0.15.0"
 edition = "2021"
 description = "Compiler and build tool for the CHILL language (ITU-T Z.200)"
 license = "MIT"

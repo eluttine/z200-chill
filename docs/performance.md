@@ -1,0 +1,70 @@
+# Performance baseline
+
+Status: **reference baseline for 1.0 readiness**.
+
+These numbers are not pass/fail thresholds. They are a reproducible reference for
+spotting large regressions in compiler startup, LLVM code generation, and runtime
+startup on the development machine.
+
+## Environment
+
+Recorded 2026-12-08:
+
+```text
+arch:    x86_64
+cpus:    8
+rustc:   1.100.0
+clang:   23.1.3
+build:   cargo build --release
+opt:     default LLVM -O2
+```
+
+## Workloads
+
+### `examples/pipeline`
+
+```sh
+target/release/z200c compile --backend=llvm examples/pipeline
+Z200C_VIRTUAL_TIME=1 ./examples/pipeline/target/z200c/pipeline-llvm
+```
+
+Reference:
+
+| Step | Time |
+| --- | ---: |
+| LLVM compile + clang link | ~2.7 s |
+| run | ~0.005 s |
+
+### External finite concurrency example
+
+```sh
+target/release/z200c compile --llvm corrected/all-examples-both-finite.ch
+Z200C_VIRTUAL_TIME=1 Z200C_MAX_PROCESS_STEPS=200000 \
+  corrected/target/z200c/all-examples-both-finite-llvm
+```
+
+Reference:
+
+| Step | Time |
+| --- | ---: |
+| LLVM compile + clang link | ~2.7 s |
+| bounded virtual-time run | ~0.002 s |
+
+## Interpretation
+
+- Compile time is dominated by clang linking, not frontend analysis.
+- Runtime startup and bounded cooperative scheduling are fast in these examples.
+- Virtual time avoids real timer sleeping; real-time runs will take longer.
+- Machine load and filesystem cache affect these numbers.
+
+## Regression policy
+
+For now:
+
+- keep the optimizer smoke test for `-O0` and `-O2`;
+- re-run these commands for release candidates;
+- investigate regressions larger than roughly 2x;
+- do not add hard timing assertions to CI until a stable benchmark harness exists.
+
+Future work may add a dedicated benchmark suite with repeated runs and statistical
+summaries.

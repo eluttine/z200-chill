@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.15.0
+
+Release focus: 1.0 readiness and conformance boundary.
+
+### Added
+
+- `docs/conformance.md` defining the supported-subset conformance statement.
+- Grant-file schema freeze policy:
+  - schema numbers are independent of compiler versions,
+  - `0.x` may break freely,
+  - the format is renumbered to schema 1 at the 1.0 freeze.
+- LLVM runtime ABI policy:
+  - internal during `0.x`,
+  - package-local runtime remains the 1.0 deployment model,
+  - ABI generation 1 freezes at 1.0.
+- Default-backend policy:
+  - C remains default during `0.x`,
+  - LLVM becomes default at 1.0,
+  - `--backend=c` remains the portable fallback.
+- Frozen 1.0 scope for:
+  - moreta visibility/interface rules,
+  - association/file models.
+- Performance baseline and regression policy.
+- README links to the conformance and backend policies.
+
+### Known limitations
+
+- Implementation of the frozen 1.0 scope still has remaining edge cases.
+- C backend remains sequential and default during 0.x.
+- LLVM runtime ABI remains internal until 1.0.
+- No hard performance thresholds are enforced yet.
+
 ## 0.14.0
 
 Release focus: moreta interface mode matching.
