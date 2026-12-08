@@ -24,6 +24,8 @@ Release focus: **1.0 readiness and conformance boundary**.
 - Linked the conformance statement from the README.
 - Documented the grant-file schema policy: schema numbers are independent of
   compiler versions; the format is renumbered to schema 1 at the 1.0 freeze.
+- Documented the default-backend plan: C remains default during 0.x; LLVM becomes
+  the default at 1.0, with explicit `--backend=c` fallback.
 - Documented the LLVM runtime ABI policy:
   - internal during 0.x,
   - package-local runtime remains the supported 1.0 deployment model,
@@ -33,7 +35,7 @@ Release focus: **1.0 readiness and conformance boundary**.
 ## Remaining
 
 1. [x] Runtime ABI/package policy.
-2. Default-backend decision document.
+2. [x] Default-backend decision document.
 3. Moreta visibility design note.
 4. Association/file-model design note.
 5. Performance baseline.

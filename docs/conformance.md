@@ -167,6 +167,10 @@ Before a 1.0 claim, the project still needs:
 7. a frozen grant-file schema, renumbered to schema 1 at the 1.0 boundary;
 8. a frozen LLVM runtime ABI policy.
 
+The default-backend plan is documented in [backend-default.md](backend-default.md):
+C remains the default during 0.x; LLVM becomes the default at the 1.0 boundary,
+with `--backend=c` remaining the explicit portable fallback.
+
 Grant-file schema versions are independent of compiler release versions. During
 0.x the schema may change freely. At 1.0 the format is frozen and renumbered as
 schema 1; later breaking changes increment the schema number.

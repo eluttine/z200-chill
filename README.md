@@ -18,6 +18,7 @@ Current release: `v0.5.0`. `z200c` currently provides:
 - **Concurrency and objects** — cooperative processes, signals, buffers, timing, regions, and module/region/task object modes.
 - **Grant files and scripts** — `check`/`grant` resolve interface-only grant files; `run` links them when source metadata is present.
 - **Conformance statement** — see [docs/conformance.md](docs/conformance.md) for the supported subset, backend guarantees, and 1.0 gate criteria.
+- **Backend policy** — C remains the default during 0.x; LLVM becomes the 1.0 default. See [docs/backend-default.md](docs/backend-default.md).
 
 ```sh
 cargo run -- check examples/hello
