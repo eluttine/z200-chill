@@ -1,5 +1,7 @@
 # 0.15 development plan
 
+Status: **complete**. Release checklist: [release-0.15.0.md](release-0.15.0.md).
+
 Branch: `0.15-dev`
 
 Release focus: **1.0 readiness and conformance boundary**.
