@@ -1,13 +1,10 @@
 # Default backend policy
 
-Status: **decision for the 1.0 boundary**.
+Status: **implemented for 1.0**.
 
-During `0.x`, `z200c compile` defaults to the C backend. LLVM is opt-in through
-`--backend=llvm`, `--llvm`, or `[build] backend = "llvm"`.
+As of 1.0, `z200c compile` defaults to the **LLVM backend**:
 
-At the 1.0 boundary, the intended default changes to the **LLVM backend**:
-
-- `z200c compile` will select LLVM by default;
+- `z200c compile` selects LLVM by default;
 - `z200c compile --backend=c` remains the explicit portable fallback;
 - `--llvm` remains a compatibility alias;
 - the manifest `[build] backend` setting continues to override the default.
@@ -22,9 +19,9 @@ features would be a poor user experience.
 Because the project has no compatibility burden from earlier users, the default can
 change without a long deprecation cycle.
 
-## Conditions for the switch
+## Conditions met for the switch
 
-The default must not change until all of these are true:
+All of these were required before the change:
 
 1. LLVM conformance is the release gate, not a preview gate.
 2. The runtime ABI policy in [runtime-abi.md](runtime-abi.md) is frozen.
@@ -54,7 +51,7 @@ CLI --backend / --llvm
   > compiler default
 ```
 
-At 1.0 the compiler default becomes `llvm`. During 0.x it remains `c`.
+As of 1.0 the compiler default is `llvm`. During 0.x it was `c`.
 
 No silent fallback is allowed: if LLVM is selected and `clang` is unavailable, the
 compiler must fail clearly rather than silently producing a C-backend binary with

@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.0.0
+
+Release focus: **stable supported-subset release**.
+
+### Breaking changes
+
+- `z200c compile` now defaults to the **LLVM backend**.
+  - Use `--backend=c` for the portable sequential C backend.
+  - `--backend=llvm` and `--llvm` remain explicit LLVM selectors.
+- Grant-file schema reset from 4 to **1** and frozen for 1.0.
+  - Pre-1.0 grant files are not migrated.
+  - Future breaking format changes increment the schema number.
+
+### Added
+
+- `docs/conformance.md` as the supported-subset conformance statement.
+- Frozen 1.0 policies for:
+  - grant-file schema,
+  - LLVM runtime ABI,
+  - default backend,
+  - moreta visibility scope,
+  - association/file-model scope.
+- Performance baseline and regression policy.
+- Default-backend regression test.
+
+### Stable guarantees
+
+- Interpreter remains the semantic reference.
+- LLVM is the default native backend.
+- C remains supported as `--backend=c`.
+- The LLVM runtime ABI is frozen at generation 1 for the package-local runtime model.
+- The grant-file format is frozen at schema 1.
+- Supported-subset conformance is defined by `docs/conformance.md` and the fixture
+  gate.
+
+### Known limitations
+
+- The project does not claim full Z.200 conformance or GNU CHILL compatibility.
+- Moreta visibility/interface support is limited to the documented model.
+- Association/file handling is the documented line-record model.
+- Scheduler fairness/priority guarantees and coroutine main-process execution remain
+  outside the 1.0 scope.
+- Further optimizer/performance work remains future work.
+
 ## 0.15.0
 
 Release focus: 1.0 readiness and conformance boundary.

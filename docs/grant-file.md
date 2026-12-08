@@ -95,15 +95,14 @@ interchange format. The file must preserve those semantics, but its encoding is 
 Grant-file schema versions are independent of compiler release versions.
 
 - During `0.x`, the schema may change freely and no compatibility is promised.
-- At the `1.0` freeze, the current format is renumbered to **schema 1**.
+- At the `1.0` freeze, the current format is renumbered to **schema 1** and frozen.
 - After `1.0`, additive changes may keep the same schema version; breaking shape
   changes must increment the schema number.
 - Pre-1.0 grant files are not migrated. Consumers must use the schema emitted by
   their compiler.
-- Schema changes are intentionally breaking while the project is pre-1.0.
 
 ```toml
-schema = 4
+schema = 1
 package = "spec"
 package_dir = "/absolute/path/to/spec"
 
@@ -181,7 +180,7 @@ resolved, even if a nested mode is not granted itself. `forbid` is per grant, ma
 `GRANT ... FORBID ...`.
 
 Schema changes are breaking while the project is early: `z200c` accepts exactly
-`schema = 4` and does not read older layouts.
+`schema = 1` and does not read older layouts.
 
 `package_dir` is optional. `z200c grant` records the source package directory so `run`
 can link the dependency when the source is available; interface-only grant files omit it

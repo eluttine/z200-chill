@@ -15,8 +15,8 @@ implementation and it is not a GNU CHILL compatibility compiler.
 | Path | Command | Role |
 | --- | --- | --- |
 | Interpreter | `z200c run` | Semantic reference |
-| C backend | `z200c compile` | Default native backend, sequential subset |
-| LLVM backend | `z200c compile --backend=llvm` | Broad native backend, including concurrency and moreta |
+| LLVM backend | `z200c compile` | Default native backend, including concurrency and moreta |
+| C backend | `z200c compile --backend=c` | Sequential portable fallback |
 
 Backend selection can also be set with:
 
@@ -103,8 +103,8 @@ practical.
 ### C backend
 
 The C backend intentionally implements a **sequential native subset**. It does not
-implement moreta objects or concurrency. It remains the default `compile` backend
-until an explicit default-backend decision is made.
+implement moreta objects or concurrency. It is the explicit portable fallback via
+`--backend=c`; LLVM is the default as of 1.0.
 
 ### LLVM backend
 
@@ -179,9 +179,9 @@ Before a 1.0 claim, the project still needs:
 7. a frozen grant-file schema, renumbered to schema 1 at the 1.0 boundary;
 8. a frozen LLVM runtime ABI policy.
 
-The default-backend plan is documented in [backend-default.md](backend-default.md):
-C remains the default during 0.x; LLVM becomes the default at the 1.0 boundary,
-with `--backend=c` remaining the explicit portable fallback.
+The default-backend policy is documented in [backend-default.md](backend-default.md):
+as of 1.0 LLVM is the default, with `--backend=c` remaining the explicit portable
+fallback.
 
 Grant-file schema versions are independent of compiler release versions. During
 0.x the schema may change freely. At 1.0 the format is frozen and renumbered as
