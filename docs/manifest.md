@@ -30,8 +30,8 @@ counter = "pieces/counter.ch"
   disable or control discovery. Modules from all files are siblings in the program,
   so `GRANT`/`SEIZE` works across them.
 - `backend` — optional default native backend: `"c"` or `"llvm"`. A command-line
-  `--backend`/`--llvm` selection overrides it. Without either, `compile` uses the
-  C backend.
+  `--backend`/`--llvm` selection overrides it. Without either, 1.0 `compile` uses
+  the LLVM backend; use `"c"` or `--backend=c` for the sequential fallback.
 
 ```toml
 [build]

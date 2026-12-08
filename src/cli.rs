@@ -125,7 +125,7 @@ fn compile_impl(target: &Path, requested_backend: Option<Backend>) -> Result<Pat
     let package = load_package(target, false)?;
     let backend = requested_backend
         .or(package.manifest.build.backend)
-        .unwrap_or(Backend::C);
+        .unwrap_or(Backend::Llvm);
     let check = sema::analyze_with_externals(
         &package.program,
         crate::manifest::WidthProfile::default(),

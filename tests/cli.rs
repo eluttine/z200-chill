@@ -410,7 +410,12 @@ END Hello;
     )
     .unwrap();
 
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -456,7 +461,12 @@ END M;
     )
     .unwrap();
 
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -519,7 +529,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -566,7 +581,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -607,7 +627,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -648,7 +673,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -698,7 +728,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -743,7 +778,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -790,7 +830,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -833,7 +878,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -876,7 +926,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -917,7 +972,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -960,7 +1020,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1007,7 +1072,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1049,7 +1119,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1093,7 +1168,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1135,7 +1215,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1182,7 +1267,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1220,7 +1310,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1278,7 +1373,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1330,7 +1430,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1379,7 +1484,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1454,7 +1564,12 @@ entry = "src/main.ch"
         )
         .unwrap();
         std::fs::write(dir.join("src/main.ch"), source).unwrap();
-        let output = z200c().arg("compile").arg(&dir).output().unwrap();
+        let output = z200c()
+            .arg("compile")
+            .arg("--backend=c")
+            .arg(&dir)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "compile {name}: stdout: {}\nstderr: {}",
@@ -1505,7 +1620,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -1581,7 +1701,12 @@ END;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -1625,7 +1750,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -1723,7 +1853,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -1768,7 +1903,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -1885,7 +2025,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -1979,7 +2124,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2038,7 +2188,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2134,7 +2289,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2195,7 +2355,12 @@ END Driver;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2251,7 +2416,12 @@ END Use;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2323,7 +2493,12 @@ END Use;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2376,7 +2551,12 @@ END Types;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2475,7 +2655,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2535,7 +2720,12 @@ entry = "src/main.ch"
         )
         .unwrap();
         std::fs::write(dir.join("src/main.ch"), source).unwrap();
-        let output = z200c().arg("compile").arg(&dir).output().unwrap();
+        let output = z200c()
+            .arg("compile")
+            .arg("--backend=c")
+            .arg(&dir)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "compile {name}: stdout: {}
@@ -2596,7 +2786,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2668,7 +2863,12 @@ entry = "src/main.ch"
         )
         .unwrap();
         std::fs::write(dir.join("src/main.ch"), source).unwrap();
-        let output = z200c().arg("compile").arg(&dir).output().unwrap();
+        let output = z200c()
+            .arg("compile")
+            .arg("--backend=c")
+            .arg(&dir)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "compile {name}: stdout: {}
@@ -2759,7 +2959,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2809,7 +3014,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2877,7 +3087,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -2948,7 +3163,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -3074,7 +3294,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -3143,7 +3368,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -3182,7 +3412,12 @@ entry = "src/main.ch"
     ))
     .unwrap();
     std::fs::write(dir.join("src/main.ch"), source).unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -3231,7 +3466,12 @@ entry = "src/main.ch"
         ))
         .unwrap();
         std::fs::write(dir.join("src/main.ch"), source).unwrap();
-        let output = z200c().arg("compile").arg(&dir).output().unwrap();
+        let output = z200c()
+            .arg("compile")
+            .arg("--backend=c")
+            .arg(&dir)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{name}: stdout: {}
@@ -3321,7 +3561,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -3362,7 +3607,12 @@ entry = "src/main.ch"
     ))
     .unwrap();
     std::fs::write(dir.join("src/main.ch"), source).unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -3435,7 +3685,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -3483,7 +3738,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}
@@ -3538,7 +3798,12 @@ entry = "src/main.ch"
         .unwrap();
         let source = std::fs::read_to_string(source_path).unwrap();
         std::fs::write(dir.join("src/main.ch"), source).unwrap();
-        let output = z200c().arg("compile").arg(&dir).output().unwrap();
+        let output = z200c()
+            .arg("compile")
+            .arg("--backend=c")
+            .arg(&dir)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{name}: compile failed
@@ -3682,7 +3947,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -3722,7 +3992,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(output.status.success());
     let binary = dir.join(format!("target/z200c/{package}"));
     let run = std::process::Command::new(binary).output().unwrap();
@@ -3766,7 +4041,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(output.status.success());
     let binary = dir.join(format!("target/z200c/{package}"));
     let run = std::process::Command::new(binary).output().unwrap();
@@ -3808,7 +4088,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -3861,7 +4146,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -7941,6 +8231,23 @@ END M;
 }
 
 #[test]
+fn default_backend_is_llvm() {
+    let package = Package::new(
+        "z200c-default-backend",
+        "defaultbackend",
+        r#"
+M: MODULE
+  WRITELINE("default backend ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile());
+    let run = package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "default backend ok\n");
+}
+
+#[test]
 fn backend_selection_cli_and_manifest() {
     let source = r#"
 M: MODULE
@@ -9897,7 +10204,12 @@ END M;
 "#,
     )
     .unwrap();
-    let output = z200c().arg("compile").arg(&dir).output().unwrap();
+    let output = z200c()
+        .arg("compile")
+        .arg("--backend=c")
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -9952,7 +10264,7 @@ fn checks_against_dependency_grant_file() {
     std::fs::write(
         dir.join("lib.grt.toml"),
         r#"
-schema = 4
+schema = 1
 package = "lib"
 
 [[exports]]
@@ -10016,7 +10328,7 @@ fn run_allows_unused_dependency() {
     std::fs::write(
         dir.join("lib.grt.toml"),
         r#"
-schema = 4
+schema = 1
 package = "lib"
 
 [[exports]]
@@ -10325,7 +10637,7 @@ END A;
     );
     let grant_path = lib.join("target/z200c/structlib.grt.toml");
     let text = std::fs::read_to_string(&grant_path).unwrap();
-    assert!(text.contains("schema = 4"));
+    assert!(text.contains("schema = 1"));
     assert!(text.contains("[[modes]]"));
     assert!(text.contains("mode = \"structlib!A!S\""));
 

@@ -1,9 +1,9 @@
 # LLVM Backend
 
-`z200c compile --backend=llvm [path]` or `z200c compile --llvm [path]` emits textual
-LLVM IR and invokes `clang` to produce `target/z200c/<package>-llvm`. The default
-`z200c compile [path]` still uses the C backend. Packages may also set
-`backend = "llvm"` under `[build]`.
+`z200c compile [path]` emits textual LLVM IR and invokes `clang` to produce
+`target/z200c/<package>-llvm`. `--backend=llvm` and `--llvm` remain explicit
+selectors. The C backend is available with `--backend=c`. Packages may also set
+`backend = "llvm"` or `backend = "c"` under `[build]`.
 
 LLVM compilation defaults to `-O2`; set `Z200C_LLVM_OPT` to override it. A
 previous `-O1`/`-O2` hang came from copying large array components by value in

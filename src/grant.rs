@@ -4,7 +4,7 @@ use crate::program::{self, ExportInfo, ExportInfoKind};
 use crate::types::{self, Type};
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA: u32 = 4;
+pub const SCHEMA: u32 = 1;
 
 /// A compiled interface artifact for a package. It records the names the
 /// package exports so another compilation unit can later resolve `SEIZE`.
@@ -1293,7 +1293,7 @@ END A;
         assert_eq!(export.friends, vec!["B".to_owned()]);
 
         let text = grant.to_toml().unwrap();
-        assert!(text.contains("schema = 4"));
+        assert!(text.contains("schema = 1"));
         assert!(text.contains("[[modes]]"));
 
         let interface = grant.to_interface().unwrap();
