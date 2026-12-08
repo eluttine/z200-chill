@@ -90,6 +90,18 @@ Implemented v0 rules:
 construct: the standard defines `GRANT`/`SEIZE` semantics (§12.2.3.4–12.2.3.5), not an
 interchange format. The file must preserve those semantics, but its encoding is ours.
 
+### Grant-file schema policy
+
+Grant-file schema versions are independent of compiler release versions.
+
+- During `0.x`, the schema may change freely and no compatibility is promised.
+- At the `1.0` freeze, the current format is renumbered to **schema 1**.
+- After `1.0`, additive changes may keep the same schema version; breaking shape
+  changes must increment the schema number.
+- Pre-1.0 grant files are not migrated. Consumers must use the schema emitted by
+  their compiler.
+- Schema changes are intentionally breaking while the project is pre-1.0.
+
 ```toml
 schema = 4
 package = "spec"

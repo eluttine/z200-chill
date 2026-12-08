@@ -22,6 +22,8 @@ Release focus: **1.0 readiness and conformance boundary**.
   - verification gate,
   - 1.0 gate criteria.
 - Linked the conformance statement from the README.
+- Documented the grant-file schema policy: schema numbers are independent of
+  compiler versions; the format is renumbered to schema 1 at the 1.0 freeze.
 
 ## Remaining
 

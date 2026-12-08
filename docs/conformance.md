@@ -163,7 +163,12 @@ Before a 1.0 claim, the project still needs:
 3. final moreta visibility/interface scope;
 4. final association/file model scope;
 5. a performance baseline for representative workloads;
-6. documented installation/packaging expectations.
+6. documented installation/packaging expectations;
+7. a frozen grant-file schema, renumbered to schema 1 at the 1.0 boundary.
+
+Grant-file schema versions are independent of compiler release versions. During
+0.x the schema may change freely. At 1.0 the format is frozen and renumbered as
+schema 1; later breaking changes increment the schema number.
 
 Anything outside this statement remains an extension or a known limitation, not a
 1.0 compatibility promise.
