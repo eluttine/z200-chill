@@ -164,11 +164,16 @@ Before a 1.0 claim, the project still needs:
 4. final association/file model scope;
 5. a performance baseline for representative workloads;
 6. documented installation/packaging expectations;
-7. a frozen grant-file schema, renumbered to schema 1 at the 1.0 boundary.
+7. a frozen grant-file schema, renumbered to schema 1 at the 1.0 boundary;
+8. a frozen LLVM runtime ABI policy.
 
 Grant-file schema versions are independent of compiler release versions. During
 0.x the schema may change freely. At 1.0 the format is frozen and renumbered as
 schema 1; later breaking changes increment the schema number.
+
+The LLVM runtime ABI remains internal during 0.x. At 1.0 the package-local runtime
+model and ABI generation 1 are frozen as the supported deployment model; later
+breaking changes increment the runtime ABI version.
 
 Anything outside this statement remains an extension or a known limitation, not a
 1.0 compatibility promise.

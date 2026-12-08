@@ -24,10 +24,15 @@ Release focus: **1.0 readiness and conformance boundary**.
 - Linked the conformance statement from the README.
 - Documented the grant-file schema policy: schema numbers are independent of
   compiler versions; the format is renumbered to schema 1 at the 1.0 freeze.
+- Documented the LLVM runtime ABI policy:
+  - internal during 0.x,
+  - package-local runtime remains the supported 1.0 deployment model,
+  - ABI generation 1 freezes at 1.0,
+  - breaking changes increment the ABI version.
 
 ## Remaining
 
-1. Runtime ABI/package policy.
+1. [x] Runtime ABI/package policy.
 2. Default-backend decision document.
 3. Moreta visibility design note.
 4. Association/file-model design note.
