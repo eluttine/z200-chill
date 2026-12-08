@@ -1,0 +1,32 @@
+# 0.15 development plan
+
+Branch: `0.15-dev`
+
+Release focus: **1.0 readiness and conformance boundary**.
+
+## Goals
+
+1. Define the supported-subset conformance statement.
+2. Define the runtime ABI/package policy.
+3. Decide the default-backend direction.
+4. Design remaining moreta visibility and association/file-model work.
+5. Establish a performance baseline.
+
+## Completed
+
+- Added [conformance.md](conformance.md) with:
+  - execution-model roles,
+  - supported language areas,
+  - backend guarantees,
+  - explicit non-claims,
+  - verification gate,
+  - 1.0 gate criteria.
+- Linked the conformance statement from the README.
+
+## Remaining
+
+1. Runtime ABI/package policy.
+2. Default-backend decision document.
+3. Moreta visibility design note.
+4. Association/file-model design note.
+5. Performance baseline.

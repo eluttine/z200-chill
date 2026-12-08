@@ -17,6 +17,7 @@ Current release: `v0.5.0`. `z200c` currently provides:
 - **Interpreter** — procedures, arrays, structures, sets, powersets, text, references, generics, multiple `CASE` selectors, `DO FOR`, labelled `EXIT`, and handlers.
 - **Concurrency and objects** — cooperative processes, signals, buffers, timing, regions, and module/region/task object modes.
 - **Grant files and scripts** — `check`/`grant` resolve interface-only grant files; `run` links them when source metadata is present.
+- **Conformance statement** — see [docs/conformance.md](docs/conformance.md) for the supported subset, backend guarantees, and 1.0 gate criteria.
 
 ```sh
 cargo run -- check examples/hello
