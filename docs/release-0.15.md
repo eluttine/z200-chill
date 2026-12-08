@@ -8,8 +8,8 @@ Release focus: **1.0 readiness and conformance boundary**.
 
 1. Define the supported-subset conformance statement.
 2. Define the runtime ABI/package policy.
-3. Decide the default-backend direction.
-4. Design remaining moreta visibility and association/file-model work.
+3. [x] Decide the default-backend direction.
+4. [x] Design/freeze moreta visibility and association/file-model scope.
 5. Establish a performance baseline.
 
 ## Completed
@@ -26,6 +26,8 @@ Release focus: **1.0 readiness and conformance boundary**.
   compiler versions; the format is renumbered to schema 1 at the 1.0 freeze.
 - Documented the default-backend plan: C remains default during 0.x; LLVM becomes
   the default at 1.0, with explicit `--backend=c` fallback.
+- Froze the 1.0 moreta visibility scope and association/file-model scope, with
+  explicit non-goals.
 - Documented the LLVM runtime ABI policy:
   - internal during 0.x,
   - package-local runtime remains the supported 1.0 deployment model,

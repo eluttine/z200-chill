@@ -131,7 +131,16 @@ The following are not part of the current conformance claim:
 
 See “Known limitations” in [subset.md](subset.md) and [moreta.md](moreta.md).
 
-## 5. Verification gate
+## 5. Frozen 1.0 scope decisions
+
+The following areas are deliberately frozen for the supported-subset 1.0:
+
+- [Moreta visibility and interface scope](moreta-visibility-design.md)
+- [Association and file-model scope](association-file-design.md)
+
+Both documents define explicit non-goals as well as supported behaviour.
+
+## 6. Verification gate
 
 A release is considered conformant for this subset only when:
 
@@ -154,7 +163,7 @@ passes, plus:
 Parser, semantic, and runtime fixture suites are the source of truth for the
 supported subset.
 
-## 6. 1.0 gate criteria
+## 7. 1.0 gate criteria
 
 Before a 1.0 claim, the project still needs:
 
