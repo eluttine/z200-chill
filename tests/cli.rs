@@ -483,6 +483,7 @@ END M;
 fn compiles_native_procedures_example() {
     let output = z200c()
         .arg("compile")
+        .arg("--backend=c")
         .arg(example("procedures"))
         .output()
         .unwrap();

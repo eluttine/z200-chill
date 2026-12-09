@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.3
+
+### Fixed
+
+- `compiles_native_procedures_example` now selects `--backend=c` explicitly instead
+  of relying on a stale C-backend artifact from the old default.
+- Verified the CLI suite from a clean state with `examples/*/target` removed.
+
 ## 1.0.2
 
 ### Fixed
