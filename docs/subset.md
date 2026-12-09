@@ -148,7 +148,7 @@ Not implemented yet (rejected or deferred with a diagnostic):
   and complete association/file models.
 
 The interpreter is the semantic reference. The C backend provides the portable
-sequential native subset; the LLVM backend provides the broad native preview,
+sequential native subset; the LLVM backend provides the broad native backend,
 including concurrency and moreta objects.
 
 ---
