@@ -9,7 +9,7 @@ synchronously; persistent task workers are implemented, while full termination
 semantics remain. This note defines the runtime and codegen model.
 
 The interpreter is the semantic reference. The C backend intentionally stays
-sequential; concurrency is an LLVM-preview feature backed by the shared runtime
+sequential; concurrency is an LLVM backend feature backed by the shared runtime
 library.
 
 ## Goals

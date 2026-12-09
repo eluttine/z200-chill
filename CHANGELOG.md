@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1
+
+### Fixed
+
+- Updated README release/version text for 1.0.
+- Removed stale "preview" wording from current documentation.
+- Documented that LLVM is the default native backend and C is the explicit
+  `--backend=c` fallback.
+
 ## 1.0.0
 
 Release focus: **stable supported-subset release**.
