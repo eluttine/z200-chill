@@ -12,6 +12,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Install LLVM toolchain
+        run: sudo apt-get update && sudo apt-get install -y clang
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
+      - name: Default LLVM backend smoke
+        run: |
+          cargo run -- compile examples/hello
+          cargo run -- compile --backend=c examples/hello
+          cargo run -- run examples/hello
