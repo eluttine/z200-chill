@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+### Fixed
+
+- CI now installs `clang`, ensuring LLVM-backed tests are not silently skipped.
+- CI runs default LLVM, explicit C fallback, and interpreter smoke commands.
+- Replaced the stale pre-LLVM `TODO.md` roadmap with a post-1.0 plan.
+
 ## 1.0.1
 
 ### Fixed
