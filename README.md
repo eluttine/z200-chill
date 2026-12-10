@@ -6,7 +6,7 @@ CHILL was designed for large, long-lived, high-reliability systems (such as tele
 
 ## Project Status
 
-Current release: `v1.0.0`. `z200c` currently provides:
+Current release: `v1.7.0`. `z200c` currently provides:
 
 - **Packages and CLI** — `Chill.toml` loading, multi-file packages, package-directory and grant-file dependencies, and single-file `.ch` scripts without a manifest.
 - **Frontend** — lexer, parser, AST, and a typed expression/statement IR for the supported CHILL subset.
@@ -19,6 +19,8 @@ Current release: `v1.0.0`. `z200c` currently provides:
 - **Grant files and scripts** — `check`/`grant` resolve interface-only grant files; `run` links them when source metadata is present.
 - **Conformance statement** — see [docs/conformance.md](docs/conformance.md) for the supported subset, backend guarantees, and 1.0 gate criteria.
 - **Backend policy** — LLVM is the default native backend since 1.0; C remains available as `--backend=c`. See [docs/backend-default.md](docs/backend-default.md).
+- **Debug information** — opt-in DWARF line tables and subprogram names for LLVM builds via `Z200C_LLVM_DEBUG=1`; see [docs/debug-info.md](docs/debug-info.md).
+- **Benchmarks** — CHILL/C comparison suite covering arithmetic, arrays, matrices, text, allocation, objects, concurrency, and floating point; see [benchmarks/README.md](benchmarks/README.md) and [docs/performance.md](docs/performance.md).
 - **Installation** — build/install, toolchain requirements, runtime packaging, and environment variables are documented in [docs/install.md](docs/install.md).
 
 ```sh

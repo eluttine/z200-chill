@@ -25,8 +25,12 @@ silently skipped.
 
 ## 1.x priorities
 
-- [ ] LLVM debug/DWARF source metadata.
-- [ ] Automated performance benchmark suite beyond the reference baseline.
+- [x] LLVM debug/DWARF source metadata (line tables and subprogram names; see
+      [docs/debug-info.md](docs/debug-info.md)).
+- [ ] LLVM variable/type debug metadata beyond line tables.
+- [x] Automated performance benchmark suite beyond the reference baseline
+      (see [benchmarks/README.md](benchmarks/README.md)).
+- [ ] Benchmark memory/RSS metrics and further workload families.
 - [ ] Further test-harness consolidation in `tests/cli.rs`.
 - [ ] Improve process/runtime diagnostics for deadlocks and scheduler starvation.
 - [x] Package/installation story for the compiler and runtime.
