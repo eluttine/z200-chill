@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.4.0
+
+Release focus: multidimensional-array benchmark coverage.
+
+### Added
+
+- `benchmarks/matrix-multiply`:
+  - reads matrix size from stdin,
+  - CHILL LLVM implementation using multidimensional arrays,
+  - equivalent C reference,
+  - output verification.
+- Benchmark suite now covers:
+  - checked integer arithmetic,
+  - input-driven array processing,
+  - matrix multiplication.
+
+### Known limitations
+
+- Benchmark coverage is still small and microbenchmark-oriented.
+- More text, allocation, object, and concurrency benchmarks are future work.
+- LLVM DWARF/debug metadata and packaging work remain future work.
+
 ## 1.3.0
 
 Release focus: input-driven array benchmark and comparison-harness improvements.
