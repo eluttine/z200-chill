@@ -1,0 +1,5 @@
+[package]
+name = "array-sum"
+
+[build]
+entry = "src/main.ch"

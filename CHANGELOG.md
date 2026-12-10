@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.3.0
+
+Release focus: input-driven array benchmark and comparison-harness improvements.
+
+### Added
+
+- `benchmarks/array-sum`:
+  - reads the iteration count from stdin,
+  - CHILL LLVM and equivalent C reference implementations,
+  - checksum verified against the closed-form sum.
+- `scripts/bench_compare.py` now feeds optional `input.txt` file content to both
+  CHILL and C programs.
+
+### Known limitations
+
+- Benchmark coverage remains small: arithmetic and array-sum only.
+- More numeric, text, allocation, object, and concurrency benchmarks are future
+  work.
+- LLVM DWARF/debug metadata and packaging work remain future work.
+
 ## 1.2.0
 
 Release focus: benchmark suite and language-performance comparison.

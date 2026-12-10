@@ -29,7 +29,12 @@ def run_checked(command: list[str], cwd: Path | None = None) -> None:
         raise SystemExit(f"command failed: {' '.join(command)}")
 
 
-def measure(command: list[str], runs: int, cwd: Path | None = None) -> tuple[float, str]:
+def measure(
+    command: list[str],
+    runs: int,
+    cwd: Path | None = None,
+    input_text: str | None = None,
+) -> tuple[float, str]:
     samples: list[float] = []
     output = ""
     for _ in range(runs):
@@ -37,6 +42,7 @@ def measure(command: list[str], runs: int, cwd: Path | None = None) -> tuple[flo
         result = subprocess.run(
             command,
             cwd=cwd,
+            input=input_text,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -73,8 +79,10 @@ def main() -> int:
         c_binary.parent.mkdir(parents=True, exist_ok=True)
         run_checked(["cc", "-O2", "-std=c11", str(directory / "reference.c"), "-o", str(c_binary)])
 
-        chill_time, chill_output = measure([str(chill_binary)], args.runs)
-        c_time, c_output = measure([str(c_binary)], args.runs)
+        input_path = directory / "input.txt"
+        input_text = input_path.read_text() if input_path.exists() else None
+        chill_time, chill_output = measure([str(chill_binary)], args.runs, input_text=input_text)
+        c_time, c_output = measure([str(c_binary)], args.runs, input_text=input_text)
         if chill_output != c_output:
             raise SystemExit(f"{directory.name}: output mismatch")
 
