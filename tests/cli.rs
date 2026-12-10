@@ -8525,8 +8525,13 @@ fn llvm_emits_debug_line_tables() {
         "llvmdebuglines",
         r#"
 M: MODULE
+  Probe: PROC () RETURNS (INT);
+    DCL debug_marker_value INT INIT := 7;
+    RETURN (debug_marker_value);
+  END Probe;
   DCL x INT INIT := 1;
   x := x + 1;
+  ASSERT Probe() = 7;
   ASSERT x = 2;
   WRITELINE("debug lines ok");
 END M;
@@ -8555,6 +8560,8 @@ END M;
     assert!(info.status.success());
     let info = String::from_utf8_lossy(&info.stdout);
     assert!(info.contains("module_0"), "readelf info: {info}");
+    assert!(info.contains("debug_marker_value"), "readelf info: {info}");
+    assert!(info.contains("DW_TAG_variable"), "readelf info: {info}");
 
     let run = package.run();
     assert_success(&run);

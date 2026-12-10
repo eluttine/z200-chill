@@ -4,6 +4,9 @@
 
 ### Added
 
+- DWARF `DILocalVariable` metadata for scalar local declarations.
+- Debug builds use full debug-info emission instead of line-tables-only.
+- Debug builds disable LTO automatically.
 - `benchmarks/procedure-call` workload for recursive procedure calls.
 - `--format json` machine-readable benchmark output.
 - Benchmark regression baselines (`--save-baseline`, `--baseline`,

@@ -18,6 +18,12 @@ This branch accumulates changes before the next release.
   - `--baseline PATH` checks CHILL medians,
   - `--max-regression PCT` sets the budget (default 25%).
 - LLVM deadlock diagnostics include blocked-process and receiver counts.
+- DWARF local-variable metadata for scalar declarations:
+  - basic types for `SHORT_INT`/`INT`/`LONG_INT`, `FLOAT`, and `BOOL`,
+  - `DILocalVariable` plus `llvm.dbg.declare`,
+  - source line per declaration.
+  - debug builds disable LTO because clang's LTO path crashes on some generated
+    metadata.
 - Deadlock tests assert the detailed counts.
 - Documentation updates for the message and JSON output.
 

@@ -27,7 +27,9 @@ silently skipped.
 
 - [x] LLVM debug/DWARF source metadata (line tables and subprogram names; see
       [docs/debug-info.md](docs/debug-info.md)).
-- [ ] LLVM variable/type debug metadata beyond line tables.
+- [x] LLVM scalar local-variable debug metadata.
+- [ ] LLVM composite/global debug metadata beyond scalar locals.
+- [ ] Debug metadata with LTO enabled (currently debug disables LTO).
 - [x] Automated performance benchmark suite beyond the reference baseline
       (see [benchmarks/README.md](benchmarks/README.md)).
 - [x] Benchmark memory/RSS metrics (peak `VmHWM` per run).

@@ -1300,6 +1300,24 @@ pub fn generate(
     Ok(out)
 }
 
+fn llvm_debug_enabled() -> bool {
+    std::env::var("Z200C_LLVM_DEBUG")
+        .map(|value| value != "0")
+        .unwrap_or(false)
+}
+
+fn debug_scalar_type(
+    ty: &Type,
+    profile: crate::manifest::WidthProfile,
+) -> Option<(&'static str, u16, &'static str)> {
+    match ty {
+        Type::Int(kind) => Some((kind.name(), kind.width(profile), "signed")),
+        Type::Float => Some(("FLOAT", 64, "float")),
+        Type::Bool => Some(("BOOL", 8, "signed")),
+        _ => None,
+    }
+}
+
 fn debug_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -1348,6 +1366,27 @@ fn debug_location_use(line: &str, strings: &HashMap<&str, &str>) -> Option<(Stri
     ))
 }
 
+fn debug_var_marker(line: &str) -> Option<(String, String, String, u16, String, i64)> {
+    let rest = line.trim().strip_prefix("; z200c-var ")?;
+    let mut parts = rest.split_whitespace();
+    Some((
+        parts.next()?.to_owned(),
+        parts.next()?.to_owned(),
+        parts.next()?.to_owned(),
+        parts.next()?.parse().ok()?,
+        parts.next()?.to_owned(),
+        parts.next()?.parse().ok()?,
+    ))
+}
+
+fn debug_encoding(encoding: &str) -> &'static str {
+    match encoding {
+        "float" => "DW_ATE_float",
+        "unsigned" => "DW_ATE_unsigned",
+        _ => "DW_ATE_signed",
+    }
+}
+
 fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
     let string_values = strings
         .iter()
@@ -1391,7 +1430,7 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
     let primary = all_paths[0].clone();
     let (primary_dir, primary_file) = debug_split_path(&primary);
     let mut metadata = vec![
-        "!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !1, producer: \"z200c\", isOptimized: false, runtimeVersion: 0, emissionKind: LineTablesOnly)".to_owned(),
+        "!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !1, producer: \"z200c\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)".to_owned(),
         format!(
             "!1 = !DIFile(filename: \"{}\", directory: \"{}\")",
             debug_escape(&primary_file),
@@ -1470,6 +1509,7 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
         });
     }
 
+    let mut dbg_types: HashMap<(String, u16, String), usize> = HashMap::new();
     let mut output_lines = Vec::with_capacity(lines.len());
     for (line_index, line) in lines.iter().enumerate() {
         let function = function_debug
@@ -1489,6 +1529,35 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
         }
         if line_index == function.end {
             output_lines.push(line.clone());
+            continue;
+        }
+        if let Some((symbol, name, type_name, size, encoding, line_number)) = debug_var_marker(line)
+        {
+            let key = (type_name.clone(), size, encoding.clone());
+            let type_id = if let Some(id) = dbg_types.get(&key) {
+                *id
+            } else {
+                let id = metadata.len();
+                metadata.push(format!(
+                    "!{id} = !DIBasicType(name: \"{}\", size: {}, encoding: {})",
+                    debug_escape(&type_name),
+                    size,
+                    debug_encoding(&encoding)
+                ));
+                dbg_types.insert(key, id);
+                id
+            };
+            let variable = metadata.len();
+            metadata.push(format!(
+                "!{variable} = !DILocalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{type_id})",
+                debug_escape(&name),
+                function.subprogram,
+                file_ids[&function.file]
+            ));
+            output_lines.push(format!(
+                "  call void @llvm.dbg.declare(metadata ptr {symbol}, metadata !{variable}, metadata !DIExpression()), !dbg !{}",
+                function.current_location
+            ));
             continue;
         }
         if let Some((path, line_number, column)) = debug_location_use(line, &string_values) {
@@ -1987,6 +2056,7 @@ impl<'a> Generator<'a> {
                     self.int_kinds.insert(symbol.clone(), kind);
                 }
                 self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+                self.debug_local(&symbol, &var.name, &resolved, var.span);
                 self.inst(&format!("store {} {}, ptr {}", ty.text(), zero(ty), symbol));
                 if is_owned_string(ty) {
                     self.string_slot_push(&symbol);
@@ -5252,6 +5322,24 @@ impl<'a> Generator<'a> {
                 other
             )),
         }
+    }
+
+    fn debug_local(&mut self, symbol: &str, name: &str, ty: &Type, span: crate::lexer::Span) {
+        if !llvm_debug_enabled() {
+            return;
+        }
+        let Some((type_name, size, encoding)) = debug_scalar_type(ty, self.profile) else {
+            return;
+        };
+        let line = self
+            .source_map
+            .get(span.source)
+            .map(|file| crate::lexer::line_col(&file.text, span.start).0)
+            .unwrap_or(1);
+        self.entry_allocas.push_str(&format!(
+            "  ; z200c-var {} {} {} {} {} {}\n",
+            symbol, name, type_name, size, encoding, line
+        ));
     }
 
     fn emit_location(&mut self, span: crate::lexer::Span) {
