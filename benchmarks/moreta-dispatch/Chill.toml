@@ -1,0 +1,5 @@
+[package]
+name = "moreta-dispatch"
+
+[build]
+entry = "src/main.ch"

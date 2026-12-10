@@ -1,0 +1,5 @@
+[package]
+name = "text-format"
+
+[build]
+entry = "src/main.ch"

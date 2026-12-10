@@ -2,6 +2,16 @@
 
 Small CHILL benchmarks with equivalent C reference programs.
 
+Current families:
+
+| Benchmark | Focus |
+| --- | --- |
+| `arithmetic` | checked integer arithmetic and control flow |
+| `array-sum` | input-driven one-dimensional arrays |
+| `matrix-multiply` | multidimensional arrays and nested loops |
+| `moreta-dispatch` | module-mode object method dispatch and state copy/commit |
+| `text-format` | `WRITETEXT`/`READTEXT` formatting and parsing |
+
 Each benchmark directory contains:
 
 - `Chill.toml`
