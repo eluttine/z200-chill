@@ -36,6 +36,7 @@ scripts/bench_compare.py --runs 5
 The compare harness compiles each `benchmarks/*` program with the LLVM backend,
 compiles the equivalent C reference, verifies identical output, and reports median
 wall-clock times, the CHILL/C ratio, and peak resident set size for both programs.
+Pass `--format json` for machine-readable results.
 
 LLVM builds use link-time optimization by default so runtime helpers such as
 checked arithmetic and bounds checks can inline. Set `Z200C_LLVM_LTO=0` to compare

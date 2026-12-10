@@ -1681,7 +1681,15 @@ void z_runtime_shutdown(void) {
         z_task_shutdown_all();
         z_drain_ready();
         if ((z_blocked_processes > 0 || z_blocked_receivers > 0) && !z_step_limit_reached) {
-            z_fail("DEADLOCK", "deadlock: no process can continue");
+            char message[160];
+            snprintf(
+                message,
+                sizeof(message),
+                "deadlock: no runnable process (blocked=%d, receivers=%d)",
+                z_blocked_processes,
+                z_blocked_receivers
+            );
+            z_fail("DEADLOCK", message);
         }
     } else {
         z_task_shutdown_all();

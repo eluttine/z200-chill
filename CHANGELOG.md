@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `benchmarks/procedure-call` workload for recursive procedure calls.
+- `--format json` machine-readable benchmark output.
+
+### Changed
+
+- LLVM deadlock diagnostics report blocked-process and receiver counts.
+
 ## 1.8.0
 
 Release focus: benchmark observability.

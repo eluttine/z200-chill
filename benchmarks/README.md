@@ -14,6 +14,7 @@ Current families:
 | `allocation` | `ALLOCATE`/`TERMINATE` string allocation |
 | `concurrency-pipeline` | producer/consumer buffer throughput (CHILL-only) |
 | `float-loop` | floating-point arithmetic and branching |
+| `procedure-call` | recursive procedure calls and checked arithmetic |
 
 Each benchmark directory contains:
 
@@ -27,7 +28,12 @@ Run comparisons with:
 
 ```sh
 scripts/bench_compare.py --runs 5
+scripts/bench_compare.py --format json --runs 5
 ```
+
+`--format json` emits one object per benchmark with `benchmark`, `chill_ms`,
+`c_ms`, `ratio`, `chill_rss_kb`, and `c_rss_kb`. Missing C references and
+unavailable samples are `null`.
 
 The harness:
 

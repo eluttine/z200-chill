@@ -6869,11 +6869,10 @@ END M;
     let binary = dir.join(format!("target/z200c/{package}-llvm"));
     let run = std::process::Command::new(binary).output().unwrap();
     assert!(!run.status.success());
-    assert!(
-        String::from_utf8_lossy(&run.stderr).contains("deadlock"),
-        "stderr: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("deadlock"), "stderr: {stderr}");
+    assert!(stderr.contains("blocked="), "stderr: {stderr}");
+    assert!(stderr.contains("receivers="), "stderr: {stderr}");
 }
 
 #[test]
@@ -6919,11 +6918,10 @@ END M;
     let binary = dir.join(format!("target/z200c/{package}-llvm"));
     let run = std::process::Command::new(binary).output().unwrap();
     assert!(!run.status.success());
-    assert!(
-        String::from_utf8_lossy(&run.stderr).contains("deadlock"),
-        "stderr: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("deadlock"), "stderr: {stderr}");
+    assert!(stderr.contains("blocked="), "stderr: {stderr}");
+    assert!(stderr.contains("receivers="), "stderr: {stderr}");
 }
 
 #[test]

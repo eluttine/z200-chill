@@ -246,7 +246,8 @@ Task support depends on the process/event runtime and lands after regions.
 process terminated, abandons queued processes, skips subsequent module bodies,
 and skips the shutdown deadlock check. At normal shutdown the scheduler drains
 ready and timed processes, then reports a deadlock if any process is still
-blocked on an event, signal, buffer, region, or task lock.
+blocked on an event, signal, buffer, region, or task lock. The message includes
+counts of blocked processes and blocked receivers.
 
 ## Exceptions and cleanup
 

@@ -69,7 +69,8 @@ asserts end-to-end delivery invariants.
   event name so signaling works across process forks.
 - At program end the scheduler drains ready and timed processes, then static object
   destructors run, task workers are stopped, and remaining scheduler state is cleared.
-  Pending region/object/buffer waits are reported as deadlock.
+  Pending region/object/buffer waits are reported as deadlock, with counts of
+  blocked processes and blocked receivers in the diagnostic.
 - Main-process `STOP` termination is implemented; running the main module body as
   a coroutine remains deferred.
 - Timeouts are enforced at blocking points (`DELAY`, `RECEIVE`, buffer waits), not
