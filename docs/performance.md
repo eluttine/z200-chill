@@ -19,6 +19,18 @@ build:   cargo build --release
 opt:     default LLVM -O2
 ```
 
+## Benchmark script
+
+Run:
+
+```sh
+scripts/bench.sh
+```
+
+The script builds the release compiler and reports compile/run timings for
+`examples/pipeline` at `-O0` and `-O2`. If `../chill-test/corrected` exists, it also
+measures the external finite concurrency example.
+
 ## Workloads
 
 ### `examples/pipeline`

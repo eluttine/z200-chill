@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.1.0
+
+Release focus: post-1.0 developer experience and automation.
+
+### Added
+
+- `scripts/bench.sh`:
+  - builds the release compiler,
+  - benchmarks `examples/pipeline` compile/run at `-O0` and `-O2`,
+  - optionally benchmarks the external finite concurrency example.
+- Performance documentation now points to the benchmark script.
+
+### Known limitations
+
+- LLVM debug/DWARF source metadata remains future work.
+- Package/installation documentation remains future work.
+- Deeper moreta visibility and richer file models remain post-1.0 extensions.
+
 ## 1.0.3
 
 ### Fixed
