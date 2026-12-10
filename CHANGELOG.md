@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.2.0
+
+Release focus: benchmark suite and language-performance comparison.
+
+### Added
+
+- `benchmarks/arithmetic`:
+  - CHILL LLVM implementation,
+  - equivalent C reference,
+  - checksum verification.
+- `scripts/bench_compare.py`:
+  - builds the release compiler,
+  - compiles each CHILL benchmark and C reference,
+  - verifies identical output,
+  - reports median times and the CHILL/C ratio.
+- Benchmark guidance in `benchmarks/README.md`.
+- Performance documentation for the comparison harness.
+
+### Known limitations
+
+- Only the arithmetic benchmark family is present so far.
+- Additional numeric, text, allocation, object, and concurrency benchmarks are
+  future work.
+- LLVM DWARF/debug metadata and packaging work remain future work.
+
 ## 1.1.0
 
 Release focus: post-1.0 developer experience and automation.
