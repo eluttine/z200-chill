@@ -5,6 +5,7 @@
 ### Added
 
 - DWARF `DILocalVariable` metadata for scalar local declarations.
+- DWARF `DIGlobalVariableExpression` metadata for scalar module globals.
 - Debug builds use full debug-info emission instead of line-tables-only.
 - Debug builds disable LTO automatically.
 - `benchmarks/procedure-call` workload for recursive procedure calls.

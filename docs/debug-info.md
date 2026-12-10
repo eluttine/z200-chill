@@ -20,7 +20,8 @@ and compilation work.
 - a lexical-block file scope if a function references more than one source file,
 - `!dbg` attachments on generated instructions,
 - `DILocalVariable` entries and `llvm.dbg.declare` for scalar local variables
-  (`SHORT_INT`/`INT`/`LONG_INT`, `FLOAT`, `BOOL`).
+  (`SHORT_INT`/`INT`/`LONG_INT`, `FLOAT`, `BOOL`),
+- `DIGlobalVariableExpression` entries for scalar module-level globals.
 
 The compiler passes `-g` to `clang` when debug metadata is enabled. Link-time
 optimization is disabled automatically for debug builds; clang's LTO path is not
@@ -35,15 +36,15 @@ line table, subprogram names, and a scalar local variable.
 
 ## Variables
 
-Scalar local declarations emit DWARF basic types and `DILocalVariable` entries.
-The declaration's source line and the enclosing function's file are used. Values
-are described with `llvm.dbg.declare`, so debuggers can resolve them by name.
+Scalar declarations emit DWARF basic types. Procedure/process/task/moreta locals
+use `DILocalVariable` and `llvm.dbg.declare`; module-level globals use
+`DIGlobalVariableExpression` in the compile unit's `globals` list. Each entry
+records its declaration line and source file.
 
 ## Current limitations
 
-- Variable metadata covers scalar declarations inside procedures, processes,
-  tasks, and moreta methods. Module-level `DCL` globals and composite modes
-  (arrays, records, text, powersets) are not yet described.
+- Variable metadata covers scalar local and module-level declarations. Composite
+  modes (arrays, records, text, powersets) are not yet described.
 - Subprogram names are derived from generated LLVM symbols (`module_0`, process,
   moreta, task, and procedure names), not full CHILL source names.
 - Multiple source files are represented through lexical-block file scopes.
