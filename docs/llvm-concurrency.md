@@ -120,7 +120,8 @@ scheduler state directly.
   - otherwise report deadlock if blocked waiters remain.
 - `Z200C_MAX_PROCESS_STEPS` for bounded infinite programs, matching the
   interpreter. **Implemented**: process bodies yield between statements and loop
-  iterations.
+  iterations. `Z200C_STEP_REPORT=1` reports the step count and remaining
+  ready/blocked/timer counts on stderr.
 - Optional virtual-time mode for deterministic timer tests:
   `Z200C_VIRTUAL_TIME=1` advances to the next deadline without sleeping.
 

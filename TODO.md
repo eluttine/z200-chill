@@ -37,7 +37,7 @@ silently skipped.
 - [x] Local benchmark regression baselines.
 - [ ] Further benchmark workload families.
 - [ ] Further test-harness consolidation in `tests/cli.rs`.
-- [ ] Improve process/runtime diagnostics for deadlocks and scheduler starvation.
+- [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and
       concurrency edge cases.

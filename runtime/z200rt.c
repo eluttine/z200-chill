@@ -1694,6 +1694,31 @@ void z_runtime_shutdown(void) {
     } else {
         z_task_shutdown_all();
     }
+    if (z_step_limit_reached) {
+        const char *report = getenv("Z200C_STEP_REPORT");
+        if (report != NULL && strcmp(report, "0") != 0) {
+            int ready = 0;
+            int timers = 0;
+            ZProcess *process;
+            ZTimer *timer;
+            for (process = z_ready_head; process != NULL; process = process->next) {
+                ready++;
+            }
+            for (timer = z_timers; timer != NULL; timer = timer->next) {
+                timers++;
+            }
+            fprintf(
+                stderr,
+                "step limit reached: %lld process steps "
+                "(ready=%d, blocked=%d, receivers=%d, timers=%d)\n",
+                (long long)z_process_steps,
+                ready,
+                z_blocked_processes,
+                z_blocked_receivers,
+                timers
+            );
+        }
+    }
     z_ready_head = NULL;
     z_ready_tail = NULL;
     while (z_tasks != NULL) {

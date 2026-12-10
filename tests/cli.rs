@@ -309,6 +309,20 @@ END M;
     );
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
+
+    let reported = z200c()
+        .env("Z200C_MAX_PROCESS_STEPS", "64")
+        .env("Z200C_STEP_REPORT", "1")
+        .arg("run")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(reported.status.success());
+    assert!(
+        String::from_utf8_lossy(&reported.stderr).contains("step limit reached"),
+        "stderr: {}",
+        String::from_utf8_lossy(&reported.stderr)
+    );
 }
 
 #[test]
@@ -7036,10 +7050,16 @@ END M;
     let started = std::time::Instant::now();
     let run = std::process::Command::new(binary)
         .env("Z200C_MAX_PROCESS_STEPS", "200")
+        .env("Z200C_STEP_REPORT", "1")
         .output()
         .unwrap();
     assert!(
         run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("step limit reached"),
         "stderr: {}",
         String::from_utf8_lossy(&run.stderr)
     );

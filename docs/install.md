@@ -99,6 +99,7 @@ backend = "llvm"
 - Process stack size: `Z200C_PROCESS_STACK`
 - Virtual scheduler time: `Z200C_VIRTUAL_TIME=1`
 - Process step bound: `Z200C_MAX_PROCESS_STEPS`
+- Step-limit report: `Z200C_STEP_REPORT=1`
 
 ## Verification after install
 

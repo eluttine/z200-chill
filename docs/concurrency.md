@@ -61,6 +61,8 @@ asserts end-to-end delivery invariants.
   loops remain cooperative.
 - `Z200C_MAX_PROCESS_STEPS=N` stops the scheduler after roughly N process resumes. It is
   intended for bounded validation of otherwise infinite concurrency examples.
+  Set `Z200C_STEP_REPORT=1` to print the step count and remaining scheduler state
+  to stderr when the bound is reached.
 - Main-process `DELAY`/timed `DELAY` and `RECEIVE CASE` block by pumping the scheduler
   until a continuation, signal, buffer message, or timeout wakes the main process.
 - Cooperative `DELAY` inside region-mode procedures commits the method-local object

@@ -18,6 +18,8 @@ This branch accumulates changes before the next release.
   - `--baseline PATH` checks CHILL medians,
   - `--max-regression PCT` sets the budget (default 25%).
 - LLVM deadlock diagnostics include blocked-process and receiver counts.
+- Opt-in `Z200C_STEP_REPORT=1` reports scheduler state when the step bound stops
+  a run, in both the interpreter and LLVM runtime.
 - DWARF local-variable metadata for scalar declarations:
   - basic types for `SHORT_INT`/`INT`/`LONG_INT`, `FLOAT`, and `BOOL`,
   - `DILocalVariable` plus `llvm.dbg.declare`,
