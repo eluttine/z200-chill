@@ -7,6 +7,7 @@ Each benchmark directory contains:
 - `Chill.toml`
 - `src/main.ch`
 - `reference.c`
+- optional `input.txt` fed to both programs on stdin
 - `target/` after compilation
 
 Run comparisons with:
