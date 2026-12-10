@@ -20,14 +20,15 @@ This branch accumulates changes before the next release.
 - Benchmark suite now covers arithmetic, arrays, matrices, text formatting,
   moreta method dispatch, and allocation.
 
+- Added `docs/install.md` covering requirements, local install, runtime packaging,
+  toolchain environment variables, and packaging notes.
+
 ## Accumulating
 
 - More benchmark families if useful:
-  - string allocation/reference counting,
   - concurrency/pipeline throughput,
   - floating point/numeric.
 - LLVM DWARF/debug metadata.
-- Package/installation documentation.
 - Further test-harness consolidation.
 
 ## Release policy

@@ -29,7 +29,7 @@ silently skipped.
 - [ ] Automated performance benchmark suite beyond the reference baseline.
 - [ ] Further test-harness consolidation in `tests/cli.rs`.
 - [ ] Improve process/runtime diagnostics for deadlocks and scheduler starvation.
-- [ ] Package/installation story for the compiler and runtime.
+- [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and
       concurrency edge cases.
 

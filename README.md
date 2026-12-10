@@ -19,6 +19,7 @@ Current release: `v1.0.0`. `z200c` currently provides:
 - **Grant files and scripts** — `check`/`grant` resolve interface-only grant files; `run` links them when source metadata is present.
 - **Conformance statement** — see [docs/conformance.md](docs/conformance.md) for the supported subset, backend guarantees, and 1.0 gate criteria.
 - **Backend policy** — LLVM is the default native backend since 1.0; C remains available as `--backend=c`. See [docs/backend-default.md](docs/backend-default.md).
+- **Installation** — build/install, toolchain requirements, runtime packaging, and environment variables are documented in [docs/install.md](docs/install.md).
 
 ```sh
 cargo run -- check examples/hello
