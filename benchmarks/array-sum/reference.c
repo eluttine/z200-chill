@@ -20,6 +20,16 @@ int main(void) {
         values[i - 1] = i;
         sum += values[i - 1];
     }
+    /* Read the array through a volatile view so the optimizer cannot elide the
+       stores above and turn this into a pure arithmetic loop. */
+    volatile int64_t *observed = values;
+    int64_t checksum = 0;
+    for (int64_t i = 0; i < n; i++) {
+        checksum += observed[i];
+    }
+    if (checksum != sum) {
+        return 1;
+    }
     if (sum != n * (n + 1) / 2) {
         return 1;
     }

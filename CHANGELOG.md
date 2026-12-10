@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.8.0
+
+Release focus: benchmark observability.
+
+### Added
+
+- Benchmark harness reports peak resident memory (`VmHWM`) for CHILL and C runs,
+  alongside wall-clock time and the CHILL/C ratio.
+
+### Fixed
+
+- `array-sum` C reference reads its array through a `volatile` view so the
+  optimizer cannot remove the stores; its memory and timing numbers were
+  previously not comparable to CHILL.
+
+### Known limitations
+
+- Peak-RSS sampling relies on `/proc/<pid>/status` and is Linux-only.
+- RSS is a high-water mark, not an allocation total.
+
 ## 1.7.0
 
 ### Added

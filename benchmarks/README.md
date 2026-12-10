@@ -35,7 +35,12 @@ The harness:
 2. compiles the CHILL program with the LLVM backend,
 3. compiles `reference.c` with `cc -O2`,
 4. verifies identical output,
-5. reports median wall-clock times and the CHILL/C ratio.
+5. reports median wall-clock times, the CHILL/C ratio, and peak RSS for both
+   programs.
+
+Peak RSS is sampled from `/proc/<pid>/status` (`VmHWM`) after `exec`, because
+`wait4` would include the harness's own Python image in the child's high-water
+mark. Sampling only works on Linux, which matches the project target.
 
 These are microbenchmarks, not a complete language-performance evaluation.
 Runtime checks, reference counting, text, object dispatch, and concurrency should
@@ -44,3 +49,8 @@ be added as separate benchmark families over time.
 When adding benchmarks, ensure the C reference cannot constant-fold or eliminate
 the measured work. Prefer data or control flow that both implementations must
 perform, and verify generated code when a ratio looks implausibly large.
+
+Peak-RSS numbers catch a common failure: if the C reference allocates an array but
+its RSS stays near zero, the optimizer probably removed the array and the timing
+comparison is meaningless. `array-sum` forces the stores to stay observable by
+reading the array through a `volatile` view before checking the result.

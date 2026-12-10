@@ -30,7 +30,8 @@ silently skipped.
 - [ ] LLVM variable/type debug metadata beyond line tables.
 - [x] Automated performance benchmark suite beyond the reference baseline
       (see [benchmarks/README.md](benchmarks/README.md)).
-- [ ] Benchmark memory/RSS metrics and further workload families.
+- [x] Benchmark memory/RSS metrics (peak `VmHWM` per run).
+- [ ] Further benchmark workload families.
 - [ ] Further test-harness consolidation in `tests/cli.rs`.
 - [ ] Improve process/runtime diagnostics for deadlocks and scheduler starvation.
 - [x] Package/installation story for the compiler and runtime.

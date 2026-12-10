@@ -1,6 +1,6 @@
 # Performance baseline
 
-Status: **reference baseline for 1.0 readiness**.
+Status: **reference baseline for 1.x releases**.
 
 These numbers are not pass/fail thresholds. They are a reproducible reference for
 spotting large regressions in compiler startup, LLVM code generation, and runtime
@@ -35,11 +35,17 @@ scripts/bench_compare.py --runs 5
 
 The compare harness compiles each `benchmarks/*` program with the LLVM backend,
 compiles the equivalent C reference, verifies identical output, and reports median
-wall-clock times plus the CHILL/C ratio.
+wall-clock times, the CHILL/C ratio, and peak resident set size for both programs.
 
 LLVM builds use link-time optimization by default so runtime helpers such as
 checked arithmetic and bounds checks can inline. Set `Z200C_LLVM_LTO=0` to compare
 non-LTO builds.
+
+Peak RSS is sampled from `/proc/<pid>/status` (`VmHWM`) after the benchmark has
+`exec`ed. It is a high-water mark, not an allocation total, and it excludes the
+harness process. Small C references can report below 1 MiB because static binaries
+touch few pages; CHILL programs carry the package runtime, so some fixed overhead
+is expected.
 
 The script builds the release compiler and reports compile/run timings for
 `examples/pipeline` at `-O0` and `-O2`. If `../chill-test/corrected` exists, it also
@@ -92,5 +98,5 @@ For now:
 - investigate regressions larger than roughly 2x;
 - do not add hard timing assertions to CI until a stable benchmark harness exists.
 
-Future work may add a dedicated benchmark suite with repeated runs and statistical
-summaries.
+The `benchmarks/*` suite now provides repeated runs and statistical summaries in
+addition to these compile/run timings.
