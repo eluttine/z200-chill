@@ -1,0 +1,5 @@
+[package]
+name = "arithmetic"
+
+[build]
+entry = "src/main.ch"

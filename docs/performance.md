@@ -19,13 +19,23 @@ build:   cargo build --release
 opt:     default LLVM -O2
 ```
 
-## Benchmark script
+## Benchmark scripts
 
-Run:
+Build/run timings:
 
 ```sh
 scripts/bench.sh
 ```
+
+CHILL vs C reference benchmarks:
+
+```sh
+scripts/bench_compare.py --runs 5
+```
+
+The compare harness compiles each `benchmarks/*` program with the LLVM backend,
+compiles the equivalent C reference, verifies identical output, and reports median
+wall-clock times plus the CHILL/C ratio.
 
 The script builds the release compiler and reports compile/run timings for
 `examples/pipeline` at `-O0` and `-O2`. If `../chill-test/corrected` exists, it also
