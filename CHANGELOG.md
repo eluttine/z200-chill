@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Opt-in LLVM DWARF line-table metadata via `Z200C_LLVM_DEBUG=1`.
+- `llvm_emits_debug_line_tables` regression.
+- Debug-information documentation.
+
 ## 1.5.0
 
 Release focus: benchmark coverage and LLVM performance.

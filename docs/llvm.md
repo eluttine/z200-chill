@@ -207,6 +207,9 @@ Unsupported constructs return a diagnostic containing the backend name and the
 unsupported construct. Runtime failures emitted by generated statements include
 source locations as `file:line:column`.
 
+Set `Z200C_LLVM_DEBUG=1` to emit DWARF line-table metadata; see
+[debug-info.md](debug-info.md).
+
 ## Tests
 
 LLVM CLI tests are skipped when `clang` is not on `PATH`.

@@ -8518,6 +8518,43 @@ END M;
 }
 
 #[test]
+fn llvm_emits_debug_line_tables() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-debug-lines",
+        "llvmdebuglines",
+        r#"
+M: MODULE
+  DCL x INT INIT := 1;
+  x := x + 1;
+  ASSERT x = 2;
+  WRITELINE("debug lines ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm_with_env("Z200C_LLVM_DEBUG", "1"));
+    let binary = package.binary();
+    let debug = match Command::new("readelf")
+        .arg("--debug-dump=decodedline")
+        .arg(&binary)
+        .output()
+    {
+        Ok(output) => output,
+        Err(_) => return,
+    };
+    assert!(debug.status.success());
+    let text = String::from_utf8_lossy(&debug.stdout);
+    assert!(text.contains("src/main.ch"), "readelf output: {text}");
+    assert!(text.contains("3"), "readelf output: {text}");
+
+    let run = package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "debug lines ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

@@ -177,6 +177,9 @@ fn compile_impl(target: &Path, requested_backend: Option<Backend>) -> Result<Pat
         if llvm_lto_enabled() {
             link.arg("-flto");
         }
+        if llvm_debug_enabled() {
+            link.arg("-g");
+        }
         let output = link
             .arg("-o")
             .arg(&binary)
@@ -236,6 +239,12 @@ fn llvm_compiler() -> String {
     std::env::var("Z200C_LLVM_CC")
         .or_else(|_| std::env::var("CLANG"))
         .unwrap_or_else(|_| "clang".to_owned())
+}
+
+fn llvm_debug_enabled() -> bool {
+    std::env::var("Z200C_LLVM_DEBUG")
+        .map(|value| value != "0")
+        .unwrap_or(false)
 }
 
 fn llvm_lto_enabled() -> bool {
