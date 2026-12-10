@@ -12,6 +12,7 @@ Current families:
 | `moreta-dispatch` | module-mode object method dispatch and state copy/commit |
 | `text-format` | `WRITETEXT`/`READTEXT` formatting and parsing |
 | `allocation` | `ALLOCATE`/`TERMINATE` string allocation |
+| `concurrency-pipeline` | producer/consumer buffer throughput (CHILL-only) |
 
 Each benchmark directory contains:
 

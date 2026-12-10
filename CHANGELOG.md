@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Benchmarks for text formatting, moreta dispatch, allocation, and concurrency.
+- Benchmark harness support for CHILL-only workloads and stdin input.
+
+### Fixed
+
+- LLVM hoists constant-size `alloca` instructions to function entry blocks,
+  preventing stack growth in loops and fixing concurrency stack overflows.
+- Added `llvm_hoists_loop_allocas` regression test.
+
 ## 1.4.0
 
 Release focus: multidimensional-array benchmark coverage.

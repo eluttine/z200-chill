@@ -18,7 +18,11 @@ This branch accumulates changes before the next release.
   - CHILL `ALLOCATE(CHARS(...))` / `TERMINATE` per iteration,
   - equivalent C `malloc`/`free` reference.
 - Benchmark suite now covers arithmetic, arrays, matrices, text formatting,
-  moreta method dispatch, and allocation.
+  moreta method dispatch, allocation, and concurrency throughput.
+- LLVM now hoists constant-size `alloca` instructions into function entry blocks.
+  This fixes stack growth in loops (`RECEIVE CASE`, block-local declarations) and
+  substantially improves loop-heavy benchmarks.
+- Added `llvm_hoists_loop_allocas` regression with a 16 KiB process stack.
 
 - Added `docs/install.md` covering requirements, local install, runtime packaging,
   toolchain environment variables, and packaging notes.

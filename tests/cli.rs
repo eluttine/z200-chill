@@ -8460,6 +8460,38 @@ END M;
 }
 
 #[test]
+fn llvm_hoists_loop_allocas() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-loop-allocas",
+        "llvmloopallocas",
+        r#"
+M: MODULE
+  P: PROCESS ();
+    DCL i INT;
+    DO FOR i := 1 TO 5000;
+      BEGIN
+        DCL x INT;
+        x := i;
+        ASSERT x = i;
+      END;
+    OD;
+  END P;
+
+  START P();
+  WRITELINE("loop allocas ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm());
+    let run = package.run_with_env("Z200C_PROCESS_STACK", "16384");
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "loop allocas ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
