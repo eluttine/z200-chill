@@ -1,0 +1,5 @@
+[package]
+name = "concurrency-pipeline"
+
+[build]
+entry = "src/main.ch"

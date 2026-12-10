@@ -37,6 +37,10 @@ The compare harness compiles each `benchmarks/*` program with the LLVM backend,
 compiles the equivalent C reference, verifies identical output, and reports median
 wall-clock times plus the CHILL/C ratio.
 
+LLVM builds use link-time optimization by default so runtime helpers such as
+checked arithmetic and bounds checks can inline. Set `Z200C_LLVM_LTO=0` to compare
+non-LTO builds.
+
 The script builds the release compiler and reports compile/run timings for
 `examples/pipeline` at `-O0` and `-O2`. If `../chill-test/corrected` exists, it also
 measures the external finite concurrency example.

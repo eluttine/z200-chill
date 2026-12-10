@@ -337,7 +337,10 @@ impl<'a> Generator<'a> {
         let symbol = format!("@moreta_{}_{}", id.0, ident(name));
         Ok(format!(
             "define internal {} {}({}) {{\n{}}}\n",
-            return_text, symbol, params, self.body
+            return_text,
+            symbol,
+            params,
+            self.take_body()
         ))
     }
     pub(super) fn call_moreta_constructor(

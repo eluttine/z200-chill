@@ -8346,6 +8346,32 @@ END M;
 }
 
 #[test]
+fn llvm_lto_can_be_disabled() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-no-lto",
+        "llvmnolto",
+        r#"
+M: MODULE
+  DCL sum INT INIT := 0;
+  DCL i INT;
+  DO FOR i := 1 TO 1000;
+    sum := (sum + i) MOD 1000000007;
+  OD;
+  ASSERT sum > 0;
+  WRITELINE("no lto ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm_with_env("Z200C_LLVM_LTO", "0"));
+    let run = package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "no lto ok\n");
+}
+
+#[test]
 fn llvm_optimizer_levels() {
     if !llvm_compiler_available() {
         return;
@@ -8457,6 +8483,38 @@ END M;
     assert_success(&package.compile_llvm());
     let run = package.run();
     assert_success(&run);
+}
+
+#[test]
+fn llvm_hoists_loop_allocas() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-loop-allocas",
+        "llvmloopallocas",
+        r#"
+M: MODULE
+  P: PROCESS ();
+    DCL i INT;
+    DO FOR i := 1 TO 5000;
+      BEGIN
+        DCL x INT;
+        x := i;
+        ASSERT x = i;
+      END;
+    OD;
+  END P;
+
+  START P();
+  WRITELINE("loop allocas ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm());
+    let run = package.run_with_env("Z200C_PROCESS_STACK", "16384");
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "loop allocas ok\n");
 }
 
 #[test]

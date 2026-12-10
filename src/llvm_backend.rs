@@ -53,6 +53,7 @@ struct Generator<'a> {
     moreta_inits: &'a HashMap<(crate::types::MoretaId, String), crate::ast::Expr>,
     moreta_invariants: &'a HashMap<crate::types::MoretaId, crate::ast::Expr>,
     body: String,
+    entry_allocas: String,
     scopes: Vec<HashMap<String, Local>>,
     result: Option<(String, LlvmType)>,
     return_label: String,
@@ -863,6 +864,7 @@ pub fn generate(
                     moreta_inits: &moreta_inits,
                     moreta_invariants: &moreta_invariants,
                     body: String::new(),
+                    entry_allocas: String::new(),
                     scopes: vec![HashMap::new()],
                     result: None,
                     return_label: String::new(),
@@ -937,6 +939,7 @@ pub fn generate(
                 moreta_inits: &moreta_inits,
                 moreta_invariants: &moreta_invariants,
                 body: String::new(),
+                entry_allocas: String::new(),
                 scopes: vec![HashMap::new()],
                 result: None,
                 return_label: String::new(),
@@ -998,6 +1001,7 @@ pub fn generate(
             moreta_inits: &moreta_inits,
             moreta_invariants: &moreta_invariants,
             body: String::new(),
+            entry_allocas: String::new(),
             scopes: vec![HashMap::new()],
             result: None,
             return_label: String::new(),
@@ -1087,6 +1091,7 @@ pub fn generate(
             moreta_inits: &moreta_inits,
             moreta_invariants: &moreta_invariants,
             body: String::new(),
+            entry_allocas: String::new(),
             scopes: vec![HashMap::new()],
             result: None,
             return_label: String::new(),
@@ -1438,9 +1443,10 @@ impl<'a> Generator<'a> {
         self.line(&format!("{}:", self.return_label));
         self.restore_entry_handler();
         self.inst("ret void");
+        let module = self.module;
+        let body = self.take_body();
         Ok(format!(
-            "define internal void @run_module_{}() {{\n{}}}\n",
-            self.module, self.body
+            "define internal void @run_module_{module}() {{\n{body}}}\n"
         ))
     }
 
@@ -1537,7 +1543,8 @@ impl<'a> Generator<'a> {
         self.inst("ret void");
         Ok(format!(
             "define internal void {}(ptr %env) {{\n{}}}\n",
-            sig.symbol, self.body
+            sig.symbol,
+            self.take_body()
         ))
     }
 
@@ -1711,7 +1718,10 @@ impl<'a> Generator<'a> {
         };
         Ok(format!(
             "define internal {} {}({}) {{\n{}}}\n",
-            return_text, sig.symbol, params, self.body
+            return_text,
+            sig.symbol,
+            params,
+            self.take_body()
         ))
     }
 
@@ -5914,9 +5924,29 @@ impl<'a> Generator<'a> {
     }
 
     fn inst(&mut self, text: &str) {
+        if text.contains(" = alloca ") && !text.contains(", i64 %") {
+            self.entry_allocas.push_str("  ");
+            self.entry_allocas.push_str(text);
+            self.entry_allocas.push('\n');
+            return;
+        }
         self.body.push_str("  ");
         self.body.push_str(text);
         self.body.push('\n');
+    }
+
+    fn take_body(&mut self) -> String {
+        if self.entry_allocas.is_empty() {
+            return std::mem::take(&mut self.body);
+        }
+        let allocas = std::mem::take(&mut self.entry_allocas);
+        let body = std::mem::take(&mut self.body);
+        if let Some(position) = body.find("entry:\n") {
+            let split = position + "entry:\n".len();
+            format!("{}{}{}", &body[..split], allocas, &body[split..])
+        } else {
+            body
+        }
     }
 
     fn br(&mut self, label: &str) {
