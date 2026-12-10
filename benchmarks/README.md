@@ -11,6 +11,7 @@ Current families:
 | `matrix-multiply` | multidimensional arrays and nested loops |
 | `moreta-dispatch` | module-mode object method dispatch and state copy/commit |
 | `text-format` | `WRITETEXT`/`READTEXT` formatting and parsing |
+| `allocation` | `ALLOCATE`/`TERMINATE` string allocation |
 
 Each benchmark directory contains:
 

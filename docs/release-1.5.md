@@ -14,8 +14,11 @@ This branch accumulates changes before the next release.
 - Added `benchmarks/moreta-dispatch`:
   - module-mode object method dispatch with state copy/commit,
   - equivalent C structure/function reference.
-- Benchmark suite now covers arithmetic, arrays, matrices, text formatting, and
-  moreta method dispatch.
+- Added `benchmarks/allocation`:
+  - CHILL `ALLOCATE(CHARS(...))` / `TERMINATE` per iteration,
+  - equivalent C `malloc`/`free` reference.
+- Benchmark suite now covers arithmetic, arrays, matrices, text formatting,
+  moreta method dispatch, and allocation.
 
 ## Accumulating
 
