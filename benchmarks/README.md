@@ -35,6 +35,21 @@ scripts/bench_compare.py --format json --runs 5
 `c_ms`, `ratio`, `chill_rss_kb`, and `c_rss_kb`. Missing C references and
 unavailable samples are `null`.
 
+## Performance baselines
+
+Save a local baseline and check later runs against it:
+
+```sh
+scripts/bench_compare.py --runs 5 --save-baseline /tmp/z200c-baseline.json
+scripts/bench_compare.py --runs 5 --baseline /tmp/z200c-baseline.json
+scripts/bench_compare.py --runs 5 --baseline /tmp/z200c-baseline.json --max-regression 25
+```
+
+`--max-regression` defaults to 25%. The check exits non-zero when any shared
+benchmark's CHILL median exceeds the budget, and reports new or missing
+benchmarks without failing. Baselines are machine- and load-dependent; record
+them on the same host with the same `--runs` value.
+
 The harness:
 
 1. builds the release compiler,

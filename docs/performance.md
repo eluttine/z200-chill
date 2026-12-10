@@ -38,6 +38,17 @@ compiles the equivalent C reference, verifies identical output, and reports medi
 wall-clock times, the CHILL/C ratio, and peak resident set size for both programs.
 Pass `--format json` for machine-readable results.
 
+Local regression baselines can be recorded and checked:
+
+```sh
+scripts/bench_compare.py --runs 5 --save-baseline /tmp/z200c-bench.json
+scripts/bench_compare.py --runs 5 --baseline /tmp/z200c-bench.json --max-regression 25
+```
+
+The check compares CHILL medians, ignores new or missing benchmarks with a note,
+and exits non-zero when the budget is exceeded. Baselines are local reference
+points, not portable thresholds.
+
 LLVM builds use link-time optimization by default so runtime helpers such as
 checked arithmetic and bounds checks can inline. Set `Z200C_LLVM_LTO=0` to compare
 non-LTO builds.

@@ -6,6 +6,8 @@
 
 - `benchmarks/procedure-call` workload for recursive procedure calls.
 - `--format json` machine-readable benchmark output.
+- Benchmark regression baselines (`--save-baseline`, `--baseline`,
+  `--max-regression`).
 
 ### Changed
 

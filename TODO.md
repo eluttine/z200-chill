@@ -31,6 +31,7 @@ silently skipped.
 - [x] Automated performance benchmark suite beyond the reference baseline
       (see [benchmarks/README.md](benchmarks/README.md)).
 - [x] Benchmark memory/RSS metrics (peak `VmHWM` per run).
+- [x] Local benchmark regression baselines.
 - [ ] Further benchmark workload families.
 - [ ] Further test-harness consolidation in `tests/cli.rs`.
 - [ ] Improve process/runtime diagnostics for deadlocks and scheduler starvation.
