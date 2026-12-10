@@ -16,6 +16,11 @@ This branch accumulates changes before the next release.
   - `clang -g` when enabled.
 - `llvm_emits_debug_line_tables` regression using `readelf`.
 - `docs/debug-info.md`.
+- Added `benchmarks/float-loop`:
+  - floating-point arithmetic and branching,
+  - equivalent C reference,
+  - input-driven iteration count.
+- `CHILL/C` float-loop ratio is approximately 1.0 in the local baseline.
 
 ## Accumulating
 

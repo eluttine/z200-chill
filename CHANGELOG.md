@@ -7,6 +7,7 @@
 - Opt-in LLVM DWARF line-table metadata via `Z200C_LLVM_DEBUG=1`.
 - `llvm_emits_debug_line_tables` regression.
 - Debug-information documentation.
+- `benchmarks/float-loop` for floating-point arithmetic and branching.
 
 ## 1.5.0
 
