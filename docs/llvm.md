@@ -5,7 +5,8 @@
 selectors. The C backend is available with `--backend=c`. Packages may also set
 `backend = "llvm"` or `backend = "c"` under `[build]`.
 
-LLVM compilation defaults to `-O2`; set `Z200C_LLVM_OPT` to override it. A
+LLVM compilation defaults to `-O2` with LTO; set `Z200C_LLVM_OPT` to override
+optimization and `Z200C_LLVM_LTO=0` to disable link-time optimization. A
 previous `-O1`/`-O2` hang came from copying large array components by value in
 moreta methods; method array components are now aliased to the object storage, so
 optimized builds are fast again.

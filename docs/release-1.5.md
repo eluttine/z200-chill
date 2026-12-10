@@ -23,6 +23,12 @@ This branch accumulates changes before the next release.
   This fixes stack growth in loops (`RECEIVE CASE`, block-local declarations) and
   substantially improves loop-heavy benchmarks.
 - Added `llvm_hoists_loop_allocas` regression with a 16 KiB process stack.
+- Enabled LLVM link-time optimization by default:
+  - runtime and generated code are linked with `-flto`,
+  - `Z200C_LLVM_LTO=0` disables it,
+  - checked arithmetic, bounds checks, and runtime helpers now inline.
+- Added `llvm_lto_can_be_disabled` regression.
+- LTO and alloca hoisting substantially improved benchmark ratios.
 
 - Added `docs/install.md` covering requirements, local install, runtime packaging,
   toolchain environment variables, and packaging notes.

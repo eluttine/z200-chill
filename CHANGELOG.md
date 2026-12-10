@@ -7,11 +7,17 @@
 - Benchmarks for text formatting, moreta dispatch, allocation, and concurrency.
 - Benchmark harness support for CHILL-only workloads and stdin input.
 
+### Changed
+
+- LLVM builds enable link-time optimization by default. `Z200C_LLVM_LTO=0`
+  disables it.
+
 ### Fixed
 
 - LLVM hoists constant-size `alloca` instructions to function entry blocks,
   preventing stack growth in loops and fixing concurrency stack overflows.
 - Added `llvm_hoists_loop_allocas` regression test.
+- Added `llvm_lto_can_be_disabled` regression test.
 
 ## 1.4.0
 

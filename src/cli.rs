@@ -150,7 +150,7 @@ fn compile_impl(target: &Path, requested_backend: Option<Backend>) -> Result<Pat
         }
     }
     let out_dir = package.package_dir.join("target").join("z200c");
-    let runtime_lib = prepare_native_runtime(&out_dir)?;
+    let runtime_lib = prepare_native_runtime(&out_dir, backend == Backend::Llvm)?;
 
     if backend == Backend::Llvm {
         let llvm_source = crate::llvm_backend::generate(
@@ -170,12 +170,14 @@ fn compile_impl(target: &Path, requested_backend: Option<Backend>) -> Result<Pat
             )
         })?;
         let binary = out_dir.join(format!("{}-llvm", package.manifest.package.name));
-        let compiler = std::env::var("Z200C_LLVM_CC")
-            .or_else(|_| std::env::var("CLANG"))
-            .unwrap_or_else(|_| "clang".to_owned());
+        let compiler = llvm_compiler();
         let optimization = std::env::var("Z200C_LLVM_OPT").unwrap_or_else(|_| "-O2".to_owned());
-        let output = std::process::Command::new(&compiler)
-            .arg(optimization)
+        let mut link = std::process::Command::new(&compiler);
+        link.arg(optimization);
+        if llvm_lto_enabled() {
+            link.arg("-flto");
+        }
+        let output = link
             .arg("-o")
             .arg(&binary)
             .arg(&llvm_path)
@@ -230,13 +232,25 @@ fn compile_impl(target: &Path, requested_backend: Option<Backend>) -> Result<Pat
     Ok(binary)
 }
 
+fn llvm_compiler() -> String {
+    std::env::var("Z200C_LLVM_CC")
+        .or_else(|_| std::env::var("CLANG"))
+        .unwrap_or_else(|_| "clang".to_owned())
+}
+
+fn llvm_lto_enabled() -> bool {
+    std::env::var("Z200C_LLVM_LTO")
+        .map(|value| value != "0")
+        .unwrap_or(true)
+}
+
 fn c_compiler() -> String {
     std::env::var("Z200C_CC")
         .or_else(|_| std::env::var("CC"))
         .unwrap_or_else(|_| "cc".to_owned())
 }
 
-fn prepare_native_runtime(out_dir: &Path) -> Result<PathBuf, String> {
+fn prepare_native_runtime(out_dir: &Path, llvm: bool) -> Result<PathBuf, String> {
     std::fs::create_dir_all(out_dir).map_err(|error| {
         format!(
             "error[E0600]: cannot create output directory {}: {error}",
@@ -257,20 +271,28 @@ fn prepare_native_runtime(out_dir: &Path) -> Result<PathBuf, String> {
             runtime_source_path.display()
         )
     })?;
-    let compiler = c_compiler();
+    let compiler = if llvm { llvm_compiler() } else { c_compiler() };
     let runtime_object_path = out_dir.join("z200rt.o");
     let runtime_lib_path = out_dir.join("libz200rt.a");
-    let output = std::process::Command::new(&compiler)
+    let mut runtime_build = std::process::Command::new(&compiler);
+    runtime_build
         .arg("-std=c11")
         .arg("-O2")
         .arg("-Wall")
-        .arg("-Wextra")
+        .arg("-Wextra");
+    if llvm && llvm_lto_enabled() {
+        runtime_build.arg("-flto");
+    }
+    let output = runtime_build
         .arg("-c")
         .arg("-o")
         .arg(&runtime_object_path)
         .arg(&runtime_source_path)
         .output()
-        .map_err(|error| format!("error[E0600]: cannot run C compiler `{compiler}`: {error}"))?;
+        .map_err(|error| {
+            let kind = if llvm { "LLVM" } else { "C" };
+            format!("error[E0600]: cannot run {kind} compiler `{compiler}`: {error}")
+        })?;
     if !output.status.success() {
         return Err(format!(
             "error[E0601]: runtime compilation failed:\n{}",
