@@ -8,6 +8,10 @@ This branch accumulates changes before the next release.
 
 ## Completed
 
+- `benchmarks/record-update`:
+  - arrays of structure modes,
+  - field stores and aggregate checksum,
+  - equivalent C reference.
 - `benchmarks/procedure-call`:
   - recursive procedure calls,
   - checked integer arithmetic,

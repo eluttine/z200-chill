@@ -10,6 +10,7 @@
 - Debug builds use full debug-info emission instead of line-tables-only.
 - Debug builds disable LTO automatically.
 - `benchmarks/procedure-call` workload for recursive procedure calls.
+- `benchmarks/record-update` workload for structure arrays and field access.
 - `--format json` machine-readable benchmark output.
 - Benchmark regression baselines (`--save-baseline`, `--baseline`,
   `--max-regression`).

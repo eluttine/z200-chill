@@ -1,0 +1,5 @@
+[package]
+name = "record-update"
+
+[build]
+entry = "src/main.ch"

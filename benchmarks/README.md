@@ -15,6 +15,7 @@ Current families:
 | `concurrency-pipeline` | producer/consumer buffer throughput (CHILL-only) |
 | `float-loop` | floating-point arithmetic and branching |
 | `procedure-call` | recursive procedure calls and checked arithmetic |
+| `record-update` | structure arrays, field access, and aggregate checksums |
 
 Each benchmark directory contains:
 
