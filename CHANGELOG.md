@@ -1,16 +1,27 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
+
+Release focus: benchmark coverage and LLVM performance.
 
 ### Added
 
-- Benchmarks for text formatting, moreta dispatch, allocation, and concurrency.
+- Benchmarks for:
+  - text formatting,
+  - moreta method dispatch,
+  - allocation/deallocation,
+  - concurrency pipeline throughput,
+  - matrix multiplication,
+  - input-driven array processing.
 - Benchmark harness support for CHILL-only workloads and stdin input.
+- Installation and runtime packaging documentation (`docs/install.md`).
 
 ### Changed
 
 - LLVM builds enable link-time optimization by default. `Z200C_LLVM_LTO=0`
   disables it.
+- Runtime helpers now inline in optimized builds, substantially improving checked
+  arithmetic, bounds checks, allocation, matrix, and moreta benchmarks.
 
 ### Fixed
 
@@ -18,6 +29,12 @@
   preventing stack growth in loops and fixing concurrency stack overflows.
 - Added `llvm_hoists_loop_allocas` regression test.
 - Added `llvm_lto_can_be_disabled` regression test.
+
+### Known limitations
+
+- Benchmarks remain microbenchmarks.
+- LLVM DWARF/debug metadata remains future work.
+- Deeper moreta visibility and richer file models remain post-1.0 extensions.
 
 ## 1.4.0
 

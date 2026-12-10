@@ -1,5 +1,7 @@
 # 1.5 development plan
 
+Status: **complete**. Release checklist: [release-1.5.0.md](release-1.5.0.md).
+
 Branch: `1.5-dev`
 
 Release focus: **broader benchmark coverage and post-1.0 polish**.
