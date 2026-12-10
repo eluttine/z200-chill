@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Benchmark harness reports peak RSS (`VmHWM`) for CHILL and C runs.
+- `array-sum` C reference keeps its array stores observable so memory and timing
+  comparisons are meaningful.
+
 ## 1.7.0
 
 ### Added

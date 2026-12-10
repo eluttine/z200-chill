@@ -20,7 +20,7 @@ Current release: `v1.7.0`. `z200c` currently provides:
 - **Conformance statement** — see [docs/conformance.md](docs/conformance.md) for the supported subset, backend guarantees, and 1.0 gate criteria.
 - **Backend policy** — LLVM is the default native backend since 1.0; C remains available as `--backend=c`. See [docs/backend-default.md](docs/backend-default.md).
 - **Debug information** — opt-in DWARF line tables and subprogram names for LLVM builds via `Z200C_LLVM_DEBUG=1`; see [docs/debug-info.md](docs/debug-info.md).
-- **Benchmarks** — CHILL/C comparison suite covering arithmetic, arrays, matrices, text, allocation, objects, concurrency, and floating point; see [benchmarks/README.md](benchmarks/README.md) and [docs/performance.md](docs/performance.md).
+- **Benchmarks** — CHILL/C comparison suite covering arithmetic, arrays, matrices, text, allocation, objects, concurrency, and floating point, reporting wall-clock time, ratio, and peak RSS; see [benchmarks/README.md](benchmarks/README.md) and [docs/performance.md](docs/performance.md).
 - **Installation** — build/install, toolchain requirements, runtime packaging, and environment variables are documented in [docs/install.md](docs/install.md).
 
 ```sh

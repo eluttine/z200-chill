@@ -8,6 +8,7 @@ import os
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -56,6 +57,83 @@ def measure(
     return statistics.median(samples), output
 
 
+def format_rss(kib: int) -> str:
+    return f"{kib / 1024:.1f}" if kib else "n/a"
+
+
+def read_vm_hwm(pid: int) -> int:
+    """Return the process high-water RSS in KiB, or 0 if unavailable."""
+    try:
+        with open(f"/proc/{pid}/status", encoding="utf-8") as status:
+            for line in status:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1])
+    except OSError:
+        return 0
+    return 0
+
+
+def measure_peak_rss(
+    command: list[str],
+    runs: int,
+    cwd: Path | None = None,
+    input_text: str | None = None,
+) -> int:
+    """Return peak RSS in KiB, sampled from `/proc/<pid>/status`.
+
+    ``wait4`` cannot be used here: a forked child inherits the parent Python
+    image's high-water mark, which is much larger than the benchmark. Sampling
+    ``VmHWM`` after `exec` avoids that contamination.
+    """
+    target = os.path.realpath(command[0])
+    peak = 0
+    for _ in range(max(1, runs)):
+        peak = max(peak, run_peak_rss(command, cwd, input_text, target))
+    return peak
+
+
+def run_peak_rss(
+    command: list[str],
+    cwd: Path | None,
+    input_text: str | None,
+    target: str,
+) -> int:
+    stdin: object = subprocess.DEVNULL
+    input_file = None
+    if input_text is not None:
+        input_file = tempfile.TemporaryFile()
+        input_file.write(input_text.encode())
+        input_file.seek(0)
+        stdin = input_file
+    with tempfile.TemporaryFile() as discard:
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            stdin=stdin,
+            stdout=discard,
+            stderr=discard,
+        )
+        peak = 0
+        try:
+            # Wait for exec so the parent image's high-water mark is not counted.
+            while process.poll() is None:
+                try:
+                    if os.readlink(f"/proc/{process.pid}/exe") == target:
+                        break
+                except OSError:
+                    break
+            while process.poll() is None:
+                peak = max(peak, read_vm_hwm(process.pid))
+            peak = max(peak, read_vm_hwm(process.pid))
+            code = process.wait()
+        finally:
+            if input_file is not None:
+                input_file.close()
+    if code != 0:
+        raise SystemExit(f"benchmark failed: {' '.join(command)}")
+    return peak
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", type=int, default=5)
@@ -71,13 +149,21 @@ def main() -> int:
     if not directories:
         raise SystemExit("no benchmarks found")
 
-    print(f"{'benchmark':24} {'chill ms':>12} {'c ms':>12} {'ratio':>8}")
+    print(
+        f"{'benchmark':24} {'chill ms':>10} {'c ms':>10} {'ratio':>8} "
+        f"{'chill MiB':>10} {'c MiB':>8}"
+    )
     for directory in directories:
         run_checked([str(z200c), "compile", "--backend=llvm", str(directory)])
         chill_binary = directory / "target" / "z200c" / f"{directory.name}-llvm"
         input_path = directory / "input.txt"
         input_text = input_path.read_text() if input_path.exists() else None
-        chill_time, chill_output = measure([str(chill_binary)], args.runs, input_text=input_text)
+        chill_time, chill_output = measure(
+            [str(chill_binary)], args.runs, input_text=input_text
+        )
+        chill_rss = measure_peak_rss(
+            [str(chill_binary)], args.runs, input_text=input_text
+        )
 
         reference = directory / "reference.c"
         if reference.exists():
@@ -85,12 +171,21 @@ def main() -> int:
             c_binary.parent.mkdir(parents=True, exist_ok=True)
             run_checked(["cc", "-O2", "-std=c11", str(reference), "-o", str(c_binary)])
             c_time, c_output = measure([str(c_binary)], args.runs, input_text=input_text)
+            c_rss = measure_peak_rss(
+                [str(c_binary)], args.runs, input_text=input_text
+            )
             if chill_output != c_output:
                 raise SystemExit(f"{directory.name}: output mismatch")
             ratio = chill_time / c_time if c_time > 0 else float("inf")
-            print(f"{directory.name:24} {chill_time * 1000:12.2f} {c_time * 1000:12.2f} {ratio:8.2f}")
+            print(
+                f"{directory.name:24} {chill_time * 1000:10.2f} {c_time * 1000:10.2f} "
+                f"{ratio:8.2f} {format_rss(chill_rss):>10} {format_rss(c_rss):>8}"
+            )
         else:
-            print(f"{directory.name:24} {chill_time * 1000:12.2f} {'n/a':>12} {'n/a':>8}")
+            print(
+                f"{directory.name:24} {chill_time * 1000:10.2f} {'n/a':>10} {'n/a':>8} "
+                f"{format_rss(chill_rss):>10} {'n/a':>8}"
+            )
 
     return 0
 
