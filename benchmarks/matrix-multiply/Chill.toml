@@ -1,0 +1,5 @@
+[package]
+name = "matrix-multiply"
+
+[build]
+entry = "src/main.ch"
