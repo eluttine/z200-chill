@@ -1,5 +1,7 @@
 # 1.6 development plan
 
+Status: **complete**. Release checklist: [release-1.6.0.md](release-1.6.0.md).
+
 Branch: `1.6-dev`
 
 Release focus: **LLVM debug information and developer tooling**.

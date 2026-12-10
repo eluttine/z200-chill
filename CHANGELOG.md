@@ -1,13 +1,23 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
 
 ### Added
 
 - Opt-in LLVM DWARF line-table metadata via `Z200C_LLVM_DEBUG=1`.
+  - per-function `DISubprogram`,
+  - `DILocation` entries from emitted source locations,
+  - lexical-block file scopes,
+  - `!dbg` attachments on generated instructions.
 - `llvm_emits_debug_line_tables` regression.
-- Debug-information documentation.
+- `docs/debug-info.md`.
 - `benchmarks/float-loop` for floating-point arithmetic and branching.
+
+### Known limitations
+
+- Line tables only; no variable/type debug metadata.
+- Generated function names are shared (`z200c`).
+- Runtime helpers are not represented as CHILL call frames.
 
 ## 1.5.0
 
