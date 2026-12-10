@@ -1,5 +1,7 @@
 # 1.8 development plan
 
+Status: **complete**. Release checklist: [release-1.8.0.md](release-1.8.0.md).
+
 Branch: `1.8-dev`
 
 Release focus: **benchmark observability**.
