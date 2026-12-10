@@ -13,6 +13,7 @@ Current families:
 | `text-format` | `WRITETEXT`/`READTEXT` formatting and parsing |
 | `allocation` | `ALLOCATE`/`TERMINATE` string allocation |
 | `concurrency-pipeline` | producer/consumer buffer throughput (CHILL-only) |
+| `float-loop` | floating-point arithmetic and branching |
 
 Each benchmark directory contains:
 

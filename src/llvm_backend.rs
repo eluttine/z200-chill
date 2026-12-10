@@ -1291,7 +1291,212 @@ pub fn generate(
             bytes
         ));
     }
+    if std::env::var("Z200C_LLVM_DEBUG")
+        .map(|value| value != "0")
+        .unwrap_or(false)
+    {
+        out = add_debug_metadata(&out, &strings);
+    }
     Ok(out)
+}
+
+fn debug_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn debug_split_path(path: &str) -> (String, String) {
+    match path.rsplit_once('/') {
+        Some((directory, filename)) => (directory.to_owned(), filename.to_owned()),
+        None => (String::new(), path.to_owned()),
+    }
+}
+
+fn debug_location_use(line: &str, strings: &HashMap<&str, &str>) -> Option<(String, i64, i64)> {
+    let inner = line.trim().strip_prefix("call void @z_set_location(ptr ")?;
+    let (pointer, rest) = inner.split_once(", i64 ")?;
+    let (line_number, rest) = rest.split_once(", i64 ")?;
+    let path = strings.get(pointer.trim())?;
+    Some((
+        (*path).to_owned(),
+        line_number.parse().ok()?,
+        rest.trim_end_matches(')').trim().parse().ok()?,
+    ))
+}
+
+fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
+    let string_values = strings
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect::<HashMap<_, _>>();
+    let lines = out.lines().map(str::to_owned).collect::<Vec<_>>();
+    let mut functions = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if !lines[index].starts_with("define ") {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < lines.len() && lines[index] != "}" {
+            index += 1;
+        }
+        if index >= lines.len() {
+            break;
+        }
+        functions.push((start, index));
+        index += 1;
+    }
+    if functions.is_empty() {
+        return out.to_owned();
+    }
+
+    let mut all_paths = Vec::new();
+    for (start, end) in &functions {
+        for line in &lines[*start..=*end] {
+            if let Some((path, _, _)) = debug_location_use(line, &string_values) {
+                if !all_paths.iter().any(|existing| existing == &path) {
+                    all_paths.push(path);
+                }
+            }
+        }
+    }
+    if all_paths.is_empty() {
+        all_paths.push("unknown.ch".to_owned());
+    }
+    let primary = all_paths[0].clone();
+    let (primary_dir, primary_file) = debug_split_path(&primary);
+    let mut metadata = vec![
+        "!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !1, producer: \"z200c\", isOptimized: false, runtimeVersion: 0, emissionKind: LineTablesOnly)".to_owned(),
+        format!(
+            "!1 = !DIFile(filename: \"{}\", directory: \"{}\")",
+            debug_escape(&primary_file),
+            debug_escape(&primary_dir)
+        ),
+        "!2 = !{i32 7, !\"Dwarf Version\", i32 5}".to_owned(),
+        "!3 = !{i32 2, !\"Debug Info Version\", i32 3}".to_owned(),
+        "!4 = !{!\"z200c\"}".to_owned(),
+        "!5 = !DISubroutineType(types: !6)".to_owned(),
+        "!6 = !{null}".to_owned(),
+    ];
+    let mut file_ids = HashMap::new();
+    file_ids.insert(primary.clone(), 1usize);
+    for path in &all_paths {
+        if path == &primary {
+            continue;
+        }
+        let id = metadata.len();
+        let (directory, filename) = debug_split_path(path);
+        metadata.push(format!(
+            "!{id} = !DIFile(filename: \"{}\", directory: \"{}\")",
+            debug_escape(&filename),
+            debug_escape(&directory)
+        ));
+        file_ids.insert(path.clone(), id);
+    }
+
+    struct FunctionDebug {
+        start: usize,
+        end: usize,
+        subprogram: usize,
+        current_location: usize,
+        file: String,
+        scopes: HashMap<String, usize>,
+    }
+    let mut function_debug = Vec::new();
+    for (start, end) in functions {
+        let mut file = primary.clone();
+        for line in &lines[start..=end] {
+            if let Some((path, _, _)) = debug_location_use(line, &string_values) {
+                file = path;
+                break;
+            }
+        }
+        let subprogram = metadata.len();
+        metadata.push(format!(
+            "!{subprogram} = distinct !DISubprogram(name: \"z200c\", scope: !{}, file: !{}, line: 1, type: !5, scopeLine: 1, spFlags: DISPFlagDefinition, unit: !0)",
+            file_ids[&file], file_ids[&file]
+        ));
+        let default_location = metadata.len();
+        metadata.push(format!(
+            "!{default_location} = !DILocation(line: 1, column: 1, scope: !{subprogram})"
+        ));
+        let mut scopes = HashMap::new();
+        scopes.insert(file.clone(), subprogram);
+        function_debug.push(FunctionDebug {
+            start,
+            end,
+            subprogram,
+            current_location: default_location,
+            file,
+            scopes,
+        });
+    }
+
+    let mut output_lines = Vec::with_capacity(lines.len());
+    for (line_index, line) in lines.iter().enumerate() {
+        let function = function_debug
+            .iter_mut()
+            .find(|function| line_index >= function.start && line_index <= function.end);
+        let Some(function) = function else {
+            output_lines.push(line.clone());
+            continue;
+        };
+        if line_index == function.start {
+            output_lines.push(line.replacen(
+                " {",
+                &format!(" !dbg !{} {{", function.subprogram),
+                1,
+            ));
+            continue;
+        }
+        if line_index == function.end {
+            output_lines.push(line.clone());
+            continue;
+        }
+        if let Some((path, line_number, column)) = debug_location_use(line, &string_values) {
+            let scope = if path == function.file {
+                function.subprogram
+            } else if let Some(scope) = function.scopes.get(&path) {
+                *scope
+            } else {
+                let scope = metadata.len();
+                metadata.push(format!(
+                    "!{scope} = distinct !DILexicalBlockFile(scope: !{}, file: !{}, discriminator: 0)",
+                    function.subprogram, file_ids[&path]
+                ));
+                function.scopes.insert(path, scope);
+                scope
+            };
+            let location = metadata.len();
+            metadata.push(format!(
+                "!{location} = !DILocation(line: {line_number}, column: {column}, scope: !{scope})"
+            ));
+            function.current_location = location;
+            output_lines.push(format!("{line}, !dbg !{location}"));
+            continue;
+        }
+        let trimmed = line.trim();
+        let is_instruction = !trimmed.is_empty()
+            && !trimmed.starts_with(';')
+            && !trimmed.ends_with(':')
+            && trimmed != "}";
+        if is_instruction && !trimmed.contains("!dbg") {
+            output_lines.push(format!("{line}, !dbg !{}", function.current_location));
+        } else {
+            output_lines.push(line.clone());
+        }
+    }
+
+    let mut final_out = output_lines.join("\n");
+    final_out.push('\n');
+    for entry in metadata {
+        final_out.push_str(&entry);
+        final_out.push('\n');
+    }
+    final_out.push_str("!llvm.dbg.cu = !{!0}\n");
+    final_out.push_str("!llvm.module.flags = !{!2, !3}\n");
+    final_out.push_str("!llvm.ident = !{!4}\n");
+    final_out
 }
 
 impl<'a> Generator<'a> {
