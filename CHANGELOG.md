@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.7.0
+
+### Added
+
+- DWARF subprogram names derived from generated LLVM symbols
+  (`module_0`, process, moreta, task, and procedure names).
+- DWARF linkage names preserve LLVM symbol names.
+- `readelf --debug-dump=info` coverage for debug subprogram names.
+- CI benchmark-harness smoke test.
+
+### Known limitations
+
+- Debug metadata remains line-table oriented; no variable/type info.
+- Runtime helper frames are not CHILL frames.
+
 ## 1.6.0
 
 ### Added

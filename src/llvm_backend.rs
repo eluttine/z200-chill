@@ -1311,6 +1311,31 @@ fn debug_split_path(path: &str) -> (String, String) {
     }
 }
 
+fn debug_function_name(line: &str) -> String {
+    let Some(start) = line.find('@') else {
+        return "z200c".to_owned();
+    };
+    let rest = &line[start + 1..];
+    let end = rest.find('(').unwrap_or(rest.len());
+    let symbol = &rest[..end];
+    if let Some(value) = symbol.strip_prefix("run_module_") {
+        return format!("module_{value}");
+    }
+    if let Some(value) = symbol.strip_prefix("process_") {
+        return value.to_owned();
+    }
+    if let Some(value) = symbol.strip_prefix("moreta_") {
+        return value.to_owned();
+    }
+    if let Some(value) = symbol.strip_prefix("task_") {
+        return format!("task_{value}");
+    }
+    if let Some((_, value)) = symbol.rsplit_once("_p_") {
+        return value.to_owned();
+    }
+    symbol.to_owned()
+}
+
 fn debug_location_use(line: &str, strings: &HashMap<&str, &str>) -> Option<(String, i64, i64)> {
     let inner = line.trim().strip_prefix("call void @z_set_location(ptr ")?;
     let (pointer, rest) = inner.split_once(", i64 ")?;
@@ -1405,16 +1430,29 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
     let mut function_debug = Vec::new();
     for (start, end) in functions {
         let mut file = primary.clone();
+        let mut first_line = 1i64;
         for line in &lines[start..=end] {
-            if let Some((path, _, _)) = debug_location_use(line, &string_values) {
+            if let Some((path, line_number, _)) = debug_location_use(line, &string_values) {
                 file = path;
+                first_line = line_number;
                 break;
             }
         }
+        let function_name = debug_function_name(&lines[start]);
+        let linkage_name = lines[start]
+            .split('@')
+            .nth(1)
+            .and_then(|value| value.split('(').next())
+            .unwrap_or("z200c");
         let subprogram = metadata.len();
         metadata.push(format!(
-            "!{subprogram} = distinct !DISubprogram(name: \"z200c\", scope: !{}, file: !{}, line: 1, type: !5, scopeLine: 1, spFlags: DISPFlagDefinition, unit: !0)",
-            file_ids[&file], file_ids[&file]
+            "!{subprogram} = distinct !DISubprogram(name: \"{}\", linkageName: \"{}\", scope: !{}, file: !{}, line: {}, type: !5, scopeLine: {}, spFlags: DISPFlagDefinition, unit: !0)",
+            debug_escape(&function_name),
+            debug_escape(linkage_name),
+            file_ids[&file],
+            file_ids[&file],
+            first_line,
+            first_line
         ));
         let default_location = metadata.len();
         metadata.push(format!(

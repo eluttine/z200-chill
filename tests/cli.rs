@@ -8549,6 +8549,15 @@ END M;
     assert!(text.contains("src/main.ch"), "readelf output: {text}");
     assert!(text.contains("3"), "readelf output: {text}");
 
+    let info = Command::new("readelf")
+        .arg("--debug-dump=info")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(info.status.success());
+    let info = String::from_utf8_lossy(&info.stdout);
+    assert!(info.contains("module_0"), "readelf info: {info}");
+
     let run = package.run();
     assert_success(&run);
     assert_eq!(String::from_utf8_lossy(&run.stdout), "debug lines ok\n");
