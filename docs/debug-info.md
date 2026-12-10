@@ -32,6 +32,8 @@ contains a line table referencing the CHILL source file.
 ## Current limitations
 
 - Debug info is line-table oriented; variable/type debug metadata is not emitted.
-- Generated function names are shared (`z200c`) rather than CHILL procedure names.
+- Subprogram names are derived from generated LLVM symbols (`module_0`, process,
+  moreta, task, and procedure names), not full CHILL source names.
+- Variable/type debug metadata is not emitted.
 - Multiple source files are represented through lexical-block file scopes.
 - Runtime helper frames are not represented as CHILL call frames.

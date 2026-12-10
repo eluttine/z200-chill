@@ -22,3 +22,5 @@ jobs:
           cargo run -- compile examples/hello
           cargo run -- compile --backend=c examples/hello
           cargo run -- run examples/hello
+      - name: Benchmark harness smoke
+        run: scripts/bench_compare.py --runs 1
