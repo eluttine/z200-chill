@@ -4,8 +4,11 @@
 
 ### Changed
 
-- LLVM omits cleanup fences in functions that register no cleanups, cutting
-  per-call bookkeeping for scalar-only procedures.
+- LLVM omits cleanup fences in functions that register no cleanups, and
+  handler save/restore in functions that install no handler. Scalar-only
+  procedures see substantially less per-call bookkeeping.
+- Tail-recursive procedures can now be optimized into loops; the stack-overflow
+  regression uses a non-tail recursion to keep testing stack growth.
 
 ## 1.9.0
 

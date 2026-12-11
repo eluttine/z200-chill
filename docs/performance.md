@@ -51,8 +51,8 @@ points, not portable thresholds.
 
 LLVM builds use link-time optimization by default so runtime helpers such as
 checked arithmetic and bounds checks can inline. Functions that register no
-cleanups also skip cleanup marks and runs, which removes bookkeeping from
-scalar-only procedures. Set `Z200C_LLVM_LTO=0` to compare
+cleanups also skip cleanup marks and runs, and functions that install no handler
+skip handler save/restore, removing bookkeeping from scalar-only procedures. Set `Z200C_LLVM_LTO=0` to compare
 non-LTO builds.
 
 Peak RSS is sampled from `/proc/<pid>/status` (`VmHWM`) after the benchmark has

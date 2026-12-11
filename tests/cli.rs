@@ -8438,14 +8438,17 @@ fn llvm_reports_process_stack_overflow() {
         "llvmstackoverflow",
         r#"
 M: MODULE
-  Recurse: PROC (n INT);
+  Recurse: PROC (n INT) RETURNS (INT);
     DCL pad ARRAY (1:64) INT;
+    DCL child INT;
     pad(1) := n;
-    Recurse(n + 1);
+    child := Recurse(n + 1);
+    RETURN (child + pad(1));
   END Recurse;
 
   P: PROCESS ();
-    Recurse(0);
+    DCL ignored INT;
+    ignored := Recurse(0);
   END P;
 
   START P();
@@ -8601,7 +8604,7 @@ END M;
 }
 
 #[test]
-fn llvm_strips_cleanup_frames_without_pushes() {
+fn llvm_strips_unused_bookkeeping() {
     if !llvm_compiler_available() {
         return;
     }
@@ -8626,6 +8629,10 @@ END M;
     assert!(
         !ir.contains("call ptr @z_cleanup_mark"),
         "scalar-only program should not fence cleanups: {ir}"
+    );
+    assert!(
+        !ir.contains("call ptr @z_handler_current"),
+        "scalar-only program should not save handlers: {ir}"
     );
     let run = package.run();
     assert_success(&run);

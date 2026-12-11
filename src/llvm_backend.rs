@@ -6599,20 +6599,34 @@ impl<'a> Generator<'a> {
                 body
             }
         };
-        self.strip_unused_cleanups(body)
+        self.strip_unused_bookkeeping(body)
     }
 
-    /// Remove cleanup marks and runs from functions that never register a
-    /// cleanup and set up no exception handler. Marks only fence pushes made by
-    /// the same function; handler marks are also passed to `z_handler_init` and
-    /// must be preserved.
-    fn strip_unused_cleanups(&self, body: String) -> String {
-        if body.contains("z_cleanup_push") || body.contains("z_handler_init") {
+    /// Drop bookkeeping that cannot have an effect in this function.
+    ///
+    /// Cleanup fences are only needed when the function pushes cleanup entries
+    /// or installs a handler (whose cleanup mark is passed to
+    /// `z_handler_init`). Handler save/restore is only needed when the function
+    /// installs a handler; a function that never changes the handler stack
+    /// leaves it exactly as it found it.
+    fn strip_unused_bookkeeping(&self, body: String) -> String {
+        let has_cleanups = body.contains("z_cleanup_push");
+        let has_handler = body.contains("z_handler_init");
+        if has_cleanups && has_handler {
             return body;
         }
+        let strip_cleanups = !has_cleanups && !has_handler;
         let mut out = String::with_capacity(body.len());
         for line in body.lines() {
-            if line.contains("@z_cleanup_mark()") || line.contains("@z_cleanup_run(ptr ") {
+            if strip_cleanups
+                && (line.contains("@z_cleanup_mark()") || line.contains("@z_cleanup_run(ptr "))
+            {
+                continue;
+            }
+            if !has_handler
+                && (line.contains("call ptr @z_handler_current()")
+                    || line.contains("call void @z_handler_set(ptr "))
+            {
                 continue;
             }
             out.push_str(line);
