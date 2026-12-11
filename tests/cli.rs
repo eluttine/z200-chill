@@ -8546,8 +8546,10 @@ fn llvm_emits_debug_line_tables() {
         r#"
 M: MODULE
   DCL global_marker_value INT INIT := 5;
+  DCL global_array_value ARRAY (1:4) INT;
   Probe: PROC () RETURNS (INT);
     DCL debug_marker_value INT INIT := 7;
+    DCL debug_array_value ARRAY (1:4) LONG_INT;
     RETURN (debug_marker_value);
   END Probe;
   Add: PROC (left_marker INT, right_marker INT) RETURNS (INT);
@@ -8588,7 +8590,10 @@ END M;
     assert!(info.contains("debug_marker_value"), "readelf info: {info}");
     assert!(info.contains("global_marker_value"), "readelf info: {info}");
     assert!(info.contains("left_marker"), "readelf info: {info}");
+    assert!(info.contains("debug_array_value"), "readelf info: {info}");
+    assert!(info.contains("global_array_value"), "readelf info: {info}");
     assert!(info.contains("DW_TAG_variable"), "readelf info: {info}");
+    assert!(info.contains("DW_TAG_array_type"), "readelf info: {info}");
 
     let run = package.run();
     assert_success(&run);

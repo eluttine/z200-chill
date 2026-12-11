@@ -29,7 +29,8 @@ silently skipped.
       [docs/debug-info.md](docs/debug-info.md)).
 - [x] LLVM scalar local-variable debug metadata.
 - [x] LLVM scalar module-global debug metadata.
-- [ ] LLVM composite-mode debug metadata (arrays, records, text).
+- [x] LLVM array debug metadata for single-dimension scalar arrays.
+- [ ] LLVM record/text/powerset and multidimensional array debug metadata.
 - [ ] Debug metadata with LTO enabled (currently debug disables LTO).
 - [x] Automated performance benchmark suite beyond the reference baseline
       (see [benchmarks/README.md](benchmarks/README.md)).

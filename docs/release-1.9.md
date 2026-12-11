@@ -29,7 +29,8 @@ This branch accumulates changes before the next release.
   - `DILocalVariable` plus `llvm.dbg.declare`,
   - source line per declaration,
   - module-level globals via `DIGlobalVariableExpression`,
-  - scalar procedure, process, and moreta parameters.
+  - scalar procedure, process, and moreta parameters,
+  - single-dimension scalar array types.
   - debug builds disable LTO because clang's LTO path crashes on some generated
     metadata.
 - Deadlock tests assert the detailed counts.

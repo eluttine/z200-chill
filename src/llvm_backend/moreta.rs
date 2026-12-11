@@ -195,7 +195,7 @@ impl<'a> Generator<'a> {
                     resolve_mode(&param.mode, self.module_modes, self.module)
                         .unwrap_or(Type::IntLiteral)
                 });
-            self.debug_local(&symbol, &param.name, &debug_type, param.span);
+            self.debug_local(&symbol, &param.name, &debug_type, ty, param.span);
             if is_owned_string(*ty) {
                 self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
                 self.string_assign(&symbol, &format!("%arg_{}", ident(&param.name)));
