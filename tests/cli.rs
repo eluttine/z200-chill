@@ -8601,6 +8601,38 @@ END M;
 }
 
 #[test]
+fn llvm_strips_cleanup_frames_without_pushes() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-cleanup-strip",
+        "llvmcleanupstrip",
+        r#"
+M: MODULE
+  Fib: PROC (x INT) RETURNS (INT);
+    IF x < 2 THEN
+      RETURN (x);
+    FI;
+    RETURN (Fib(x - 1) + Fib(x - 2));
+  END Fib;
+  ASSERT Fib(10) = 55;
+  WRITELINE("cleanup strip ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm());
+    let ir = std::fs::read_to_string(package.dir.join("target/z200c/llvmcleanupstrip.ll")).unwrap();
+    assert!(
+        !ir.contains("call ptr @z_cleanup_mark"),
+        "scalar-only program should not fence cleanups: {ir}"
+    );
+    let run = package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "cleanup strip ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

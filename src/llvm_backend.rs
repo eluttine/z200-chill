@@ -6587,17 +6587,38 @@ impl<'a> Generator<'a> {
     }
 
     fn take_body(&mut self) -> String {
-        if self.entry_allocas.is_empty() {
-            return std::mem::take(&mut self.body);
-        }
-        let allocas = std::mem::take(&mut self.entry_allocas);
-        let body = std::mem::take(&mut self.body);
-        if let Some(position) = body.find("entry:\n") {
-            let split = position + "entry:\n".len();
-            format!("{}{}{}", &body[..split], allocas, &body[split..])
+        let body = if self.entry_allocas.is_empty() {
+            std::mem::take(&mut self.body)
         } else {
-            body
+            let allocas = std::mem::take(&mut self.entry_allocas);
+            let body = std::mem::take(&mut self.body);
+            if let Some(position) = body.find("entry:\n") {
+                let split = position + "entry:\n".len();
+                format!("{}{}{}", &body[..split], allocas, &body[split..])
+            } else {
+                body
+            }
+        };
+        self.strip_unused_cleanups(body)
+    }
+
+    /// Remove cleanup marks and runs from functions that never register a
+    /// cleanup and set up no exception handler. Marks only fence pushes made by
+    /// the same function; handler marks are also passed to `z_handler_init` and
+    /// must be preserved.
+    fn strip_unused_cleanups(&self, body: String) -> String {
+        if body.contains("z_cleanup_push") || body.contains("z_handler_init") {
+            return body;
         }
+        let mut out = String::with_capacity(body.len());
+        for line in body.lines() {
+            if line.contains("@z_cleanup_mark()") || line.contains("@z_cleanup_run(ptr ") {
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
     }
 
     fn br(&mut self, label: &str) {

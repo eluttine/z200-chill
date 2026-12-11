@@ -50,7 +50,9 @@ and exits non-zero when the budget is exceeded. Baselines are local reference
 points, not portable thresholds.
 
 LLVM builds use link-time optimization by default so runtime helpers such as
-checked arithmetic and bounds checks can inline. Set `Z200C_LLVM_LTO=0` to compare
+checked arithmetic and bounds checks can inline. Functions that register no
+cleanups also skip cleanup marks and runs, which removes bookkeeping from
+scalar-only procedures. Set `Z200C_LLVM_LTO=0` to compare
 non-LTO builds.
 
 Peak RSS is sampled from `/proc/<pid>/status` (`VmHWM`) after the benchmark has

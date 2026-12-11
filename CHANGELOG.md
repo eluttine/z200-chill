@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- LLVM omits cleanup fences in functions that register no cleanups, cutting
+  per-call bookkeeping for scalar-only procedures.
+
 ## 1.9.0
 
 Release focus: diagnostics, benchmark tooling, and DWARF variables.
