@@ -1,7 +1,7 @@
 # LLVM debug information
 
-`z200c compile --backend=llvm` can emit DWARF line-table metadata for CHILL
-source locations.
+`z200c compile --backend=llvm` can emit DWARF debug metadata for CHILL source
+locations and scalar local variables.
 
 Enable it with:
 
@@ -18,22 +18,38 @@ and compilation work.
 - one subprogram per generated LLVM function,
 - `DILocation` entries for each `z_set_location` source position,
 - a lexical-block file scope if a function references more than one source file,
-- `!dbg` attachments on generated instructions.
+- `!dbg` attachments on generated instructions,
+- `DILocalVariable` entries and `llvm.dbg.declare` for scalar local variables
+  (`SHORT_INT`/`INT`/`LONG_INT`, `FLOAT`, `BOOL`),
+- `DIGlobalVariableExpression` entries for scalar module-level globals,
+- `DILocalVariable` entries for scalar procedure, process, and moreta parameters,
+- `DICompositeType` array types for single-dimension arrays of scalar elements.
 
-The compiler passes `-g` to `clang` when debug metadata is enabled. LTO remains
-enabled by default; disable it with `Z200C_LLVM_LTO=0` when debugging LTO itself.
+The compiler passes `-g` to `clang` when debug metadata is enabled. Link-time
+optimization is disabled automatically for debug builds; clang's LTO path is not
+reliable with the generated metadata on all programs. `Z200C_LLVM_LTO` still
+controls non-debug builds.
 
 ## Verification
 
 The regression test `llvm_emits_debug_line_tables` uses `readelf
---debug-dump=decodedline` when available and checks that the generated binary
-contains a line table referencing the CHILL source file.
+--debug-dump=decodedline` and `--debug-dump=info` when available. It checks the
+line table, subprogram names, and a scalar local variable.
+
+## Variables
+
+Scalar declarations emit DWARF basic types. Procedure/process/task/moreta locals
+and scalar parameters use `DILocalVariable` and `llvm.dbg.declare`; module-level
+globals use `DIGlobalVariableExpression` in the compile unit's `globals` list.
+Each entry records its declaration line and source file. Parameters are described
+as variables rather than with `DW_AT_location` argument indices.
 
 ## Current limitations
 
-- Debug info is line-table oriented; variable/type debug metadata is not emitted.
+- Variable metadata covers scalar locals/globals/parameters and single-dimension
+  arrays of scalar elements. Records, text, powersets, and multidimensional
+  arrays are not yet described.
 - Subprogram names are derived from generated LLVM symbols (`module_0`, process,
   moreta, task, and procedure names), not full CHILL source names.
-- Variable/type debug metadata is not emitted.
 - Multiple source files are represented through lexical-block file scopes.
 - Runtime helper frames are not represented as CHILL call frames.

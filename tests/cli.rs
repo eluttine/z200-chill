@@ -309,6 +309,20 @@ END M;
     );
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
+
+    let reported = z200c()
+        .env("Z200C_MAX_PROCESS_STEPS", "64")
+        .env("Z200C_STEP_REPORT", "1")
+        .arg("run")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(reported.status.success());
+    assert!(
+        String::from_utf8_lossy(&reported.stderr).contains("step limit reached"),
+        "stderr: {}",
+        String::from_utf8_lossy(&reported.stderr)
+    );
 }
 
 #[test]
@@ -6869,11 +6883,10 @@ END M;
     let binary = dir.join(format!("target/z200c/{package}-llvm"));
     let run = std::process::Command::new(binary).output().unwrap();
     assert!(!run.status.success());
-    assert!(
-        String::from_utf8_lossy(&run.stderr).contains("deadlock"),
-        "stderr: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("deadlock"), "stderr: {stderr}");
+    assert!(stderr.contains("blocked="), "stderr: {stderr}");
+    assert!(stderr.contains("receivers="), "stderr: {stderr}");
 }
 
 #[test]
@@ -6919,11 +6932,10 @@ END M;
     let binary = dir.join(format!("target/z200c/{package}-llvm"));
     let run = std::process::Command::new(binary).output().unwrap();
     assert!(!run.status.success());
-    assert!(
-        String::from_utf8_lossy(&run.stderr).contains("deadlock"),
-        "stderr: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("deadlock"), "stderr: {stderr}");
+    assert!(stderr.contains("blocked="), "stderr: {stderr}");
+    assert!(stderr.contains("receivers="), "stderr: {stderr}");
 }
 
 #[test]
@@ -7038,10 +7050,16 @@ END M;
     let started = std::time::Instant::now();
     let run = std::process::Command::new(binary)
         .env("Z200C_MAX_PROCESS_STEPS", "200")
+        .env("Z200C_STEP_REPORT", "1")
         .output()
         .unwrap();
     assert!(
         run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("step limit reached"),
         "stderr: {}",
         String::from_utf8_lossy(&run.stderr)
     );
@@ -8527,8 +8545,20 @@ fn llvm_emits_debug_line_tables() {
         "llvmdebuglines",
         r#"
 M: MODULE
+  DCL global_marker_value INT INIT := 5;
+  DCL global_array_value ARRAY (1:4) INT;
+  Probe: PROC () RETURNS (INT);
+    DCL debug_marker_value INT INIT := 7;
+    DCL debug_array_value ARRAY (1:4) LONG_INT;
+    RETURN (debug_marker_value);
+  END Probe;
+  Add: PROC (left_marker INT, right_marker INT) RETURNS (INT);
+    RETURN (left_marker + right_marker);
+  END Add;
   DCL x INT INIT := 1;
   x := x + 1;
+  ASSERT Probe() = 7;
+  ASSERT Add(2, 3) = 5;
   ASSERT x = 2;
   WRITELINE("debug lines ok");
 END M;
@@ -8557,6 +8587,13 @@ END M;
     assert!(info.status.success());
     let info = String::from_utf8_lossy(&info.stdout);
     assert!(info.contains("module_0"), "readelf info: {info}");
+    assert!(info.contains("debug_marker_value"), "readelf info: {info}");
+    assert!(info.contains("global_marker_value"), "readelf info: {info}");
+    assert!(info.contains("left_marker"), "readelf info: {info}");
+    assert!(info.contains("debug_array_value"), "readelf info: {info}");
+    assert!(info.contains("global_array_value"), "readelf info: {info}");
+    assert!(info.contains("DW_TAG_variable"), "readelf info: {info}");
+    assert!(info.contains("DW_TAG_array_type"), "readelf info: {info}");
 
     let run = package.run();
     assert_success(&run);

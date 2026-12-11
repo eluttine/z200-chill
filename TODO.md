@@ -27,13 +27,18 @@ silently skipped.
 
 - [x] LLVM debug/DWARF source metadata (line tables and subprogram names; see
       [docs/debug-info.md](docs/debug-info.md)).
-- [ ] LLVM variable/type debug metadata beyond line tables.
+- [x] LLVM scalar local-variable debug metadata.
+- [x] LLVM scalar module-global debug metadata.
+- [x] LLVM array debug metadata for single-dimension scalar arrays.
+- [ ] LLVM record/text/powerset and multidimensional array debug metadata.
+- [ ] Debug metadata with LTO enabled (currently debug disables LTO).
 - [x] Automated performance benchmark suite beyond the reference baseline
       (see [benchmarks/README.md](benchmarks/README.md)).
 - [x] Benchmark memory/RSS metrics (peak `VmHWM` per run).
+- [x] Local benchmark regression baselines.
 - [ ] Further benchmark workload families.
 - [ ] Further test-harness consolidation in `tests/cli.rs`.
-- [ ] Improve process/runtime diagnostics for deadlocks and scheduler starvation.
+- [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and
       concurrency edge cases.

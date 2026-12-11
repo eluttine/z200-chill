@@ -1,0 +1,5 @@
+[package]
+name = "procedure-call"
+
+[build]
+entry = "src/main.ch"

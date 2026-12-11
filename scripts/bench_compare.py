@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import statistics
 import subprocess
@@ -134,10 +135,95 @@ def run_peak_rss(
     return peak
 
 
+def compare_baseline(
+    rows: list[dict[str, object]],
+    path: Path,
+    max_regression: float,
+) -> int:
+    """Compare CHILL timings with a saved JSON baseline.
+
+    Returns 1 when any benchmark is slower than the allowed percentage.
+    Missing benchmarks in either file are reported but do not fail the run.
+    """
+    try:
+        baseline_rows = json.loads(path.read_text())
+    except FileNotFoundError:
+        raise SystemExit(f"baseline not found: {path}") from None
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"invalid baseline {path}: {error}") from None
+    if not isinstance(baseline_rows, list):
+        raise SystemExit(f"invalid baseline {path}: expected a list")
+
+    baseline = {
+        str(row.get("benchmark")): row
+        for row in baseline_rows
+        if isinstance(row, dict)
+    }
+    regressions = 0
+    seen = set()
+    for row in rows:
+        name = str(row["benchmark"])
+        seen.add(name)
+        previous = baseline.get(name)
+        if previous is None:
+            print(f"baseline: {name} is new", file=sys.stderr)
+            continue
+        before = previous.get("chill_ms")
+        after = row.get("chill_ms")
+        if not isinstance(before, (int, float)) or not isinstance(after, (int, float)):
+            continue
+        limit = float(before) * (1.0 + max_regression / 100.0)
+        if float(after) > limit:
+            change = (float(after) / float(before) - 1.0) * 100.0
+            print(
+                f"regression: {name} {change:+.1f}% "
+                f"({before:.2f} -> {after:.2f} ms, "
+                f"limit {max_regression:.0f}%)",
+                file=sys.stderr,
+            )
+            regressions += 1
+    for name in sorted(set(baseline) - seen):
+        print(f"baseline: {name} is missing from this run", file=sys.stderr)
+    if regressions:
+        print(
+            f"{regressions} benchmark(s) exceeded the "
+            f"{max_regression:.0f}% regression budget",
+            file=sys.stderr,
+        )
+        return 1
+    print("baseline: no regressions", file=sys.stderr)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--benchmark", default=None)
+    parser.add_argument(
+        "--format",
+        choices=("table", "json"),
+        default="table",
+        help="output format (default: table)",
+    )
+    parser.add_argument(
+        "--save-baseline",
+        metavar="PATH",
+        default=None,
+        help="write results as a JSON baseline for later --baseline checks",
+    )
+    parser.add_argument(
+        "--baseline",
+        metavar="PATH",
+        default=None,
+        help="compare results against a previously saved baseline",
+    )
+    parser.add_argument(
+        "--max-regression",
+        type=float,
+        default=25.0,
+        metavar="PCT",
+        help="allowed slow-down percentage when --baseline is used (default: 25)",
+    )
     args = parser.parse_args()
 
     run_checked(["cargo", "build", "--release"], cwd=ROOT)
@@ -149,10 +235,7 @@ def main() -> int:
     if not directories:
         raise SystemExit("no benchmarks found")
 
-    print(
-        f"{'benchmark':24} {'chill ms':>10} {'c ms':>10} {'ratio':>8} "
-        f"{'chill MiB':>10} {'c MiB':>8}"
-    )
+    rows: list[dict[str, object]] = []
     for directory in directories:
         run_checked([str(z200c), "compile", "--backend=llvm", str(directory)])
         chill_binary = directory / "target" / "z200c" / f"{directory.name}-llvm"
@@ -176,18 +259,64 @@ def main() -> int:
             )
             if chill_output != c_output:
                 raise SystemExit(f"{directory.name}: output mismatch")
-            ratio = chill_time / c_time if c_time > 0 else float("inf")
-            print(
-                f"{directory.name:24} {chill_time * 1000:10.2f} {c_time * 1000:10.2f} "
-                f"{ratio:8.2f} {format_rss(chill_rss):>10} {format_rss(c_rss):>8}"
+            ratio = chill_time / c_time if c_time > 0 else None
+            rows.append(
+                {
+                    "benchmark": directory.name,
+                    "chill_ms": round(chill_time * 1000, 2),
+                    "c_ms": round(c_time * 1000, 2),
+                    "ratio": round(ratio, 2) if ratio is not None else None,
+                    "chill_rss_kb": chill_rss or None,
+                    "c_rss_kb": c_rss or None,
+                }
             )
         else:
-            print(
-                f"{directory.name:24} {chill_time * 1000:10.2f} {'n/a':>10} {'n/a':>8} "
-                f"{format_rss(chill_rss):>10} {'n/a':>8}"
+            rows.append(
+                {
+                    "benchmark": directory.name,
+                    "chill_ms": round(chill_time * 1000, 2),
+                    "c_ms": None,
+                    "ratio": None,
+                    "chill_rss_kb": chill_rss or None,
+                    "c_rss_kb": None,
+                }
             )
 
-    return 0
+    if args.save_baseline is not None:
+        Path(args.save_baseline).write_text(json.dumps(rows, indent=2) + "\n")
+
+    regression_code = 0
+    if args.baseline is not None:
+        regression_code = compare_baseline(
+            rows,
+            Path(args.baseline),
+            args.max_regression,
+        )
+
+    if args.format == "json":
+        json.dump(rows, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+    else:
+        print(
+            f"{'benchmark':24} {'chill ms':>10} {'c ms':>10} {'ratio':>8} "
+            f"{'chill MiB':>10} {'c MiB':>8}"
+        )
+        for row in rows:
+            c_ms = (
+                f"{row['c_ms']:10.2f}" if row["c_ms"] is not None else f"{'n/a':>10}"
+            )
+            ratio = (
+                f"{row['ratio']:8.2f}" if row["ratio"] is not None else f"{'n/a':>8}"
+            )
+            c_rss = (
+                format_rss(row["c_rss_kb"]) if row["c_rss_kb"] is not None else "n/a"
+            )
+            print(
+                f"{str(row['benchmark']):24} {row['chill_ms']:10.2f} {c_ms} "
+                f"{ratio} {format_rss(row['chill_rss_kb']):>10} {c_rss:>8}"
+            )
+
+    return regression_code
 
 
 if __name__ == "__main__":

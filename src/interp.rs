@@ -451,6 +451,15 @@ pub fn run_checked(
         process_steps += 1;
     }
     CURRENT_YIELDER.with(|slot| slot.set(std::ptr::null()));
+    if step_limit_reached && step_report_enabled() {
+        let state = scheduler.borrow();
+        eprintln!(
+            "step limit reached: {} process steps (ready={}, delayed={})",
+            process_steps,
+            state.ready.len(),
+            next_timed_deadline(&scheduler).is_some()
+        );
+    }
     let deadlocked = if step_limit_reached {
         false
     } else {
@@ -494,6 +503,12 @@ pub fn run_checked(
     }
 
     Ok(())
+}
+
+fn step_report_enabled() -> bool {
+    std::env::var("Z200C_STEP_REPORT")
+        .map(|value| value != "0")
+        .unwrap_or(false)
 }
 
 type CallUpdates = Vec<(Box<ir::AssignTarget>, Value)>;

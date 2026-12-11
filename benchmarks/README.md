@@ -14,6 +14,8 @@ Current families:
 | `allocation` | `ALLOCATE`/`TERMINATE` string allocation |
 | `concurrency-pipeline` | producer/consumer buffer throughput (CHILL-only) |
 | `float-loop` | floating-point arithmetic and branching |
+| `procedure-call` | recursive procedure calls and checked arithmetic |
+| `record-update` | structure arrays, field access, and aggregate checksums |
 
 Each benchmark directory contains:
 
@@ -27,7 +29,27 @@ Run comparisons with:
 
 ```sh
 scripts/bench_compare.py --runs 5
+scripts/bench_compare.py --format json --runs 5
 ```
+
+`--format json` emits one object per benchmark with `benchmark`, `chill_ms`,
+`c_ms`, `ratio`, `chill_rss_kb`, and `c_rss_kb`. Missing C references and
+unavailable samples are `null`.
+
+## Performance baselines
+
+Save a local baseline and check later runs against it:
+
+```sh
+scripts/bench_compare.py --runs 5 --save-baseline /tmp/z200c-baseline.json
+scripts/bench_compare.py --runs 5 --baseline /tmp/z200c-baseline.json
+scripts/bench_compare.py --runs 5 --baseline /tmp/z200c-baseline.json --max-regression 25
+```
+
+`--max-regression` defaults to 25%. The check exits non-zero when any shared
+benchmark's CHILL median exceeds the budget, and reports new or missing
+benchmarks without failing. Baselines are machine- and load-dependent; record
+them on the same host with the same `--runs` value.
 
 The harness:
 
