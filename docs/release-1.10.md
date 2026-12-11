@@ -18,6 +18,7 @@ This branch accumulates changes before the next release.
   baseline.
 - Tail-recursive procedures can now become loops; the stack-overflow test uses a
   non-tail recursion so it still exercises stack growth.
+- Duplicate `z_check_int` calls on already-checked values are folded.
 
 ## Accumulating
 

@@ -69,6 +69,7 @@ struct Generator<'a> {
     entry_handler: Option<String>,
     int_kinds: HashMap<String, crate::types::IntKind>,
     range_bounds: HashMap<String, (i64, i64)>,
+    checked_ints: HashSet<(String, i64, i64)>,
     result_kind: Option<crate::types::IntKind>,
 }
 
@@ -930,6 +931,7 @@ pub fn generate(
                     entry_handler: None,
                     int_kinds: HashMap::new(),
                     range_bounds: HashMap::new(),
+                    checked_ints: HashSet::new(),
                     result_kind: None,
                 };
                 let function = generator.procedure(proc_def, module)?;
@@ -1005,6 +1007,7 @@ pub fn generate(
                 entry_handler: None,
                 int_kinds: HashMap::new(),
                 range_bounds: HashMap::new(),
+                checked_ints: HashSet::new(),
                 result_kind: None,
             };
             let function = generator.moreta_method(id, proc_def, name)?;
@@ -1067,6 +1070,7 @@ pub fn generate(
             entry_handler: None,
             int_kinds: HashMap::new(),
             range_bounds: HashMap::new(),
+            checked_ints: HashSet::new(),
             result_kind: None,
         };
         let function = generator.process_function(*module, process, &sig)?;
@@ -1157,6 +1161,7 @@ pub fn generate(
             entry_handler: None,
             int_kinds: HashMap::new(),
             range_bounds: HashMap::new(),
+            checked_ints: HashSet::new(),
             result_kind: None,
         };
         let run = generator.module_run(module)?;
@@ -6385,11 +6390,16 @@ impl<'a> Generator<'a> {
         let Some((low, high)) = self.int_kind_bounds(kind) else {
             return Ok(value);
         };
+        if self.checked_ints.contains(&(value.repr.clone(), low, high)) {
+            return Ok(value);
+        }
         let checked = self.temp("int_check");
         self.inst(&format!(
             "{} = call i64 @z_check_int(i64 {}, i64 {}, i64 {})",
             checked, value.repr, low, high
         ));
+        self.checked_ints.insert((value.repr, low, high));
+        self.checked_ints.insert((checked.clone(), low, high));
         Ok(Value {
             repr: checked,
             ty: LlvmType::I64,

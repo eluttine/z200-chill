@@ -9,6 +9,7 @@
   procedures see substantially less per-call bookkeeping.
 - Tail-recursive procedures can now be optimized into loops; the stack-overflow
   regression uses a non-tail recursion to keep testing stack growth.
+- LLVM folds duplicate integer range checks on already-checked values.
 
 ## 1.9.0
 

@@ -8640,6 +8640,35 @@ END M;
 }
 
 #[test]
+fn llvm_avoids_redundant_integer_checks() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-int-checks",
+        "llvmintchecks",
+        r#"
+M: MODULE
+  DCL a INT INIT := 1;
+  DCL b INT;
+  b := (a + 2) MOD 1000;
+  ASSERT b = 3;
+  WRITELINE("int checks ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm());
+    let ir = std::fs::read_to_string(package.dir.join("target/z200c/llvmintchecks.ll")).unwrap();
+    assert!(
+        !ir.contains("@z_check_int(i64 %int_check_"),
+        "value must not be range-checked twice: {ir}"
+    );
+    let run = package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "int checks ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;
