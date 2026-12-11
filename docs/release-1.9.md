@@ -1,10 +1,10 @@
 # 1.9 development plan
 
+Status: **complete**. Release checklist: [release-1.9.0.md](release-1.9.0.md).
+
 Branch: `1.9-dev`
 
-Release focus: **diagnostics and benchmark tooling**.
-
-This branch accumulates changes before the next release.
+Release focus: **diagnostics, benchmark tooling, and DWARF variables**.
 
 ## Completed
 
@@ -30,15 +30,16 @@ This branch accumulates changes before the next release.
   - source line per declaration,
   - module-level globals via `DIGlobalVariableExpression`,
   - scalar procedure, process, and moreta parameters,
-  - single-dimension scalar array types.
+  - single-dimension scalar array types,
+  - full debug-info emission,
   - debug builds disable LTO because clang's LTO path crashes on some generated
     metadata.
 - Deadlock tests assert the detailed counts.
-- Documentation updates for the message and JSON output.
+- Documentation updates for diagnostics and tooling.
 
-## Accumulating
+## Remaining
 
-- More debug metadata: variable/type info.
+- DWARF records, text, powersets, and multidimensional arrays.
 - Further benchmark workload families.
 - Test-harness consolidation.
 - Post-1.0 semantic extensions.

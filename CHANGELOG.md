@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.9.0
+
+Release focus: diagnostics, benchmark tooling, and DWARF variables.
 
 ### Added
 
@@ -9,8 +11,6 @@
 - DWARF metadata for scalar procedure/process/moreta parameters.
 - DWARF array types for single-dimension scalar arrays (locals and globals).
 - Opt-in `Z200C_STEP_REPORT=1` diagnostics when the process step bound is hit.
-- Debug builds use full debug-info emission instead of line-tables-only.
-- Debug builds disable LTO automatically.
 - `benchmarks/procedure-call` workload for recursive procedure calls.
 - `benchmarks/record-update` workload for structure arrays and field access.
 - `--format json` machine-readable benchmark output.
@@ -20,6 +20,16 @@
 ### Changed
 
 - LLVM deadlock diagnostics report blocked-process and receiver counts.
+- Debug builds use full debug-info emission instead of line-tables-only.
+- Debug builds disable LTO automatically.
+
+### Known limitations
+
+- DWARF does not yet describe records, text, powersets, or multidimensional
+  arrays.
+- Parameters are described as variables, without `DW_AT_location` argument
+  indices.
+- Benchmark baselines are host- and load-dependent.
 
 ## 1.8.0
 
