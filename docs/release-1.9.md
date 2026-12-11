@@ -28,7 +28,8 @@ This branch accumulates changes before the next release.
   - basic types for `SHORT_INT`/`INT`/`LONG_INT`, `FLOAT`, and `BOOL`,
   - `DILocalVariable` plus `llvm.dbg.declare`,
   - source line per declaration,
-  - module-level globals via `DIGlobalVariableExpression`.
+  - module-level globals via `DIGlobalVariableExpression`,
+  - scalar procedure, process, and moreta parameters.
   - debug builds disable LTO because clang's LTO path crashes on some generated
     metadata.
 - Deadlock tests assert the detailed counts.

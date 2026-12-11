@@ -1909,6 +1909,15 @@ impl<'a> Generator<'a> {
             ));
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
             self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+            let debug_type = self
+                .check
+                .types
+                .get(&param.span)
+                .copied()
+                .unwrap_or_else(|| {
+                    resolve_mode(&param.mode, self.module_modes, module).unwrap_or(Type::IntLiteral)
+                });
+            self.debug_local(&symbol, &param.name, &debug_type, param.span);
             if *passing == Passing::Loc {
                 let pointer = self.temp("process_loc_ptr");
                 self.inst(&format!("{} = load ptr, ptr {}", pointer, field));
@@ -2076,6 +2085,16 @@ impl<'a> Generator<'a> {
             }
             let symbol = self.temp(&format!("{}_addr", ident(&param.name)));
             self.inst(&format!("{} = alloca {}", symbol, ty.text()));
+            let debug_type = self
+                .check
+                .types
+                .get(&param.span)
+                .copied()
+                .unwrap_or_else(|| {
+                    resolve_mode(&param.mode, self.module_modes, self.module)
+                        .unwrap_or(Type::IntLiteral)
+                });
+            self.debug_local(&symbol, &param.name, &debug_type, param.span);
             if is_owned_string(*ty) {
                 self.inst(&format!("store ptr @str_empty, ptr {}", symbol));
                 self.string_assign(&symbol, &format!("%arg_{}", ident(&param.name)));

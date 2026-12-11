@@ -21,7 +21,8 @@ and compilation work.
 - `!dbg` attachments on generated instructions,
 - `DILocalVariable` entries and `llvm.dbg.declare` for scalar local variables
   (`SHORT_INT`/`INT`/`LONG_INT`, `FLOAT`, `BOOL`),
-- `DIGlobalVariableExpression` entries for scalar module-level globals.
+- `DIGlobalVariableExpression` entries for scalar module-level globals,
+- `DILocalVariable` entries for scalar procedure, process, and moreta parameters.
 
 The compiler passes `-g` to `clang` when debug metadata is enabled. Link-time
 optimization is disabled automatically for debug builds; clang's LTO path is not
@@ -37,9 +38,10 @@ line table, subprogram names, and a scalar local variable.
 ## Variables
 
 Scalar declarations emit DWARF basic types. Procedure/process/task/moreta locals
-use `DILocalVariable` and `llvm.dbg.declare`; module-level globals use
-`DIGlobalVariableExpression` in the compile unit's `globals` list. Each entry
-records its declaration line and source file.
+and scalar parameters use `DILocalVariable` and `llvm.dbg.declare`; module-level
+globals use `DIGlobalVariableExpression` in the compile unit's `globals` list.
+Each entry records its declaration line and source file. Parameters are described
+as variables rather than with `DW_AT_location` argument indices.
 
 ## Current limitations
 

@@ -6,6 +6,7 @@
 
 - DWARF `DILocalVariable` metadata for scalar local declarations.
 - DWARF `DIGlobalVariableExpression` metadata for scalar module globals.
+- DWARF metadata for scalar procedure/process/moreta parameters.
 - Opt-in `Z200C_STEP_REPORT=1` diagnostics when the process step bound is hit.
 - Debug builds use full debug-info emission instead of line-tables-only.
 - Debug builds disable LTO automatically.
