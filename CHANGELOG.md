@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- DWARF structure types and member offsets for records whose fields are all
+  scalars, covering local and module-level record variables.
+
 ## 1.10.0
 
 Release focus: LLVM call overhead.

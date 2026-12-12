@@ -8548,11 +8548,14 @@ fn llvm_emits_debug_line_tables() {
         "llvmdebuglines",
         r#"
 M: MODULE
+  NEWMODE Cell = STRUCT (value INT, weight LONG_INT);
   DCL global_marker_value INT INIT := 5;
   DCL global_array_value ARRAY (1:4) INT;
+  DCL global_cell Cell;
   Probe: PROC () RETURNS (INT);
     DCL debug_marker_value INT INIT := 7;
     DCL debug_array_value ARRAY (1:4) LONG_INT;
+    DCL local_cell Cell;
     RETURN (debug_marker_value);
   END Probe;
   Add: PROC (left_marker INT, right_marker INT) RETURNS (INT);
@@ -8597,6 +8600,13 @@ END M;
     assert!(info.contains("global_array_value"), "readelf info: {info}");
     assert!(info.contains("DW_TAG_variable"), "readelf info: {info}");
     assert!(info.contains("DW_TAG_array_type"), "readelf info: {info}");
+    assert!(
+        info.contains("DW_TAG_structure_type"),
+        "readelf info: {info}"
+    );
+    assert!(info.contains("DW_TAG_member"), "readelf info: {info}");
+    assert!(info.contains("local_cell"), "readelf info: {info}");
+    assert!(info.contains("global_cell"), "readelf info: {info}");
 
     let run = package.run();
     assert_success(&run);

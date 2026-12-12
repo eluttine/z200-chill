@@ -30,7 +30,8 @@ silently skipped.
 - [x] LLVM scalar local-variable debug metadata.
 - [x] LLVM scalar module-global debug metadata.
 - [x] LLVM array debug metadata for single-dimension scalar arrays.
-- [ ] LLVM record/text/powerset and multidimensional array debug metadata.
+- [x] LLVM record debug metadata for all-scalar records.
+- [ ] LLVM nested-record, text, powerset, and multidimensional array debug metadata.
 - [ ] Debug metadata with LTO enabled (currently debug disables LTO).
 - [x] Automated performance benchmark suite beyond the reference baseline
       (see [benchmarks/README.md](benchmarks/README.md)).

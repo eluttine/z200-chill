@@ -492,6 +492,9 @@ pub fn generate(
     let mut struct_list = struct_ids.into_iter().collect::<Vec<_>>();
     struct_list.sort_by_key(|id| id.0);
     emit_struct_types(&mut out, modes, &struct_list)?;
+    if llvm_debug_enabled() {
+        emit_debug_struct_markers(&mut out, modes, &struct_list, source_map, profile);
+    }
     emit_struct_drop_functions(&mut out, modes, &struct_list)?;
     emit_moreta_types(&mut out, modes)?;
     emit_moreta_drop_functions(&mut out, modes)?;
@@ -721,6 +724,23 @@ pub fn generate(
                             .map(Ok)
                             .unwrap_or_else(|| resolve_mode(&var.mode, module_modes, *index));
                         if let Ok(resolved) = resolved {
+                            let struct_id = match resolved {
+                                Type::Struct(id) => Some(id.0),
+                                _ => None,
+                            };
+                            if let (Some(id), Some(file)) =
+                                (struct_id, source_map.get(var.span.source))
+                            {
+                                let (line, _) = crate::lexer::line_col(&file.text, var.span.start);
+                                out.push_str(&format!(
+                                    "; z200c-global-struct {} {} {} {}|{}\n",
+                                    global.symbol,
+                                    var.name,
+                                    id,
+                                    line,
+                                    file.path.display()
+                                ));
+                            }
                             let described = debug_scalar_type(&resolved, profile)
                                 .map(|(name, size, encoding)| (name, size, encoding, None))
                                 .or_else(|| match global.ty {
@@ -1355,6 +1375,54 @@ pub fn generate(
     Ok(out)
 }
 
+fn emit_debug_struct_markers(
+    out: &mut String,
+    modes: &ModeTable,
+    ids: &[crate::types::ModeId],
+    source_map: &SourceMap,
+    profile: crate::manifest::WidthProfile,
+) {
+    for id in ids {
+        let mode = modes.get(*id);
+        let mut fields = Vec::new();
+        let mut supported = true;
+        for field in &mode.fields {
+            if let Some((type_name, size, encoding)) = debug_scalar_type(&field.ty, profile) {
+                fields.push(format!(
+                    "{}:{}:{}:{}",
+                    field.name, type_name, size, encoding
+                ));
+            } else {
+                supported = false;
+                break;
+            }
+        }
+        if !supported || fields.is_empty() {
+            continue;
+        }
+        let (line, path) = match mode.span {
+            Some(span) => source_map
+                .get(span.source)
+                .map(|file| {
+                    (
+                        crate::lexer::line_col(&file.text, span.start).0,
+                        file.path.display().to_string(),
+                    )
+                })
+                .unwrap_or((0, "unknown.ch".to_owned())),
+            None => (0, "unknown.ch".to_owned()),
+        };
+        out.push_str(&format!(
+            "; z200c-struct {} {} {}|{} {}\n",
+            id.0,
+            mode.name,
+            line,
+            path,
+            fields.join(",")
+        ));
+    }
+}
+
 fn llvm_debug_enabled() -> bool {
     std::env::var("Z200C_LLVM_DEBUG")
         .map(|value| value != "0")
@@ -1539,6 +1607,134 @@ fn debug_array_type(
     id
 }
 
+type DebugStructField = (String, String, u16, String);
+type DebugStructDef = (String, i64, String, Vec<DebugStructField>);
+
+fn debug_struct_marker(line: &str) -> Option<(usize, DebugStructDef)> {
+    let rest = line.trim().strip_prefix("; z200c-struct ")?;
+    let mut parts = rest.split_whitespace();
+    let id = parts.next()?.parse().ok()?;
+    let name = parts.next()?.to_owned();
+    let location = parts.next()?;
+    let (line_number, path) = location.split_once('|')?;
+    let fields_text = parts.next()?;
+    let mut fields = Vec::new();
+    for field in fields_text.split(',') {
+        let mut pieces = field.split(':');
+        fields.push((
+            pieces.next()?.to_owned(),
+            pieces.next()?.to_owned(),
+            pieces.next()?.parse().ok()?,
+            pieces.next()?.to_owned(),
+        ));
+    }
+    Some((
+        id,
+        (name, line_number.parse().ok()?, path.to_owned(), fields),
+    ))
+}
+
+fn debug_struct_layout(fields: &[DebugStructField]) -> (u64, Vec<u64>) {
+    let mut offset = 0u64;
+    let mut max_align = 1u64;
+    let mut offsets = Vec::with_capacity(fields.len());
+    for (_, _, size, _) in fields {
+        let bytes = u64::from(*size) / 8;
+        let bytes = bytes.max(1);
+        offset = offset.div_ceil(bytes) * bytes;
+        offsets.push(offset * 8);
+        offset += bytes;
+        max_align = max_align.max(bytes);
+    }
+    let total = offset.div_ceil(max_align) * max_align;
+    (total * 8, offsets)
+}
+
+fn debug_struct_type(
+    metadata: &mut Vec<String>,
+    dbg_types: &mut HashMap<(String, u16, String), usize>,
+    dbg_struct_types: &mut HashMap<usize, usize>,
+    struct_defs: &HashMap<usize, DebugStructDef>,
+    file_ids: &mut HashMap<String, usize>,
+    id: usize,
+) -> Option<usize> {
+    if let Some(type_id) = dbg_struct_types.get(&id) {
+        return Some(*type_id);
+    }
+    let (name, line, path, fields) = struct_defs.get(&id)?;
+    let file_id = if let Some(file_id) = file_ids.get(path) {
+        *file_id
+    } else {
+        let file_id = metadata.len();
+        let (directory, filename) = debug_split_path(path);
+        metadata.push(format!(
+            "!{file_id} = !DIFile(filename: \"{}\", directory: \"{}\")",
+            debug_escape(&filename),
+            debug_escape(&directory)
+        ));
+        file_ids.insert(path.clone(), file_id);
+        file_id
+    };
+    let (size, offsets) = debug_struct_layout(fields);
+    let mut members = Vec::with_capacity(fields.len());
+    for ((field_name, type_name, field_size, encoding), offset) in fields.iter().zip(&offsets) {
+        let base = debug_basic_type(metadata, dbg_types, type_name, *field_size, encoding);
+        let member = metadata.len();
+        metadata.push(format!(
+            "!{member} = !DIDerivedType(tag: DW_TAG_member, name: \"{}\", file: !{}, line: {}, baseType: !{}, size: {}, offset: {}, flags: DIFlagPublic)",
+            debug_escape(field_name),
+            file_id,
+            line,
+            base,
+            field_size,
+            offset
+        ));
+        members.push(member);
+    }
+    let elements = metadata.len();
+    metadata.push(format!(
+        "!{elements} = !{{{}}}",
+        members
+            .iter()
+            .map(|id| format!("!{id}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    let type_id = metadata.len();
+    metadata.push(format!(
+        "!{type_id} = !DICompositeType(tag: DW_TAG_structure_type, name: \"{}\", file: !{}, line: {}, size: {}, elements: !{}, flags: DIFlagPublic)",
+        debug_escape(name),
+        file_id,
+        line,
+        size,
+        elements
+    ));
+    dbg_struct_types.insert(id, type_id);
+    Some(type_id)
+}
+
+fn debug_var_struct_marker(line: &str) -> Option<(String, String, usize, i64)> {
+    let rest = line.trim().strip_prefix("; z200c-var-struct ")?;
+    let mut parts = rest.split_whitespace();
+    Some((
+        parts.next()?.to_owned(),
+        parts.next()?.to_owned(),
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ))
+}
+
+fn debug_global_struct_marker(line: &str) -> Option<(String, String, usize, i64, String)> {
+    let rest = line.trim().strip_prefix("; z200c-global-struct ")?;
+    let mut parts = rest.split_whitespace();
+    let symbol = parts.next()?.to_owned();
+    let name = parts.next()?.to_owned();
+    let id = parts.next()?.parse().ok()?;
+    let location = parts.next()?;
+    let (line_number, path) = location.split_once('|')?;
+    Some((symbol, name, id, line_number.parse().ok()?, path.to_owned()))
+}
+
 fn debug_var_marker(line: &str) -> Option<(String, String, String, u16, String, i64)> {
     let rest = line.trim().strip_prefix("; z200c-var ")?;
     let mut parts = rest.split_whitespace();
@@ -1587,6 +1783,12 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
         return out.to_owned();
     }
 
+    let mut struct_defs: HashMap<usize, DebugStructDef> = HashMap::new();
+    for line in &lines {
+        if let Some((id, definition)) = debug_struct_marker(line) {
+            struct_defs.insert(id, definition);
+        }
+    }
     let mut all_paths = Vec::new();
     for (start, end) in &functions {
         for line in &lines[*start..=*end] {
@@ -1595,6 +1797,11 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
                     all_paths.push(path);
                 }
             }
+        }
+    }
+    for (_, _, path, _) in struct_defs.values() {
+        if !all_paths.iter().any(|existing| existing == path) {
+            all_paths.push(path.clone());
         }
     }
     if all_paths.is_empty() {
@@ -1689,9 +1896,57 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
 
     let mut dbg_types: HashMap<(String, u16, String), usize> = HashMap::new();
     let mut dbg_array_types: HashMap<(String, u16, String, usize), usize> = HashMap::new();
+    let mut dbg_struct_types: HashMap<usize, usize> = HashMap::new();
     let mut global_expressions = Vec::new();
     let mut output_lines: Vec<String> = Vec::with_capacity(lines.len());
     for (line_index, line) in lines.iter().enumerate() {
+        if let Some((symbol, name, id, line_number, path)) = debug_global_struct_marker(line) {
+            let Some(type_id) = debug_struct_type(
+                &mut metadata,
+                &mut dbg_types,
+                &mut dbg_struct_types,
+                &struct_defs,
+                &mut file_ids,
+                id,
+            ) else {
+                continue;
+            };
+            let file_id = if let Some(file_id) = file_ids.get(&path) {
+                *file_id
+            } else {
+                let file_id = metadata.len();
+                let (directory, filename) = debug_split_path(&path);
+                metadata.push(format!(
+                    "!{file_id} = !DIFile(filename: \"{}\", directory: \"{}\")",
+                    debug_escape(&filename),
+                    debug_escape(&directory)
+                ));
+                file_ids.insert(path.clone(), file_id);
+                file_id
+            };
+            let variable = metadata.len();
+            metadata.push(format!(
+                "!{variable} = distinct !DIGlobalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{}, isLocal: false, isDefinition: true)",
+                debug_escape(&name),
+                file_id,
+                file_id,
+                type_id
+            ));
+            let expression = metadata.len();
+            metadata.push(format!(
+                "!{expression} = !DIGlobalVariableExpression(var: !{variable}, expr: !DIExpression())"
+            ));
+            global_expressions.push(expression);
+            let needle = format!("{symbol} = ");
+            if let Some(global_line) = output_lines
+                .iter_mut()
+                .rev()
+                .find(|line| line.starts_with(&needle))
+            {
+                global_line.push_str(&format!(", !dbg !{expression}"));
+            }
+            continue;
+        }
         if let Some((symbol, name, type_name, size, encoding, length, line_number, path)) =
             debug_global_array_marker(line)
         {
@@ -1798,6 +2053,29 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
         }
         if line_index == function.end {
             output_lines.push(line.clone());
+            continue;
+        }
+        if let Some((symbol, name, id, line_number)) = debug_var_struct_marker(line) {
+            if let Some(type_id) = debug_struct_type(
+                &mut metadata,
+                &mut dbg_types,
+                &mut dbg_struct_types,
+                &struct_defs,
+                &mut file_ids,
+                id,
+            ) {
+                let variable = metadata.len();
+                metadata.push(format!(
+                    "!{variable} = !DILocalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{type_id})",
+                    debug_escape(&name),
+                    function.subprogram,
+                    file_ids[&function.file]
+                ));
+                output_lines.push(format!(
+                    "  call void @llvm.dbg.declare(metadata ptr {symbol}, metadata !{variable}, metadata !DIExpression()), !dbg !{}",
+                    function.current_location
+                ));
+            }
             continue;
         }
         if let Some((symbol, name, type_name, size, encoding, length, line_number)) =
@@ -5664,6 +5942,11 @@ impl<'a> Generator<'a> {
                     symbol, name, type_name, size, encoding, length, line
                 ));
             }
+        } else if let LlvmType::Struct(id) = llvm_ty {
+            self.entry_allocas.push_str(&format!(
+                "  ; z200c-var-struct {} {} {} {}\n",
+                symbol, name, id.0, line
+            ));
         }
     }
 

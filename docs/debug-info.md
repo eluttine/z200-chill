@@ -23,7 +23,9 @@ and compilation work.
   (`SHORT_INT`/`INT`/`LONG_INT`, `FLOAT`, `BOOL`),
 - `DIGlobalVariableExpression` entries for scalar module-level globals,
 - `DILocalVariable` entries for scalar procedure, process, and moreta parameters,
-- `DICompositeType` array types for single-dimension arrays of scalar elements.
+- `DICompositeType` array types for single-dimension arrays of scalar elements,
+- `DICompositeType` structure types with `DIDerivedType` members for records whose
+  fields are all scalars.
 
 The compiler passes `-g` to `clang` when debug metadata is enabled. Link-time
 optimization is disabled automatically for debug builds; clang's LTO path is not
@@ -46,9 +48,10 @@ as variables rather than with `DW_AT_location` argument indices.
 
 ## Current limitations
 
-- Variable metadata covers scalar locals/globals/parameters and single-dimension
-  arrays of scalar elements. Records, text, powersets, and multidimensional
-  arrays are not yet described.
+- Variable metadata covers scalar locals/globals/parameters, single-dimension
+  scalar arrays, and records with all-scalar fields. Records with nested
+  aggregates, arrays of records, text, powersets, and multidimensional arrays are
+  not yet described.
 - Subprogram names are derived from generated LLVM symbols (`module_0`, process,
   moreta, task, and procedure names), not full CHILL source names.
 - Multiple source files are represented through lexical-block file scopes.
