@@ -1982,7 +1982,7 @@ fn debug_global_opaque_marker(line: &str) -> Option<(String, String, String, i64
     ))
 }
 
-/// Byte sizes of the runtime-backed record layouts in `runtime/z200rt.c`.
+/// Byte sizes of the runtime-backed record layouts in `runtime/z200rt.h`.
 /// Keep in sync with the `%Z*` type definitions emitted above.
 fn debug_opaque_size(type_name: &str) -> Option<u64> {
     match type_name {
@@ -1998,20 +1998,245 @@ fn debug_opaque_size(type_name: &str) -> Option<u64> {
     }
 }
 
+enum DebugMemberType {
+    Basic(&'static str, u16, &'static str),
+    Opaque(&'static str),
+}
+
+struct DebugMember {
+    name: &'static str,
+    ty: DebugMemberType,
+    offset: u64,
+}
+
+fn debug_opaque_members(type_name: &str) -> Vec<DebugMember> {
+    use DebugMemberType::{Basic, Opaque};
+    let ptr = || Basic("PTR", 64, "address");
+    match type_name {
+        "POWERSET" => vec![
+            DebugMember {
+                name: "items",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "len",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 64,
+            },
+        ],
+        "ACCESS" => vec![
+            DebugMember {
+                name: "path",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "connected",
+                ty: Basic("INT", 32, "signed"),
+                offset: 64,
+            },
+            DebugMember {
+                name: "usage",
+                ty: Basic("INT", 32, "signed"),
+                offset: 96,
+            },
+            DebugMember {
+                name: "indexed",
+                ty: Basic("INT", 32, "signed"),
+                offset: 128,
+            },
+            DebugMember {
+                name: "position",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 192,
+            },
+            DebugMember {
+                name: "out_of_file",
+                ty: Basic("INT", 32, "signed"),
+                offset: 256,
+            },
+            DebugMember {
+                name: "association",
+                ty: ptr(),
+                offset: 320,
+            },
+        ],
+        "TEXT" => vec![
+            DebugMember {
+                name: "record",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "record_alias",
+                ty: ptr(),
+                offset: 64,
+            },
+            DebugMember {
+                name: "len",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 128,
+            },
+            DebugMember {
+                name: "index",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 192,
+            },
+            DebugMember {
+                name: "embedded_access",
+                ty: Opaque("ACCESS"),
+                offset: 256,
+            },
+            DebugMember {
+                name: "access",
+                ty: ptr(),
+                offset: 640,
+            },
+        ],
+        "ASSOCIATION" => vec![
+            DebugMember {
+                name: "path",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "associated",
+                ty: Basic("INT", 32, "signed"),
+                offset: 64,
+            },
+            DebugMember {
+                name: "existing",
+                ty: Basic("INT", 32, "signed"),
+                offset: 96,
+            },
+            DebugMember {
+                name: "indexable",
+                ty: Basic("INT", 32, "signed"),
+                offset: 128,
+            },
+        ],
+        "BUFFER" => vec![
+            DebugMember {
+                name: "head",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "tail",
+                ty: ptr(),
+                offset: 64,
+            },
+            DebugMember {
+                name: "capacity",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 128,
+            },
+            DebugMember {
+                name: "count",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 192,
+            },
+            DebugMember {
+                name: "receivers",
+                ty: ptr(),
+                offset: 256,
+            },
+            DebugMember {
+                name: "senders",
+                ty: ptr(),
+                offset: 320,
+            },
+        ],
+        "EVENT" => vec![
+            DebugMember {
+                name: "waiters",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "length",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 64,
+            },
+            DebugMember {
+                name: "count",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 128,
+            },
+        ],
+        "SLICE" => vec![
+            DebugMember {
+                name: "data",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "len",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 64,
+            },
+            DebugMember {
+                name: "low",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 128,
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
 fn debug_opaque_type_id(
     metadata: &mut Vec<String>,
+    dbg_types: &mut HashMap<(String, u16, String), usize>,
     opaque_types: &mut HashMap<String, usize>,
     type_name: &str,
 ) -> usize {
     if let Some(type_id) = opaque_types.get(type_name) {
         return *type_id;
     }
+    let mut members = Vec::new();
+    for member in debug_opaque_members(type_name) {
+        let (base, size) = match member.ty {
+            DebugMemberType::Basic(name, size, encoding) => (
+                debug_basic_type(metadata, dbg_types, name, size, encoding),
+                u64::from(size),
+            ),
+            DebugMemberType::Opaque(name) => (
+                debug_opaque_type_id(metadata, dbg_types, opaque_types, name),
+                debug_opaque_size(name).unwrap_or(0),
+            ),
+        };
+        let member_id = metadata.len();
+        metadata.push(format!(
+            "!{member_id} = !DIDerivedType(tag: DW_TAG_member, name: \"{}\", baseType: !{}, size: {}, offset: {}, flags: DIFlagPublic)",
+            debug_escape(member.name),
+            base,
+            size,
+            member.offset
+        ));
+        members.push(member_id);
+    }
+    let elements = if members.is_empty() {
+        String::new()
+    } else {
+        let elements_id = metadata.len();
+        metadata.push(format!(
+            "!{elements_id} = !{{{}}}",
+            members
+                .iter()
+                .map(|id| format!("!{id}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        format!("elements: !{elements_id}, ")
+    };
     let type_id = metadata.len();
     let size = debug_opaque_size(type_name)
         .map(|size| format!("size: {size}, "))
         .unwrap_or_default();
     metadata.push(format!(
-        "!{type_id} = !DICompositeType(tag: DW_TAG_structure_type, name: \"{}\", {size}flags: DIFlagPublic)",
+        "!{type_id} = !DICompositeType(tag: DW_TAG_structure_type, name: \"{}\", {size}{elements}flags: DIFlagPublic)",
         debug_escape(type_name)
     ));
     opaque_types.insert(type_name.to_owned(), type_id);
@@ -2153,6 +2378,7 @@ fn debug_encoding(encoding: &str) -> &'static str {
     match encoding {
         "float" => "DW_ATE_float",
         "unsigned" => "DW_ATE_unsigned",
+        "address" => "DW_ATE_address",
         _ => "DW_ATE_signed",
     }
 }
@@ -2364,7 +2590,12 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
         }
         if let Some((symbol, name, type_name, line_number, path)) = debug_global_opaque_marker(line)
         {
-            let type_id = debug_opaque_type_id(&mut metadata, &mut dbg_opaque_types, &type_name);
+            let type_id = debug_opaque_type_id(
+                &mut metadata,
+                &mut dbg_types,
+                &mut dbg_opaque_types,
+                &type_name,
+            );
             let file_id = if let Some(file_id) = file_ids.get(&path) {
                 *file_id
             } else {
@@ -2639,7 +2870,12 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
             continue;
         }
         if let Some((symbol, name, type_name, line_number)) = debug_var_opaque_marker(line) {
-            let type_id = debug_opaque_type_id(&mut metadata, &mut dbg_opaque_types, &type_name);
+            let type_id = debug_opaque_type_id(
+                &mut metadata,
+                &mut dbg_types,
+                &mut dbg_opaque_types,
+                &type_name,
+            );
             let variable = metadata.len();
             metadata.push(format!(
                 "!{variable} = !DILocalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{type_id})",

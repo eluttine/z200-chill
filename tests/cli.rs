@@ -8629,6 +8629,9 @@ END M;
     assert!(info.contains("global_point_grid"), "readelf info: {info}");
     assert!(info.contains("POWERSET"), "readelf info: {info}");
     assert!(info.contains("TEXT"), "readelf info: {info}");
+    assert!(info.contains("record_alias"), "readelf info: {info}");
+    assert!(info.contains("embedded_access"), "readelf info: {info}");
+    assert!(info.contains("items"), "readelf info: {info}");
 
     let run = package.run();
     assert_success(&run);

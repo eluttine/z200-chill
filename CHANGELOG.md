@@ -6,8 +6,8 @@
 
 - DWARF multidimensional array types with one subrange per dimension, for scalar
   and record elements.
-- Byte sizes for named opaque runtime types (text, powerset, association, access,
-  event, buffer, bits, slice).
+- Byte sizes and member layouts for named runtime types (text, powerset,
+  association, access, event, buffer, slice).
 - `benchmarks/matrix-transpose` for strided multidimensional access.
 
 ### Changed
