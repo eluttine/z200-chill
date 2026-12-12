@@ -8438,14 +8438,17 @@ fn llvm_reports_process_stack_overflow() {
         "llvmstackoverflow",
         r#"
 M: MODULE
-  Recurse: PROC (n INT);
+  Recurse: PROC (n INT) RETURNS (INT);
     DCL pad ARRAY (1:64) INT;
+    DCL child INT;
     pad(1) := n;
-    Recurse(n + 1);
+    child := Recurse(n + 1);
+    RETURN (child + pad(1));
   END Recurse;
 
   P: PROCESS ();
-    Recurse(0);
+    DCL ignored INT;
+    ignored := Recurse(0);
   END P;
 
   START P();
@@ -8598,6 +8601,71 @@ END M;
     let run = package.run();
     assert_success(&run);
     assert_eq!(String::from_utf8_lossy(&run.stdout), "debug lines ok\n");
+}
+
+#[test]
+fn llvm_strips_unused_bookkeeping() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-cleanup-strip",
+        "llvmcleanupstrip",
+        r#"
+M: MODULE
+  Fib: PROC (x INT) RETURNS (INT);
+    IF x < 2 THEN
+      RETURN (x);
+    FI;
+    RETURN (Fib(x - 1) + Fib(x - 2));
+  END Fib;
+  ASSERT Fib(10) = 55;
+  WRITELINE("cleanup strip ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm());
+    let ir = std::fs::read_to_string(package.dir.join("target/z200c/llvmcleanupstrip.ll")).unwrap();
+    assert!(
+        !ir.contains("call ptr @z_cleanup_mark"),
+        "scalar-only program should not fence cleanups: {ir}"
+    );
+    assert!(
+        !ir.contains("call ptr @z_handler_current"),
+        "scalar-only program should not save handlers: {ir}"
+    );
+    let run = package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "cleanup strip ok\n");
+}
+
+#[test]
+fn llvm_avoids_redundant_integer_checks() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-int-checks",
+        "llvmintchecks",
+        r#"
+M: MODULE
+  DCL a INT INIT := 1;
+  DCL b INT;
+  b := (a + 2) MOD 1000;
+  ASSERT b = 3;
+  WRITELINE("int checks ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm());
+    let ir = std::fs::read_to_string(package.dir.join("target/z200c/llvmintchecks.ll")).unwrap();
+    assert!(
+        !ir.contains("@z_check_int(i64 %int_check_"),
+        "value must not be range-checked twice: {ir}"
+    );
+    let run = package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "int checks ok\n");
 }
 
 #[test]

@@ -69,6 +69,7 @@ struct Generator<'a> {
     entry_handler: Option<String>,
     int_kinds: HashMap<String, crate::types::IntKind>,
     range_bounds: HashMap<String, (i64, i64)>,
+    checked_ints: HashSet<(String, i64, i64)>,
     result_kind: Option<crate::types::IntKind>,
 }
 
@@ -930,6 +931,7 @@ pub fn generate(
                     entry_handler: None,
                     int_kinds: HashMap::new(),
                     range_bounds: HashMap::new(),
+                    checked_ints: HashSet::new(),
                     result_kind: None,
                 };
                 let function = generator.procedure(proc_def, module)?;
@@ -1005,6 +1007,7 @@ pub fn generate(
                 entry_handler: None,
                 int_kinds: HashMap::new(),
                 range_bounds: HashMap::new(),
+                checked_ints: HashSet::new(),
                 result_kind: None,
             };
             let function = generator.moreta_method(id, proc_def, name)?;
@@ -1067,6 +1070,7 @@ pub fn generate(
             entry_handler: None,
             int_kinds: HashMap::new(),
             range_bounds: HashMap::new(),
+            checked_ints: HashSet::new(),
             result_kind: None,
         };
         let function = generator.process_function(*module, process, &sig)?;
@@ -1157,6 +1161,7 @@ pub fn generate(
             entry_handler: None,
             int_kinds: HashMap::new(),
             range_bounds: HashMap::new(),
+            checked_ints: HashSet::new(),
             result_kind: None,
         };
         let run = generator.module_run(module)?;
@@ -6385,11 +6390,16 @@ impl<'a> Generator<'a> {
         let Some((low, high)) = self.int_kind_bounds(kind) else {
             return Ok(value);
         };
+        if self.checked_ints.contains(&(value.repr.clone(), low, high)) {
+            return Ok(value);
+        }
         let checked = self.temp("int_check");
         self.inst(&format!(
             "{} = call i64 @z_check_int(i64 {}, i64 {}, i64 {})",
             checked, value.repr, low, high
         ));
+        self.checked_ints.insert((value.repr, low, high));
+        self.checked_ints.insert((checked.clone(), low, high));
         Ok(Value {
             repr: checked,
             ty: LlvmType::I64,
@@ -6587,17 +6597,52 @@ impl<'a> Generator<'a> {
     }
 
     fn take_body(&mut self) -> String {
-        if self.entry_allocas.is_empty() {
-            return std::mem::take(&mut self.body);
-        }
-        let allocas = std::mem::take(&mut self.entry_allocas);
-        let body = std::mem::take(&mut self.body);
-        if let Some(position) = body.find("entry:\n") {
-            let split = position + "entry:\n".len();
-            format!("{}{}{}", &body[..split], allocas, &body[split..])
+        let body = if self.entry_allocas.is_empty() {
+            std::mem::take(&mut self.body)
         } else {
-            body
+            let allocas = std::mem::take(&mut self.entry_allocas);
+            let body = std::mem::take(&mut self.body);
+            if let Some(position) = body.find("entry:\n") {
+                let split = position + "entry:\n".len();
+                format!("{}{}{}", &body[..split], allocas, &body[split..])
+            } else {
+                body
+            }
+        };
+        self.strip_unused_bookkeeping(body)
+    }
+
+    /// Drop bookkeeping that cannot have an effect in this function.
+    ///
+    /// Cleanup fences are only needed when the function pushes cleanup entries
+    /// or installs a handler (whose cleanup mark is passed to
+    /// `z_handler_init`). Handler save/restore is only needed when the function
+    /// installs a handler; a function that never changes the handler stack
+    /// leaves it exactly as it found it.
+    fn strip_unused_bookkeeping(&self, body: String) -> String {
+        let has_cleanups = body.contains("z_cleanup_push");
+        let has_handler = body.contains("z_handler_init");
+        if has_cleanups && has_handler {
+            return body;
         }
+        let strip_cleanups = !has_cleanups && !has_handler;
+        let mut out = String::with_capacity(body.len());
+        for line in body.lines() {
+            if strip_cleanups
+                && (line.contains("@z_cleanup_mark()") || line.contains("@z_cleanup_run(ptr "))
+            {
+                continue;
+            }
+            if !has_handler
+                && (line.contains("call ptr @z_handler_current()")
+                    || line.contains("call void @z_handler_set(ptr "))
+            {
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
     }
 
     fn br(&mut self, label: &str) {
