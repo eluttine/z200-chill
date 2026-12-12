@@ -220,7 +220,7 @@ declare ptr @z_text_view(ptr)
 declare void @z_text_assign(ptr, ptr, i64)
 declare void @z_text_assign_slot(ptr, ptr)
 declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)
-declare i32 @setjmp(ptr) returns_twice
+declare i32 @_setjmp(ptr) returns_twice
 declare void @z_throw(ptr) noreturn
 declare ptr @z_exception_current()
 declare i64 @z_handler_size()
@@ -3858,7 +3858,7 @@ impl<'a> Generator<'a> {
         let env = self.temp("handler_env");
         self.inst(&format!("{} = call ptr @z_handler_env(ptr {})", env, state));
         let setjmp = self.temp("handler_setjmp");
-        self.inst(&format!("{} = call i32 @setjmp(ptr {})", setjmp, env));
+        self.inst(&format!("{} = call i32 @_setjmp(ptr {})", setjmp, env));
         let failed = self.temp("handler_failed");
         self.inst(&format!("{} = icmp ne i32 {}, 0", failed, setjmp));
 
@@ -4033,7 +4033,7 @@ impl<'a> Generator<'a> {
         let env = self.temp("timing_env");
         self.inst(&format!("{} = call ptr @z_handler_env(ptr {})", env, state));
         let setjmp = self.temp("timing_setjmp");
-        self.inst(&format!("{} = call i32 @setjmp(ptr {})", setjmp, env));
+        self.inst(&format!("{} = call i32 @_setjmp(ptr {})", setjmp, env));
         let failed = self.temp("timing_failed");
         self.inst(&format!("{} = icmp ne i32 {}, 0", failed, setjmp));
         let caught = self.new_label("timing_caught");

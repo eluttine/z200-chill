@@ -8710,6 +8710,40 @@ END M;
 }
 
 #[test]
+fn llvm_uses_synchronous_setjmp() {
+    if !llvm_compiler_available() {
+        return;
+    }
+    let package = Package::new(
+        "z200c-llvm-setjmp",
+        "llvmsetjmp",
+        r#"
+M: MODULE
+  DCL count INT INIT := 0;
+  BEGIN
+    CAUSE probe;
+  END
+  ON (probe):
+    count := count + 1;
+  END;
+  ASSERT count = 1;
+  WRITELINE("setjmp ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_llvm());
+    let ir = std::fs::read_to_string(package.dir.join("target/z200c/llvmsetjmp.ll")).unwrap();
+    assert!(ir.contains("@_setjmp("), "IR: {ir}");
+    assert!(
+        !ir.contains("@setjmp("),
+        "signal-mask-saving setjmp should not be used: {ir}"
+    );
+    let run = package.run();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "setjmp ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     if !llvm_compiler_available() {
         return;

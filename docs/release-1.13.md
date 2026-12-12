@@ -12,6 +12,8 @@ This branch accumulates changes before the next release.
   - Local ratio is roughly 17x, exposing handler setup cost.
 - Moreta debug layouts for module, region, and task modes with scalar or
   supported record components.
+- Exception handlers use `_setjmp`; `exception-handling` improves from ~17x to
+  ~1.2x C.
 
 ## Accumulating
 

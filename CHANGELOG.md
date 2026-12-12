@@ -9,6 +9,12 @@
 - DWARF structure types and members for moreta module, region, and task modes
   whose components are scalars or supported records.
 
+### Changed
+
+- LLVM exception handlers use `_setjmp` instead of `setjmp`, avoiding a signal-mask
+  syscall per handled action. The exception benchmark improves from roughly 17x
+  to roughly 1.2x C.
+
 ## 1.12.0
 
 Release focus: DWARF arrays and runtime types.
