@@ -6,6 +6,8 @@
 
 - DWARF multidimensional array types with one subrange per dimension, for scalar
   and record elements.
+- Byte sizes for named opaque runtime types (text, powerset, association, access,
+  event, buffer, bits, slice).
 
 ## 1.11.0
 

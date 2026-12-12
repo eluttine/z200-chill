@@ -1982,6 +1982,22 @@ fn debug_global_opaque_marker(line: &str) -> Option<(String, String, String, i64
     ))
 }
 
+/// Byte sizes of the runtime-backed record layouts in `runtime/z200rt.c`.
+/// Keep in sync with the `%Z*` type definitions emitted above.
+fn debug_opaque_size(type_name: &str) -> Option<u64> {
+    match type_name {
+        "TEXT" => Some(88 * 8),
+        "POWERSET" => Some(16 * 8),
+        "ASSOCIATION" => Some(24 * 8),
+        "ACCESS" => Some(48 * 8),
+        "EVENT" => Some(24 * 8),
+        "BUFFER" => Some(48 * 8),
+        "BITS" => Some(8 * 8),
+        "SLICE" => Some(24 * 8),
+        _ => None,
+    }
+}
+
 fn debug_opaque_type_id(
     metadata: &mut Vec<String>,
     opaque_types: &mut HashMap<String, usize>,
@@ -1991,8 +2007,11 @@ fn debug_opaque_type_id(
         return *type_id;
     }
     let type_id = metadata.len();
+    let size = debug_opaque_size(type_name)
+        .map(|size| format!("size: {size}, "))
+        .unwrap_or_default();
     metadata.push(format!(
-        "!{type_id} = !DICompositeType(tag: DW_TAG_structure_type, name: \"{}\", flags: DIFlagPublic)",
+        "!{type_id} = !DICompositeType(tag: DW_TAG_structure_type, name: \"{}\", {size}flags: DIFlagPublic)",
         debug_escape(type_name)
     ));
     opaque_types.insert(type_name.to_owned(), type_id);

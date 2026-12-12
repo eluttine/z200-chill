@@ -55,7 +55,8 @@ as variables rather than with `DW_AT_location` argument indices.
   records (including multidimensional arrays), records with scalar or
   nested-record fields, and named opaque types for text, powersets, associations,
   access, events, buffers, bits, slices, and moreta values. Opaque types have no
-  members or size yet.
+  members yet; known runtime layouts carry a byte size, while moreta values
+  remain unsized.
 - Subprogram names are derived from generated LLVM symbols (`module_0`, process,
   moreta, task, and procedure names), not full CHILL source names.
 - Multiple source files are represented through lexical-block file scopes.

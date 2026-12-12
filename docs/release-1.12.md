@@ -13,6 +13,7 @@ This branch accumulates changes before the next release.
   - Scalar and record element types.
   - Local and module-global multidimensional arrays.
 - Debug regression covers scalar and record multidimensional arrays.
+- Byte sizes for named opaque runtime types.
 
 ## Accumulating
 
