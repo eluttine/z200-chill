@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- DWARF multidimensional array types with one subrange per dimension, for scalar
+  and record elements.
+
 ## 1.11.0
 
 Release focus: DWARF records and benchmark breadth.

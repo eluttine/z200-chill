@@ -8556,6 +8556,8 @@ M: MODULE
   DCL global_cell Cell;
   DCL global_box Boxed;
   DCL global_cell_array ARRAY (1:4) Cell;
+  DCL global_grid ARRAY (1:2, 1:3) LONG_INT;
+  DCL global_point_grid ARRAY (1:2, 1:2) Cell;
   DCL text_value TEXT(16);
   DCL set_value POWERSET CHAR;
   Probe: PROC () RETURNS (INT);
@@ -8564,6 +8566,7 @@ M: MODULE
     DCL local_cell Cell;
     DCL local_box Boxed;
     DCL local_cell_array ARRAY (1:4) Cell;
+    DCL local_grid ARRAY (1:2, 1:3) LONG_INT;
     RETURN (debug_marker_value);
   END Probe;
   Add: PROC (left_marker INT, right_marker INT) RETURNS (INT);
@@ -8621,6 +8624,9 @@ END M;
     assert!(info.contains("Point"), "readelf info: {info}");
     assert!(info.contains("global_cell_array"), "readelf info: {info}");
     assert!(info.contains("local_cell_array"), "readelf info: {info}");
+    assert!(info.contains("global_grid"), "readelf info: {info}");
+    assert!(info.contains("local_grid"), "readelf info: {info}");
+    assert!(info.contains("global_point_grid"), "readelf info: {info}");
     assert!(info.contains("POWERSET"), "readelf info: {info}");
     assert!(info.contains("TEXT"), "readelf info: {info}");
 
