@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.13.0
+
+Release focus: exception overhead and moreta debug layouts.
+
+### Added
+
+- `exception-handling` now has a C `setjmp`/`longjmp` reference for handler
+  overhead comparison.
+- DWARF structure types and members for moreta module, region, and task modes
+  whose components are scalars or supported records.
+
+### Changed
+
+- LLVM exception handlers use `_setjmp` instead of `setjmp`, avoiding a signal-mask
+  syscall per handled action. The exception benchmark improves from roughly 17x
+  to roughly 1.5x C.
+
+### Known limitations
+
+- Moreta layouts with arrays, text, powersets, or other unsupported components
+  fall back to an opaque type.
+
 ## 1.12.0
 
 Release focus: DWARF arrays and runtime types.

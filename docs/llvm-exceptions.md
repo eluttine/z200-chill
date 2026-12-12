@@ -47,14 +47,17 @@ Deferred.
 
 ### 3. Runtime handler bridge (`setjmp`/`longjmp` in generated code)
 
-Generated code calls `setjmp` on a runtime `ZHandler` and the runtime `z_throw`
+Generated code calls `_setjmp` on a runtime `ZHandler` and the runtime `z_throw`
 performs `longjmp`. This matches the C backend exactly and keeps exception
 propagation across procedure calls free: `longjmp` unwinds any number of generated
 frames.
 
 Chosen. LLVM IR supports this because:
 
-- `declare i32 @setjmp(ptr) returns_twice` tells LLVM the call returns twice.
+- `declare i32 @_setjmp(ptr) returns_twice` tells LLVM the call returns twice.
+  `_setjmp` skips saving the signal mask. CHILL exceptions are synchronous, so the
+  mask cannot change between raise and catch; avoiding the mask save removes a
+  syscall from every handled action and keeps handler setup close to C.
 - Addressable locals already live in `alloca`s; values needed after a `longjmp` are
   reloaded from memory.
 - The handler state is allocated in the function entry block, so a handler inside a
@@ -81,7 +84,7 @@ Generated code for a handled action:
 %mark  = call ptr @z_cleanup_mark()
 call void @z_handler_init(ptr %state, ptr %mark)
 %env   = call ptr @z_handler_env(ptr %state)
-%sj    = call i32 @setjmp(ptr %env)
+%sj    = call i32 @_setjmp(ptr %env)
 %failed = icmp ne i32 %sj, 0
 br i1 %failed, label %caught, label %body
 

@@ -37,7 +37,7 @@ silently skipped.
 - [x] LLVM multidimensional array debug metadata.
 - [x] LLVM runtime-backed type sizes.
 - [x] LLVM detailed runtime-type members.
-- [ ] LLVM moreta type layout debug metadata.
+- [x] LLVM moreta type layout debug metadata.
 - [x] Debug metadata with LTO enabled.
 - [x] Automated performance benchmark suite beyond the reference baseline
       (see [benchmarks/README.md](benchmarks/README.md)).

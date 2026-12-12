@@ -18,7 +18,7 @@ Current families:
 | `procedure-call` | recursive procedure calls and checked arithmetic |
 | `record-update` | structure arrays, field access, and aggregate checksums |
 | `array-copy` | array-to-array copies and later reads |
-| `exception-handling` | raise/catch throughput (CHILL-only) |
+| `exception-handling` | raise/catch overhead versus C `setjmp`/`longjmp` |
 
 Each benchmark directory contains:
 
