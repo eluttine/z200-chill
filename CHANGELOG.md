@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.12.0
+
+Release focus: DWARF arrays and runtime types.
 
 ### Added
 
@@ -14,6 +16,11 @@
 
 - Debug builds keep link-time optimization enabled; `Z200C_LLVM_LTO=0` still
   disables it.
+
+### Known limitations
+
+- Moreta debug types remain opaque and unsized.
+- Runtime-type member names mirror the C runtime header, not CHILL source names.
 
 ## 1.11.0
 

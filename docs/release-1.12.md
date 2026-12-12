@@ -1,10 +1,10 @@
 # 1.12 development plan
 
+Status: **complete**. Release checklist: [release-1.12.0.md](release-1.12.0.md).
+
 Branch: `1.12-dev`
 
-Release focus: **DWARF array completeness**.
-
-This branch accumulates changes before the next release.
+Release focus: **DWARF arrays and runtime types**.
 
 ## Completed
 
@@ -19,10 +19,9 @@ This branch accumulates changes before the next release.
   line-tables-only debug emission and no longer reproduces.
 - `benchmarks/matrix-transpose` with a C reference.
 
-## Accumulating
+## Remaining
 
-- Detailed text/powerset members and sizes.
-- Debug metadata with LTO enabled.
+- Moreta debug layouts.
 - Further benchmark workload families.
 - Test-harness consolidation.
 - Post-1.0 semantic extensions.
