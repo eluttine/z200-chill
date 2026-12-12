@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.13.0
+
+Release focus: exception overhead and moreta debug layouts.
 
 ### Added
 
@@ -13,7 +15,12 @@
 
 - LLVM exception handlers use `_setjmp` instead of `setjmp`, avoiding a signal-mask
   syscall per handled action. The exception benchmark improves from roughly 17x
-  to roughly 1.2x C.
+  to roughly 1.5x C.
+
+### Known limitations
+
+- Moreta layouts with arrays, text, powersets, or other unsupported components
+  fall back to an opaque type.
 
 ## 1.12.0
 

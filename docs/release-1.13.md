@@ -1,10 +1,10 @@
 # 1.13 development plan
 
+Status: **complete**. Release checklist: [release-1.13.0.md](release-1.13.0.md).
+
 Branch: `1.13-dev`
 
-Release focus: **exception overhead and diagnostics**.
-
-This branch accumulates changes before the next release.
+Release focus: **exception overhead and moreta debug layouts**.
 
 ## Completed
 
@@ -15,9 +15,9 @@ This branch accumulates changes before the next release.
 - Exception handlers use `_setjmp`; `exception-handling` improves from ~17x to
   ~1.2x C.
 
-## Accumulating
+## Remaining
 
-- Moreta debug layouts.
+- Moreta layouts with unsupported component types.
 - Further benchmark workload families.
 - Test-harness consolidation.
 - Post-1.0 semantic extensions.
