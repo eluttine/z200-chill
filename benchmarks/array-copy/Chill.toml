@@ -1,0 +1,5 @@
+[package]
+name = "array-copy"
+
+[build]
+entry = "src/main.ch"

@@ -1,0 +1,5 @@
+[package]
+name = "exception-handling"
+
+[build]
+entry = "src/main.ch"

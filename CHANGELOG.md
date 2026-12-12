@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.11.0
+
+Release focus: DWARF records and benchmark breadth.
+
+### Added
+
+- DWARF structure types and member offsets for records with scalar and nested
+  record fields, covering local and module-level record variables.
+- DWARF array types for single-dimension arrays of records.
+- Named opaque DWARF types for text, powersets, associations, access, events,
+  buffers, bits, slices, and moreta values.
+- `benchmarks/array-copy` for array-to-array copies.
+- `benchmarks/exception-handling` for raise/catch throughput (CHILL-only).
+
+### Known limitations
+
+- Opaque runtime types have no members or size yet.
+- Multidimensional arrays are flattened and not described dimensionally.
+
 ## 1.10.0
 
 Release focus: LLVM call overhead.
