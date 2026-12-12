@@ -724,6 +724,32 @@ pub fn generate(
                             .map(Ok)
                             .unwrap_or_else(|| resolve_mode(&var.mode, module_modes, *index));
                         if let Ok(resolved) = resolved {
+                            if let (Type::MultiArray(array), Some(file)) =
+                                (resolved, source_map.get(var.span.source))
+                            {
+                                if let LlvmType::Array(element, _) = global.ty {
+                                    if let Some(descriptor) = debug_element_descriptor(element) {
+                                        let dims = array
+                                            .dimensions()
+                                            .iter()
+                                            .map(|dim| dim.length().max(0) as usize)
+                                            .map(|length| length.to_string())
+                                            .collect::<Vec<_>>()
+                                            .join(",");
+                                        let (line, _) =
+                                            crate::lexer::line_col(&file.text, var.span.start);
+                                        out.push_str(&format!(
+                                            "; z200c-global-multiarray {} {} {} {} {}|{}\n",
+                                            global.symbol,
+                                            var.name,
+                                            dims,
+                                            descriptor,
+                                            line,
+                                            file.path.display()
+                                        ));
+                                    }
+                                }
+                            }
                             let struct_id = match resolved {
                                 Type::Struct(id) => Some(id.0),
                                 _ => None,
@@ -1514,6 +1540,13 @@ fn debug_opaque_type(ty: &LlvmType) -> Option<&'static str> {
     }
 }
 
+fn debug_element_descriptor(element: ArrayElement) -> Option<String> {
+    if let ArrayElement::Struct(id) = element {
+        return Some(format!("s:{}", id.0));
+    }
+    debug_array_element(element).map(|(name, size, encoding)| format!("b:{name}:{size}:{encoding}"))
+}
+
 fn debug_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -1949,21 +1982,361 @@ fn debug_global_opaque_marker(line: &str) -> Option<(String, String, String, i64
     ))
 }
 
+/// Byte sizes of the runtime-backed record layouts in `runtime/z200rt.h`.
+/// Keep in sync with the `%Z*` type definitions emitted above.
+fn debug_opaque_size(type_name: &str) -> Option<u64> {
+    match type_name {
+        "TEXT" => Some(88 * 8),
+        "POWERSET" => Some(16 * 8),
+        "ASSOCIATION" => Some(24 * 8),
+        "ACCESS" => Some(48 * 8),
+        "EVENT" => Some(24 * 8),
+        "BUFFER" => Some(48 * 8),
+        "BITS" => Some(8 * 8),
+        "SLICE" => Some(24 * 8),
+        _ => None,
+    }
+}
+
+enum DebugMemberType {
+    Basic(&'static str, u16, &'static str),
+    Opaque(&'static str),
+}
+
+struct DebugMember {
+    name: &'static str,
+    ty: DebugMemberType,
+    offset: u64,
+}
+
+fn debug_opaque_members(type_name: &str) -> Vec<DebugMember> {
+    use DebugMemberType::{Basic, Opaque};
+    let ptr = || Basic("PTR", 64, "address");
+    match type_name {
+        "POWERSET" => vec![
+            DebugMember {
+                name: "items",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "len",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 64,
+            },
+        ],
+        "ACCESS" => vec![
+            DebugMember {
+                name: "path",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "connected",
+                ty: Basic("INT", 32, "signed"),
+                offset: 64,
+            },
+            DebugMember {
+                name: "usage",
+                ty: Basic("INT", 32, "signed"),
+                offset: 96,
+            },
+            DebugMember {
+                name: "indexed",
+                ty: Basic("INT", 32, "signed"),
+                offset: 128,
+            },
+            DebugMember {
+                name: "position",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 192,
+            },
+            DebugMember {
+                name: "out_of_file",
+                ty: Basic("INT", 32, "signed"),
+                offset: 256,
+            },
+            DebugMember {
+                name: "association",
+                ty: ptr(),
+                offset: 320,
+            },
+        ],
+        "TEXT" => vec![
+            DebugMember {
+                name: "record",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "record_alias",
+                ty: ptr(),
+                offset: 64,
+            },
+            DebugMember {
+                name: "len",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 128,
+            },
+            DebugMember {
+                name: "index",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 192,
+            },
+            DebugMember {
+                name: "embedded_access",
+                ty: Opaque("ACCESS"),
+                offset: 256,
+            },
+            DebugMember {
+                name: "access",
+                ty: ptr(),
+                offset: 640,
+            },
+        ],
+        "ASSOCIATION" => vec![
+            DebugMember {
+                name: "path",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "associated",
+                ty: Basic("INT", 32, "signed"),
+                offset: 64,
+            },
+            DebugMember {
+                name: "existing",
+                ty: Basic("INT", 32, "signed"),
+                offset: 96,
+            },
+            DebugMember {
+                name: "indexable",
+                ty: Basic("INT", 32, "signed"),
+                offset: 128,
+            },
+        ],
+        "BUFFER" => vec![
+            DebugMember {
+                name: "head",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "tail",
+                ty: ptr(),
+                offset: 64,
+            },
+            DebugMember {
+                name: "capacity",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 128,
+            },
+            DebugMember {
+                name: "count",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 192,
+            },
+            DebugMember {
+                name: "receivers",
+                ty: ptr(),
+                offset: 256,
+            },
+            DebugMember {
+                name: "senders",
+                ty: ptr(),
+                offset: 320,
+            },
+        ],
+        "EVENT" => vec![
+            DebugMember {
+                name: "waiters",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "length",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 64,
+            },
+            DebugMember {
+                name: "count",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 128,
+            },
+        ],
+        "SLICE" => vec![
+            DebugMember {
+                name: "data",
+                ty: ptr(),
+                offset: 0,
+            },
+            DebugMember {
+                name: "len",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 64,
+            },
+            DebugMember {
+                name: "low",
+                ty: Basic("LONG_INT", 64, "signed"),
+                offset: 128,
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
 fn debug_opaque_type_id(
     metadata: &mut Vec<String>,
+    dbg_types: &mut HashMap<(String, u16, String), usize>,
     opaque_types: &mut HashMap<String, usize>,
     type_name: &str,
 ) -> usize {
     if let Some(type_id) = opaque_types.get(type_name) {
         return *type_id;
     }
+    let mut members = Vec::new();
+    for member in debug_opaque_members(type_name) {
+        let (base, size) = match member.ty {
+            DebugMemberType::Basic(name, size, encoding) => (
+                debug_basic_type(metadata, dbg_types, name, size, encoding),
+                u64::from(size),
+            ),
+            DebugMemberType::Opaque(name) => (
+                debug_opaque_type_id(metadata, dbg_types, opaque_types, name),
+                debug_opaque_size(name).unwrap_or(0),
+            ),
+        };
+        let member_id = metadata.len();
+        metadata.push(format!(
+            "!{member_id} = !DIDerivedType(tag: DW_TAG_member, name: \"{}\", baseType: !{}, size: {}, offset: {}, flags: DIFlagPublic)",
+            debug_escape(member.name),
+            base,
+            size,
+            member.offset
+        ));
+        members.push(member_id);
+    }
+    let elements = if members.is_empty() {
+        String::new()
+    } else {
+        let elements_id = metadata.len();
+        metadata.push(format!(
+            "!{elements_id} = !{{{}}}",
+            members
+                .iter()
+                .map(|id| format!("!{id}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        format!("elements: !{elements_id}, ")
+    };
     let type_id = metadata.len();
+    let size = debug_opaque_size(type_name)
+        .map(|size| format!("size: {size}, "))
+        .unwrap_or_default();
     metadata.push(format!(
-        "!{type_id} = !DICompositeType(tag: DW_TAG_structure_type, name: \"{}\", flags: DIFlagPublic)",
+        "!{type_id} = !DICompositeType(tag: DW_TAG_structure_type, name: \"{}\", {size}{elements}flags: DIFlagPublic)",
         debug_escape(type_name)
     ));
     opaque_types.insert(type_name.to_owned(), type_id);
     type_id
+}
+
+fn debug_var_multiarray_marker(line: &str) -> Option<(String, String, String, String, i64)> {
+    let rest = line.trim().strip_prefix("; z200c-var-multiarray ")?;
+    let mut parts = rest.split_whitespace();
+    Some((
+        parts.next()?.to_owned(),
+        parts.next()?.to_owned(),
+        parts.next()?.to_owned(),
+        parts.next()?.to_owned(),
+        parts.next()?.parse().ok()?,
+    ))
+}
+
+fn debug_global_multiarray_marker(
+    line: &str,
+) -> Option<(String, String, String, String, i64, String)> {
+    let rest = line.trim().strip_prefix("; z200c-global-multiarray ")?;
+    let mut parts = rest.split_whitespace();
+    let symbol = parts.next()?.to_owned();
+    let name = parts.next()?.to_owned();
+    let dims = parts.next()?.to_owned();
+    let descriptor = parts.next()?.to_owned();
+    let location = parts.next()?;
+    let (line_number, path) = location.split_once('|')?;
+    Some((
+        symbol,
+        name,
+        dims,
+        descriptor,
+        line_number.parse().ok()?,
+        path.to_owned(),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn debug_multi_array_type(
+    metadata: &mut Vec<String>,
+    dbg_types: &mut HashMap<(String, u16, String), usize>,
+    dbg_struct_types: &mut HashMap<usize, usize>,
+    multi_array_types: &mut HashMap<String, usize>,
+    struct_defs: &HashMap<usize, DebugStructDef>,
+    file_ids: &mut HashMap<String, usize>,
+    dims: &[usize],
+    descriptor: &str,
+) -> Option<usize> {
+    let key = format!("{dims:?}:{descriptor}");
+    if let Some(type_id) = multi_array_types.get(&key) {
+        return Some(*type_id);
+    }
+    let (element, element_bits) = if let Some(rest) = descriptor.strip_prefix("b:") {
+        let mut pieces = rest.split(':');
+        let type_name = pieces.next()?;
+        let size: u16 = pieces.next()?.parse().ok()?;
+        let encoding = pieces.next()?;
+        (
+            debug_basic_type(metadata, dbg_types, type_name, size, encoding),
+            u64::from(size),
+        )
+    } else {
+        let rest = descriptor.strip_prefix("s:")?;
+        let id: usize = rest.parse().ok()?;
+        let element = debug_struct_type(
+            metadata,
+            dbg_types,
+            dbg_struct_types,
+            struct_defs,
+            file_ids,
+            id,
+        )?;
+        let mut sizes = HashMap::new();
+        let (bytes, _) = debug_struct_size(id, struct_defs, &mut sizes)?;
+        (element, bytes * 8)
+    };
+    let mut subranges = Vec::with_capacity(dims.len());
+    for length in dims {
+        let subrange = metadata.len();
+        metadata.push(format!("!{subrange} = !DISubrange(count: {length})"));
+        subranges.push(subrange);
+    }
+    let elements = metadata.len();
+    metadata.push(format!(
+        "!{elements} = !{{{}}}",
+        subranges
+            .iter()
+            .map(|id| format!("!{id}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    let type_id = metadata.len();
+    let total: u64 = element_bits * dims.iter().map(|length| *length as u64).product::<u64>();
+    metadata.push(format!(
+        "!{type_id} = !DICompositeType(tag: DW_TAG_array_type, baseType: !{element}, size: {total}, elements: !{elements})"
+    ));
+    multi_array_types.insert(key, type_id);
+    Some(type_id)
 }
 
 fn debug_var_struct_marker(line: &str) -> Option<(String, String, usize, i64)> {
@@ -2005,6 +2378,7 @@ fn debug_encoding(encoding: &str) -> &'static str {
     match encoding {
         "float" => "DW_ATE_float",
         "unsigned" => "DW_ATE_unsigned",
+        "address" => "DW_ATE_address",
         _ => "DW_ATE_signed",
     }
 }
@@ -2152,15 +2526,76 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
     let mut dbg_struct_types: HashMap<usize, usize> = HashMap::new();
     let mut dbg_struct_array_types: HashMap<(usize, usize), usize> = HashMap::new();
     let mut dbg_opaque_types: HashMap<String, usize> = HashMap::new();
+    let mut dbg_multi_array_types: HashMap<String, usize> = HashMap::new();
     let mut global_expressions = Vec::new();
     let mut output_lines: Vec<String> = Vec::with_capacity(lines.len());
     for (line_index, line) in lines.iter().enumerate() {
         if debug_struct_marker(line).is_some() {
             continue;
         }
+        if let Some((symbol, name, dims, descriptor, line_number, path)) =
+            debug_global_multiarray_marker(line)
+        {
+            let dimensions = dims
+                .split(',')
+                .filter_map(|value| value.parse::<usize>().ok())
+                .collect::<Vec<_>>();
+            let Some(type_id) = debug_multi_array_type(
+                &mut metadata,
+                &mut dbg_types,
+                &mut dbg_struct_types,
+                &mut dbg_multi_array_types,
+                &struct_defs,
+                &mut file_ids,
+                &dimensions,
+                &descriptor,
+            ) else {
+                continue;
+            };
+            let file_id = if let Some(file_id) = file_ids.get(&path) {
+                *file_id
+            } else {
+                let file_id = metadata.len();
+                let (directory, filename) = debug_split_path(&path);
+                metadata.push(format!(
+                    "!{file_id} = !DIFile(filename: \"{}\", directory: \"{}\")",
+                    debug_escape(&filename),
+                    debug_escape(&directory)
+                ));
+                file_ids.insert(path.clone(), file_id);
+                file_id
+            };
+            let variable = metadata.len();
+            metadata.push(format!(
+                "!{variable} = distinct !DIGlobalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{}, isLocal: false, isDefinition: true)",
+                debug_escape(&name),
+                file_id,
+                file_id,
+                type_id
+            ));
+            let expression = metadata.len();
+            metadata.push(format!(
+                "!{expression} = !DIGlobalVariableExpression(var: !{variable}, expr: !DIExpression())"
+            ));
+            global_expressions.push(expression);
+            let needle = format!("{symbol} = ");
+            if let Some(global_line) = output_lines
+                .iter_mut()
+                .rev()
+                .find(|line| line.starts_with(&needle))
+            {
+                global_line.push_str(&format!(", !dbg !{expression}"));
+            }
+            continue;
+        }
         if let Some((symbol, name, type_name, line_number, path)) = debug_global_opaque_marker(line)
         {
-            let type_id = debug_opaque_type_id(&mut metadata, &mut dbg_opaque_types, &type_name);
+            let type_id = debug_opaque_type_id(
+                &mut metadata,
+                &mut dbg_types,
+                &mut dbg_opaque_types,
+                &type_name,
+            );
             let file_id = if let Some(file_id) = file_ids.get(&path) {
                 *file_id
             } else {
@@ -2403,8 +2838,44 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
             output_lines.push(line.clone());
             continue;
         }
+        if let Some((symbol, name, dims, descriptor, line_number)) =
+            debug_var_multiarray_marker(line)
+        {
+            let dimensions = dims
+                .split(',')
+                .filter_map(|value| value.parse::<usize>().ok())
+                .collect::<Vec<_>>();
+            if let Some(type_id) = debug_multi_array_type(
+                &mut metadata,
+                &mut dbg_types,
+                &mut dbg_struct_types,
+                &mut dbg_multi_array_types,
+                &struct_defs,
+                &mut file_ids,
+                &dimensions,
+                &descriptor,
+            ) {
+                let variable = metadata.len();
+                metadata.push(format!(
+                    "!{variable} = !DILocalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{type_id})",
+                    debug_escape(&name),
+                    function.subprogram,
+                    file_ids[&function.file]
+                ));
+                output_lines.push(format!(
+                    "  call void @llvm.dbg.declare(metadata ptr {symbol}, metadata !{variable}, metadata !DIExpression()), !dbg !{}",
+                    function.current_location
+                ));
+            }
+            continue;
+        }
         if let Some((symbol, name, type_name, line_number)) = debug_var_opaque_marker(line) {
-            let type_id = debug_opaque_type_id(&mut metadata, &mut dbg_opaque_types, &type_name);
+            let type_id = debug_opaque_type_id(
+                &mut metadata,
+                &mut dbg_types,
+                &mut dbg_opaque_types,
+                &type_name,
+            );
             let variable = metadata.len();
             metadata.push(format!(
                 "!{variable} = !DILocalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{type_id})",
@@ -6316,6 +6787,24 @@ impl<'a> Generator<'a> {
             .get(span.source)
             .map(|file| crate::lexer::line_col(&file.text, span.start).0)
             .unwrap_or(1);
+        if let Type::MultiArray(array) = ty {
+            if let LlvmType::Array(element, _) = llvm_ty {
+                if let Some(descriptor) = debug_element_descriptor(*element) {
+                    let dims = array
+                        .dimensions()
+                        .iter()
+                        .map(|dim| dim.length().max(0) as usize)
+                        .map(|length| length.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    self.entry_allocas.push_str(&format!(
+                        "  ; z200c-var-multiarray {} {} {} {} {}\n",
+                        symbol, name, dims, descriptor, line
+                    ));
+                    return;
+                }
+            }
+        }
         if let Some((type_name, size, encoding)) = debug_scalar_type(ty, self.profile) {
             self.entry_allocas.push_str(&format!(
                 "  ; z200c-var {} {} {} {} {} {}\n",

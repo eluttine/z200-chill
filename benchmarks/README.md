@@ -9,6 +9,7 @@ Current families:
 | `arithmetic` | checked integer arithmetic and control flow |
 | `array-sum` | input-driven one-dimensional arrays |
 | `matrix-multiply` | multidimensional arrays and nested loops |
+| `matrix-transpose` | strided multidimensional access and copies |
 | `moreta-dispatch` | module-mode object method dispatch and state copy/commit |
 | `text-format` | `WRITETEXT`/`READTEXT` formatting and parsing |
 | `allocation` | `ALLOCATE`/`TERMINATE` string allocation |

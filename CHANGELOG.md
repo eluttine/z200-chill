@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.12.0
+
+Release focus: DWARF arrays and runtime types.
+
+### Added
+
+- DWARF multidimensional array types with one subrange per dimension, for scalar
+  and record elements.
+- Byte sizes and member layouts for named runtime types (text, powerset,
+  association, access, event, buffer, slice).
+- `benchmarks/matrix-transpose` for strided multidimensional access.
+
+### Changed
+
+- Debug builds keep link-time optimization enabled; `Z200C_LLVM_LTO=0` still
+  disables it.
+
+### Known limitations
+
+- Moreta debug types remain opaque and unsized.
+- Runtime-type member names mirror the C runtime header, not CHILL source names.
+
 ## 1.11.0
 
 Release focus: DWARF records and benchmark breadth.

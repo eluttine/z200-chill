@@ -23,16 +23,16 @@ and compilation work.
   (`SHORT_INT`/`INT`/`LONG_INT`, `FLOAT`, `BOOL`),
 - `DIGlobalVariableExpression` entries for scalar module-level globals,
 - `DILocalVariable` entries for scalar procedure, process, and moreta parameters,
-- `DICompositeType` array types for single-dimension arrays of scalar elements or records,
+- `DICompositeType` array types for arrays of scalar elements or records,
+  including one `DISubrange` per dimension for multidimensional arrays,
 - `DICompositeType` structure types with `DIDerivedType` members for records with
   scalar fields and nested record fields,
 - named opaque structure types for `TEXT`, `POWERSET`, `ASSOCIATION`, `ACCESS`,
   `EVENT`, `BUFFER`, `BITS`, `SLICE`, and moreta values.
 
 The compiler passes `-g` to `clang` when debug metadata is enabled. Link-time
-optimization is disabled automatically for debug builds; clang's LTO path is not
-reliable with the generated metadata on all programs. `Z200C_LLVM_LTO` still
-controls non-debug builds.
+optimization stays enabled; set `Z200C_LLVM_LTO=0` to disable it for either debug
+or non-debug builds.
 
 ## Verification
 
@@ -50,11 +50,12 @@ as variables rather than with `DW_AT_location` argument indices.
 
 ## Current limitations
 
-- Variable metadata covers scalar locals/globals/parameters, single-dimension
-  arrays of scalars or records, records with scalar or nested-record fields, and
-  named opaque types for text, powersets, associations, access, events, buffers,
-  bits, slices, and moreta values. Opaque types have no members or size yet, and
-  multidimensional arrays are not described.
+- Variable metadata covers scalar locals/globals/parameters, arrays of scalars or
+  records (including multidimensional arrays), records with scalar or
+  nested-record fields, and named opaque types for text, powersets, associations,
+  access, events, buffers, bits, slices, and moreta values. Opaque types have no
+  members yet; known runtime layouts carry a byte size, while moreta values
+  remain unsized.
 - Subprogram names are derived from generated LLVM symbols (`module_0`, process,
   moreta, task, and procedure names), not full CHILL source names.
 - Multiple source files are represented through lexical-block file scopes.
