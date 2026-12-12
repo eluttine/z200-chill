@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Consolidated the LLVM availability skip check in the CLI test suite behind a
+  `skip_without_llvm!` macro.
+
 ## 1.13.0
 
 Release focus: exception overhead and moreta debug layouts.

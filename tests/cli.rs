@@ -3857,6 +3857,14 @@ fn llvm_compiler_available() -> bool {
         .unwrap_or(false)
 }
 
+macro_rules! skip_without_llvm {
+    () => {
+        if !llvm_compiler_available() {
+            return;
+        }
+    };
+}
+
 #[test]
 fn check_accepts_top_level_mode_definitions() {
     let dir = TempDir::new("z200c-top-level-modes");
@@ -4181,9 +4189,7 @@ END M;
 
 #[test]
 fn llvm_compiles_hello() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-hello");
     let package = "llvmhello";
     std::fs::write(
@@ -4233,9 +4239,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_synonyms() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-synonyms");
     let package = "llvmsynonyms";
     std::fs::write(
@@ -4284,9 +4288,7 @@ END M;
 
 #[test]
 fn llvm_compiles_struct_literals() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-struct-literals");
     let package = "llvmstructliterals";
     std::fs::write(
@@ -4345,9 +4347,7 @@ END M;
 
 #[test]
 fn llvm_compiles_ranges() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-ranges");
     let package = "llvmranges";
     std::fs::write(
@@ -4407,9 +4407,7 @@ END M;
 
 #[test]
 fn llvm_range_bounds_fail_cleanly() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-range-fail");
     let package = "llvmrangefail";
     std::fs::write(
@@ -4457,9 +4455,7 @@ END M;
 
 #[test]
 fn llvm_compiles_exception_handlers() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-exceptions");
     let package = "llvmexceptions";
     std::fs::write(
@@ -4589,9 +4585,7 @@ END M;
 
 #[test]
 fn llvm_unhandled_exception_fails_cleanly() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-unhandled");
     let package = "llvmunhandled";
     std::fs::write(
@@ -4635,9 +4629,7 @@ END M;
 
 #[test]
 fn llvm_compiles_text_locations() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-text");
     let package = "llvmtext";
     std::fs::write(
@@ -4748,9 +4740,7 @@ END M;
 
 #[test]
 fn llvm_checks_integer_mode_bounds() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-int-bounds");
     let package = "llvmintbounds";
     std::fs::write(
@@ -4882,9 +4872,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_powersets() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-powersets");
     let package = "llvmps";
     std::fs::write(
@@ -5017,9 +5005,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_seized_variables() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-seize");
     let package = "llvmseize";
     std::fs::write(
@@ -5088,9 +5074,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_buffer_declarations() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-buffers");
     let package = "llvmbuffers";
     std::fs::write(
@@ -5149,9 +5133,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_imported_modes() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-imported-modes");
     let package = "llvmimportedmodes";
     std::fs::write(
@@ -5238,9 +5220,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_labelled_array_literals() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-labelled-arrays");
     let package = "llvmlabelled";
     std::fs::write(
@@ -5307,9 +5287,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_associations() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-associations");
     let package = "llvmassoc";
     let records = dir.join("records.txt");
@@ -5418,9 +5396,7 @@ END M;
 
 #[test]
 fn llvm_compiles_moreta_objects() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-moreta");
     let package = "llvmmoreta";
     std::fs::write(
@@ -5539,9 +5515,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_moreta_lifetimes() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-moreta-lifetime");
     let package = "llvmmoretalife";
     std::fs::write(
@@ -5640,9 +5614,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_base_calls() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-base-calls");
     let package = "llvmbasecalls";
     std::fs::write(
@@ -5724,9 +5696,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_heap_references() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-references");
     let package = "llvmrefs";
     std::fs::write(
@@ -5824,9 +5794,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_processes() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-processes");
     let package = "llvmprocesses";
     std::fs::write(
@@ -5916,9 +5884,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_events() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-events");
     let package = "llvmevents";
     std::fs::write(
@@ -6003,9 +5969,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_timers() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-timers");
     let package = "llvmtimers";
     std::fs::write(
@@ -6109,9 +6073,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_signals() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-signals");
     let package = "llvmsignals";
     std::fs::write(
@@ -6220,9 +6182,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_buffers_and_instances() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-buffers");
     let package = "llvmbuffers2";
     std::fs::write(
@@ -6317,9 +6277,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_region_event_components() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-region-events");
     let package = "llvmregionevents";
     std::fs::write(
@@ -6408,9 +6366,7 @@ END M;
 
 #[test]
 fn llvm_compiles_delay_case() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-delay-case");
     let package = "llvmdelaycase";
     std::fs::write(
@@ -6496,9 +6452,7 @@ END M;
 
 #[test]
 fn llvm_compiles_regions() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-regions");
     let package = "llvmregions";
     std::fs::write(
@@ -6593,9 +6547,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_tasks() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-tasks");
     let package = "llvmtasks";
     std::fs::write(
@@ -6689,9 +6641,7 @@ stderr: {}",
 
 #[test]
 fn llvm_terminates_task_workers() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-task-terminate");
     let package = "llvmtaskterm";
     std::fs::write(
@@ -6763,9 +6713,7 @@ END M;
 
 #[test]
 fn llvm_compiles_nested_processes() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-nested-processes");
     let package = "llvmnested";
     std::fs::write(
@@ -6839,9 +6787,7 @@ stderr: {}",
 
 #[test]
 fn llvm_reports_deadlock() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-deadlock");
     let package = "llvmdeadlock";
     std::fs::write(
@@ -6891,9 +6837,7 @@ END M;
 
 #[test]
 fn llvm_reports_event_deadlock() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-event-deadlock");
     let package = "llvmeventdeadlock";
     std::fs::write(
@@ -6940,9 +6884,7 @@ END M;
 
 #[test]
 fn llvm_virtual_time_skips_timer_delays() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-virtual-time");
     let package = "llvmvirtualtime";
     std::fs::write(
@@ -7006,9 +6948,7 @@ END M;
 
 #[test]
 fn llvm_process_step_limit_bounds_infinite_programs() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-step-limit");
     let package = "llvmsteplimit";
     std::fs::write(
@@ -7071,9 +7011,7 @@ END M;
 
 #[test]
 fn llvm_compiles_large_array_components() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-large-array-components");
     let package = "llvmlargearray";
     std::fs::write(
@@ -7158,9 +7096,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_task_direct_access() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-task-direct");
     let package = "llvmtaskdirect";
     std::fs::write(
@@ -7255,9 +7191,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_process_loc_parameters() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-process-loc");
     let package = "llvmprocessloc";
     std::fs::write(
@@ -7326,9 +7260,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_nested_modules() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-nested-modules");
     let package = "llvmnestedmodules";
     std::fs::write(
@@ -7408,9 +7340,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_integer_pow() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-pow",
         "llvmpow",
@@ -7439,9 +7369,7 @@ END M;
 
 #[test]
 fn llvm_compiles_inherited_component_modes() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-inherited-mode");
     let package = "llvminheritedmode";
     std::fs::write(
@@ -7518,9 +7446,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_action_handler_scopes() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-handler-scope");
     let package = "llvmhandlerscope";
     std::fs::write(
@@ -7585,9 +7511,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_array_reference_elements() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-array-refs",
         "llvmarrayrefs",
@@ -7619,9 +7543,7 @@ END M;
 
 #[test]
 fn llvm_compiles_array_moreta_elements() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-array-moreta",
         "llvmarraymoreta",
@@ -7663,9 +7585,7 @@ END M;
 
 #[test]
 fn llvm_compiles_bit_strings() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-bits");
     let package = "llvmbits";
     std::fs::write(
@@ -7734,9 +7654,7 @@ END M;
 
 #[test]
 fn llvm_compiles_wide_text() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-wide-text");
     let package = "llvmwidtext";
     std::fs::write(
@@ -7812,9 +7730,7 @@ END M;
 
 #[test]
 fn llvm_compiles_extended_bit_strings() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-big-bits");
     let package = "llvmbigbits";
     std::fs::write(
@@ -7873,9 +7789,7 @@ END M;
 
 #[test]
 fn llvm_compiles_utf8_text() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-utf8-text",
         "llvmutf8text",
@@ -7916,9 +7830,7 @@ END M;
 
 #[test]
 fn llvm_bounded_modes_fail_cleanly() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let cases = [
         (
             "bits",
@@ -7981,9 +7893,7 @@ fn llvm_bounded_modes_fail_cleanly() {
 
 #[test]
 fn llvm_run_fail_diagnostics() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     for name in [
         "array_slice_bounds",
         "association_index_range",
@@ -8040,9 +7950,7 @@ fn llvm_run_fail_diagnostics() {
 
 #[test]
 fn llvm_region_call_timeouts() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-region-timeout",
         "llvmregiontimeout",
@@ -8106,9 +8014,7 @@ END M;
 
 #[test]
 fn llvm_main_process_stop_terminates_program() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-main-stop",
         "llvmmainstop",
@@ -8132,9 +8038,7 @@ END M;
 
 #[test]
 fn llvm_out_parameters_require_definite_assignment() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let assigned = Package::new(
         "z200c-llvm-out-assigned",
         "llvmoutassigned",
@@ -8307,9 +8211,7 @@ backend = "llvm"
 
 #[test]
 fn llvm_compiles_arbitrary_length_bit_strings() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-arbitrary-bits",
         "llvmarbitrarybits",
@@ -8340,9 +8242,7 @@ END M;
 
 #[test]
 fn llvm_runtime_failures_include_source_locations() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-source-locations",
         "llvmsourcelocations",
@@ -8365,9 +8265,7 @@ END M;
 
 #[test]
 fn llvm_lto_can_be_disabled() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-no-lto",
         "llvmnolto",
@@ -8391,9 +8289,7 @@ END M;
 
 #[test]
 fn llvm_optimizer_levels() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let source = r#"
 M: MODULE
   NEWMODE P = STRUCT(x INT, y INT);
@@ -8430,9 +8326,7 @@ END M;
 
 #[test]
 fn llvm_reports_process_stack_overflow() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-stack-overflow",
         "llvmstackoverflow",
@@ -8508,9 +8402,7 @@ END M;
 
 #[test]
 fn llvm_hoists_loop_allocas() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-loop-allocas",
         "llvmloopallocas",
@@ -8540,9 +8432,7 @@ END M;
 
 #[test]
 fn llvm_emits_debug_line_tables() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-debug-lines",
         "llvmdebuglines",
@@ -8646,9 +8536,7 @@ END M;
 
 #[test]
 fn llvm_strips_unused_bookkeeping() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-cleanup-strip",
         "llvmcleanupstrip",
@@ -8682,9 +8570,7 @@ END M;
 
 #[test]
 fn llvm_avoids_redundant_integer_checks() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-int-checks",
         "llvmintchecks",
@@ -8711,9 +8597,7 @@ END M;
 
 #[test]
 fn llvm_uses_synchronous_setjmp() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let package = Package::new(
         "z200c-llvm-setjmp",
         "llvmsetjmp",
@@ -8745,9 +8629,7 @@ END M;
 
 #[test]
 fn llvm_compiles_scalar_core() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-scalar");
     let package = "llvmscalar";
     std::fs::write(
@@ -8812,9 +8694,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_case() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-case");
     let package = "llvmcase";
     std::fs::write(
@@ -8883,9 +8763,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_arrays() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-arrays");
     let package = "llvmarray";
     std::fs::write(
@@ -8948,9 +8826,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_multidimensional_arrays() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-multidim");
     let package = "llvmmulti";
     std::fs::write(
@@ -9010,9 +8886,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_structures() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-structs");
     let package = "llvmstruct";
     std::fs::write(
@@ -9094,9 +8968,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_references() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-refs");
     let package = "llvmrefs";
     std::fs::write(
@@ -9195,9 +9067,7 @@ END M;
 
 #[test]
 fn llvm_compiles_constant_slices() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-slices");
     let package = "llvmslice";
     std::fs::write(
@@ -9265,9 +9135,7 @@ stderr: {}",
 
 #[test]
 fn llvm_compiles_multidimensional_slices() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-multislice");
     let package = "llvmmultislice";
     std::fs::write(
@@ -9366,9 +9234,7 @@ END M;
 
 #[test]
 fn llvm_compiles_dynamic_slices() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-dynamic-slices");
     let package = "llvmdynslice";
     std::fs::write(
@@ -9481,9 +9347,7 @@ END M;
 
 #[test]
 fn llvm_compiles_array_results() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-array-results");
     let package = "llvmarrayresults";
     std::fs::write(
@@ -9583,9 +9447,7 @@ END M;
 
 #[test]
 fn llvm_array_bounds_fail_cleanly() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-array-bounds");
     let package = "llvmarraybounds";
     std::fs::write(
@@ -9630,9 +9492,7 @@ END M;
 
 #[test]
 fn llvm_compiles_strings() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-strings");
     let package = "llvmstrings";
     std::fs::write(
@@ -9700,9 +9560,7 @@ stderr: {}",
 
 #[test]
 fn llvm_reclaims_struct_string_ownership() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-struct-strings");
     let package = "llvmstructstrings";
     std::fs::write(
@@ -9796,9 +9654,7 @@ END M;
 
 #[test]
 fn llvm_struct_procedure_ownership() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-struct-proc");
     let package = "llvmstructproc";
     std::fs::write(
@@ -9885,9 +9741,7 @@ END M;
 
 #[test]
 fn llvm_parameter_passing_modes() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-passing");
     let package = "llvmpassing";
     std::fs::write(
@@ -10043,9 +9897,7 @@ END M;
 
 #[test]
 fn llvm_aggregate_equality_and_arrays_of_structs() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-aggregates");
     let package = "llvmaggregates";
     std::fs::write(
@@ -10127,9 +9979,7 @@ END M;
 
 #[test]
 fn llvm_reclaims_string_ownership() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-string-rc");
     let package = "llvmstringrc";
     std::fs::write(
@@ -10212,9 +10062,7 @@ stderr: {}",
 
 #[test]
 fn llvm_exit_cleanup_reclaims_strings() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-exit-cleanup");
     let package = "llvmexitcleanup";
     std::fs::write(
@@ -10286,9 +10134,7 @@ stderr: {}",
 
 #[test]
 fn llvm_readline() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     use std::io::Write as _;
     let dir = TempDir::new("z200c-llvm-readline");
     let package = "llvmreadline";
@@ -10350,9 +10196,7 @@ END M;
 
 #[test]
 fn llvm_runtime_checks_fail_cleanly() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let cases = [
         (
             "divzero",
@@ -10429,9 +10273,7 @@ stderr: {}",
 
 #[test]
 fn llvm_reports_unsupported_constructs() {
-    if !llvm_compiler_available() {
-        return;
-    }
+    skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-unsupported");
     std::fs::write(
         dir.join("Chill.toml"),

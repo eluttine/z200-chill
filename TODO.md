@@ -44,6 +44,7 @@ silently skipped.
 - [x] Benchmark memory/RSS metrics (peak `VmHWM` per run).
 - [x] Local benchmark regression baselines.
 - [ ] Further benchmark workload families.
+- [x] LLVM skip-check consolidation in `tests/cli.rs`.
 - [ ] Further test-harness consolidation in `tests/cli.rs`.
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
