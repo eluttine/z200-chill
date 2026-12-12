@@ -7,6 +7,8 @@
 - DWARF structure types and member offsets for records with scalar and nested
   record fields, covering local and module-level record variables.
 - DWARF array types for single-dimension arrays of records.
+- Named opaque DWARF types for text, powersets, associations, access, events,
+  buffers, bits, slices, and moreta values.
 - `benchmarks/array-copy` for array-to-array copies.
 - `benchmarks/exception-handling` for raise/catch throughput (CHILL-only).
 

@@ -25,7 +25,9 @@ and compilation work.
 - `DILocalVariable` entries for scalar procedure, process, and moreta parameters,
 - `DICompositeType` array types for single-dimension arrays of scalar elements or records,
 - `DICompositeType` structure types with `DIDerivedType` members for records with
-  scalar fields and nested record fields.
+  scalar fields and nested record fields,
+- named opaque structure types for `TEXT`, `POWERSET`, `ASSOCIATION`, `ACCESS`,
+  `EVENT`, `BUFFER`, `BITS`, `SLICE`, and moreta values.
 
 The compiler passes `-g` to `clang` when debug metadata is enabled. Link-time
 optimization is disabled automatically for debug builds; clang's LTO path is not
@@ -49,8 +51,10 @@ as variables rather than with `DW_AT_location` argument indices.
 ## Current limitations
 
 - Variable metadata covers scalar locals/globals/parameters, single-dimension
-  arrays of scalars or records, and records with scalar or nested-record fields.
-  Text, powersets, and multidimensional arrays are not yet described.
+  arrays of scalars or records, records with scalar or nested-record fields, and
+  named opaque types for text, powersets, associations, access, events, buffers,
+  bits, slices, and moreta values. Opaque types have no members or size yet, and
+  multidimensional arrays are not described.
 - Subprogram names are derived from generated LLVM symbols (`module_0`, process,
   moreta, task, and procedure names), not full CHILL source names.
 - Multiple source files are represented through lexical-block file scopes.

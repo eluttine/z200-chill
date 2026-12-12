@@ -8556,6 +8556,8 @@ M: MODULE
   DCL global_cell Cell;
   DCL global_box Boxed;
   DCL global_cell_array ARRAY (1:4) Cell;
+  DCL text_value TEXT(16);
+  DCL set_value POWERSET CHAR;
   Probe: PROC () RETURNS (INT);
     DCL debug_marker_value INT INIT := 7;
     DCL debug_array_value ARRAY (1:4) LONG_INT;
@@ -8619,6 +8621,8 @@ END M;
     assert!(info.contains("Point"), "readelf info: {info}");
     assert!(info.contains("global_cell_array"), "readelf info: {info}");
     assert!(info.contains("local_cell_array"), "readelf info: {info}");
+    assert!(info.contains("POWERSET"), "readelf info: {info}");
+    assert!(info.contains("TEXT"), "readelf info: {info}");
 
     let run = package.run();
     assert_success(&run);

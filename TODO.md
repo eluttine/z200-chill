@@ -33,7 +33,8 @@ silently skipped.
 - [x] LLVM record debug metadata for all-scalar records.
 - [x] LLVM nested-record debug metadata.
 - [x] LLVM array-of-record debug metadata.
-- [ ] LLVM text, powerset, and multidimensional array debug metadata.
+- [x] LLVM named opaque debug types for text, powerset, and runtime values.
+- [ ] LLVM detailed text/powerset members and multidimensional array debug metadata.
 - [ ] Debug metadata with LTO enabled (currently debug disables LTO).
 - [x] Automated performance benchmark suite beyond the reference baseline
       (see [benchmarks/README.md](benchmarks/README.md)).

@@ -755,6 +755,20 @@ pub fn generate(
                                     file.path.display()
                                 ));
                             }
+                            if let (Some(type_name), Some(file)) = (
+                                debug_opaque_type(&global.ty),
+                                source_map.get(var.span.source),
+                            ) {
+                                let (line, _) = crate::lexer::line_col(&file.text, var.span.start);
+                                out.push_str(&format!(
+                                    "; z200c-global-opaque {} {} {} {}|{}\n",
+                                    global.symbol,
+                                    var.name,
+                                    type_name,
+                                    line,
+                                    file.path.display()
+                                ));
+                            }
                             let described = debug_scalar_type(&resolved, profile)
                                 .map(|(name, size, encoding)| (name, size, encoding, None))
                                 .or_else(|| match global.ty {
@@ -1485,6 +1499,21 @@ fn debug_array_element(element: ArrayElement) -> Option<(&'static str, u16, &'st
     }
 }
 
+fn debug_opaque_type(ty: &LlvmType) -> Option<&'static str> {
+    match ty {
+        LlvmType::Text { .. } => Some("TEXT"),
+        LlvmType::PowerSet => Some("POWERSET"),
+        LlvmType::Association => Some("ASSOCIATION"),
+        LlvmType::Access { .. } => Some("ACCESS"),
+        LlvmType::Event => Some("EVENT"),
+        LlvmType::Buffer => Some("BUFFER"),
+        LlvmType::Bits => Some("BITS"),
+        LlvmType::Slice(_) => Some("SLICE"),
+        LlvmType::Moreta(_) => Some("MORETA"),
+        _ => None,
+    }
+}
+
 fn debug_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -1892,6 +1921,51 @@ fn debug_struct_array_type(
     Some(type_id)
 }
 
+fn debug_var_opaque_marker(line: &str) -> Option<(String, String, String, i64)> {
+    let rest = line.trim().strip_prefix("; z200c-var-opaque ")?;
+    let mut parts = rest.split_whitespace();
+    Some((
+        parts.next()?.to_owned(),
+        parts.next()?.to_owned(),
+        parts.next()?.to_owned(),
+        parts.next()?.parse().ok()?,
+    ))
+}
+
+fn debug_global_opaque_marker(line: &str) -> Option<(String, String, String, i64, String)> {
+    let rest = line.trim().strip_prefix("; z200c-global-opaque ")?;
+    let mut parts = rest.split_whitespace();
+    let symbol = parts.next()?.to_owned();
+    let name = parts.next()?.to_owned();
+    let type_name = parts.next()?.to_owned();
+    let location = parts.next()?;
+    let (line_number, path) = location.split_once('|')?;
+    Some((
+        symbol,
+        name,
+        type_name,
+        line_number.parse().ok()?,
+        path.to_owned(),
+    ))
+}
+
+fn debug_opaque_type_id(
+    metadata: &mut Vec<String>,
+    opaque_types: &mut HashMap<String, usize>,
+    type_name: &str,
+) -> usize {
+    if let Some(type_id) = opaque_types.get(type_name) {
+        return *type_id;
+    }
+    let type_id = metadata.len();
+    metadata.push(format!(
+        "!{type_id} = !DICompositeType(tag: DW_TAG_structure_type, name: \"{}\", flags: DIFlagPublic)",
+        debug_escape(type_name)
+    ));
+    opaque_types.insert(type_name.to_owned(), type_id);
+    type_id
+}
+
 fn debug_var_struct_marker(line: &str) -> Option<(String, String, usize, i64)> {
     let rest = line.trim().strip_prefix("; z200c-var-struct ")?;
     let mut parts = rest.split_whitespace();
@@ -2077,10 +2151,50 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
     let mut dbg_array_types: HashMap<(String, u16, String, usize), usize> = HashMap::new();
     let mut dbg_struct_types: HashMap<usize, usize> = HashMap::new();
     let mut dbg_struct_array_types: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut dbg_opaque_types: HashMap<String, usize> = HashMap::new();
     let mut global_expressions = Vec::new();
     let mut output_lines: Vec<String> = Vec::with_capacity(lines.len());
     for (line_index, line) in lines.iter().enumerate() {
         if debug_struct_marker(line).is_some() {
+            continue;
+        }
+        if let Some((symbol, name, type_name, line_number, path)) = debug_global_opaque_marker(line)
+        {
+            let type_id = debug_opaque_type_id(&mut metadata, &mut dbg_opaque_types, &type_name);
+            let file_id = if let Some(file_id) = file_ids.get(&path) {
+                *file_id
+            } else {
+                let file_id = metadata.len();
+                let (directory, filename) = debug_split_path(&path);
+                metadata.push(format!(
+                    "!{file_id} = !DIFile(filename: \"{}\", directory: \"{}\")",
+                    debug_escape(&filename),
+                    debug_escape(&directory)
+                ));
+                file_ids.insert(path.clone(), file_id);
+                file_id
+            };
+            let variable = metadata.len();
+            metadata.push(format!(
+                "!{variable} = distinct !DIGlobalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{}, isLocal: false, isDefinition: true)",
+                debug_escape(&name),
+                file_id,
+                file_id,
+                type_id
+            ));
+            let expression = metadata.len();
+            metadata.push(format!(
+                "!{expression} = !DIGlobalVariableExpression(var: !{variable}, expr: !DIExpression())"
+            ));
+            global_expressions.push(expression);
+            let needle = format!("{symbol} = ");
+            if let Some(global_line) = output_lines
+                .iter_mut()
+                .rev()
+                .find(|line| line.starts_with(&needle))
+            {
+                global_line.push_str(&format!(", !dbg !{expression}"));
+            }
             continue;
         }
         if let Some((symbol, name, id, length, line_number, path)) =
@@ -2287,6 +2401,21 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
         }
         if line_index == function.end {
             output_lines.push(line.clone());
+            continue;
+        }
+        if let Some((symbol, name, type_name, line_number)) = debug_var_opaque_marker(line) {
+            let type_id = debug_opaque_type_id(&mut metadata, &mut dbg_opaque_types, &type_name);
+            let variable = metadata.len();
+            metadata.push(format!(
+                "!{variable} = !DILocalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{type_id})",
+                debug_escape(&name),
+                function.subprogram,
+                file_ids[&function.file]
+            ));
+            output_lines.push(format!(
+                "  call void @llvm.dbg.declare(metadata ptr {symbol}, metadata !{variable}, metadata !DIExpression()), !dbg !{}",
+                function.current_location
+            ));
             continue;
         }
         if let Some((symbol, name, id, length, line_number)) = debug_var_array_struct_marker(line) {
@@ -6210,6 +6339,11 @@ impl<'a> Generator<'a> {
             self.entry_allocas.push_str(&format!(
                 "  ; z200c-var-struct {} {} {} {}\n",
                 symbol, name, id.0, line
+            ));
+        } else if let Some(type_name) = debug_opaque_type(llvm_ty) {
+            self.entry_allocas.push_str(&format!(
+                "  ; z200c-var-opaque {} {} {} {}\n",
+                symbol, name, type_name, line
             ));
         }
     }
