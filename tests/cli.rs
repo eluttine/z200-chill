@@ -8555,11 +8555,13 @@ M: MODULE
   DCL global_array_value ARRAY (1:4) INT;
   DCL global_cell Cell;
   DCL global_box Boxed;
+  DCL global_cell_array ARRAY (1:4) Cell;
   Probe: PROC () RETURNS (INT);
     DCL debug_marker_value INT INIT := 7;
     DCL debug_array_value ARRAY (1:4) LONG_INT;
     DCL local_cell Cell;
     DCL local_box Boxed;
+    DCL local_cell_array ARRAY (1:4) Cell;
     RETURN (debug_marker_value);
   END Probe;
   Add: PROC (left_marker INT, right_marker INT) RETURNS (INT);
@@ -8615,6 +8617,8 @@ END M;
     assert!(info.contains("global_box"), "readelf info: {info}");
     assert!(info.contains("Boxed"), "readelf info: {info}");
     assert!(info.contains("Point"), "readelf info: {info}");
+    assert!(info.contains("global_cell_array"), "readelf info: {info}");
+    assert!(info.contains("local_cell_array"), "readelf info: {info}");
 
     let run = package.run();
     assert_success(&run);

@@ -741,6 +741,20 @@ pub fn generate(
                                     file.path.display()
                                 ));
                             }
+                            if let (LlvmType::Array(ArrayElement::Struct(id), length), Some(file)) =
+                                (global.ty, source_map.get(var.span.source))
+                            {
+                                let (line, _) = crate::lexer::line_col(&file.text, var.span.start);
+                                out.push_str(&format!(
+                                    "; z200c-global-array-struct {} {} {} {} {}|{}\n",
+                                    global.symbol,
+                                    var.name,
+                                    id.0,
+                                    length,
+                                    line,
+                                    file.path.display()
+                                ));
+                            }
                             let described = debug_scalar_type(&resolved, profile)
                                 .map(|(name, size, encoding)| (name, size, encoding, None))
                                 .or_else(|| match global.ty {
@@ -1808,6 +1822,76 @@ fn debug_struct_type(
     Some(type_id)
 }
 
+fn debug_var_array_struct_marker(line: &str) -> Option<(String, String, usize, usize, i64)> {
+    let rest = line.trim().strip_prefix("; z200c-var-array-struct ")?;
+    let mut parts = rest.split_whitespace();
+    Some((
+        parts.next()?.to_owned(),
+        parts.next()?.to_owned(),
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ))
+}
+
+fn debug_global_array_struct_marker(
+    line: &str,
+) -> Option<(String, String, usize, usize, i64, String)> {
+    let rest = line.trim().strip_prefix("; z200c-global-array-struct ")?;
+    let mut parts = rest.split_whitespace();
+    let symbol = parts.next()?.to_owned();
+    let name = parts.next()?.to_owned();
+    let id = parts.next()?.parse().ok()?;
+    let length = parts.next()?.parse().ok()?;
+    let location = parts.next()?;
+    let (line_number, path) = location.split_once('|')?;
+    Some((
+        symbol,
+        name,
+        id,
+        length,
+        line_number.parse().ok()?,
+        path.to_owned(),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn debug_struct_array_type(
+    metadata: &mut Vec<String>,
+    dbg_types: &mut HashMap<(String, u16, String), usize>,
+    dbg_struct_types: &mut HashMap<usize, usize>,
+    dbg_struct_array_types: &mut HashMap<(usize, usize), usize>,
+    struct_defs: &HashMap<usize, DebugStructDef>,
+    file_ids: &mut HashMap<String, usize>,
+    id: usize,
+    length: usize,
+) -> Option<usize> {
+    if let Some(type_id) = dbg_struct_array_types.get(&(id, length)) {
+        return Some(*type_id);
+    }
+    let element = debug_struct_type(
+        metadata,
+        dbg_types,
+        dbg_struct_types,
+        struct_defs,
+        file_ids,
+        id,
+    )?;
+    let mut sizes = HashMap::new();
+    let (bytes, _) = debug_struct_size(id, struct_defs, &mut sizes)?;
+    let subrange = metadata.len();
+    metadata.push(format!("!{subrange} = !DISubrange(count: {length})"));
+    let elements = metadata.len();
+    metadata.push(format!("!{elements} = !{{!{subrange}}}"));
+    let type_id = metadata.len();
+    metadata.push(format!(
+        "!{type_id} = !DICompositeType(tag: DW_TAG_array_type, baseType: !{element}, size: {}, elements: !{elements})",
+        bytes * 8 * length as u64
+    ));
+    dbg_struct_array_types.insert((id, length), type_id);
+    Some(type_id)
+}
+
 fn debug_var_struct_marker(line: &str) -> Option<(String, String, usize, i64)> {
     let rest = line.trim().strip_prefix("; z200c-var-struct ")?;
     let mut parts = rest.split_whitespace();
@@ -1992,9 +2076,64 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
     let mut dbg_types: HashMap<(String, u16, String), usize> = HashMap::new();
     let mut dbg_array_types: HashMap<(String, u16, String, usize), usize> = HashMap::new();
     let mut dbg_struct_types: HashMap<usize, usize> = HashMap::new();
+    let mut dbg_struct_array_types: HashMap<(usize, usize), usize> = HashMap::new();
     let mut global_expressions = Vec::new();
     let mut output_lines: Vec<String> = Vec::with_capacity(lines.len());
     for (line_index, line) in lines.iter().enumerate() {
+        if debug_struct_marker(line).is_some() {
+            continue;
+        }
+        if let Some((symbol, name, id, length, line_number, path)) =
+            debug_global_array_struct_marker(line)
+        {
+            let Some(type_id) = debug_struct_array_type(
+                &mut metadata,
+                &mut dbg_types,
+                &mut dbg_struct_types,
+                &mut dbg_struct_array_types,
+                &struct_defs,
+                &mut file_ids,
+                id,
+                length,
+            ) else {
+                continue;
+            };
+            let file_id = if let Some(file_id) = file_ids.get(&path) {
+                *file_id
+            } else {
+                let file_id = metadata.len();
+                let (directory, filename) = debug_split_path(&path);
+                metadata.push(format!(
+                    "!{file_id} = !DIFile(filename: \"{}\", directory: \"{}\")",
+                    debug_escape(&filename),
+                    debug_escape(&directory)
+                ));
+                file_ids.insert(path.clone(), file_id);
+                file_id
+            };
+            let variable = metadata.len();
+            metadata.push(format!(
+                "!{variable} = distinct !DIGlobalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{}, isLocal: false, isDefinition: true)",
+                debug_escape(&name),
+                file_id,
+                file_id,
+                type_id
+            ));
+            let expression = metadata.len();
+            metadata.push(format!(
+                "!{expression} = !DIGlobalVariableExpression(var: !{variable}, expr: !DIExpression())"
+            ));
+            global_expressions.push(expression);
+            let needle = format!("{symbol} = ");
+            if let Some(global_line) = output_lines
+                .iter_mut()
+                .rev()
+                .find(|line| line.starts_with(&needle))
+            {
+                global_line.push_str(&format!(", !dbg !{expression}"));
+            }
+            continue;
+        }
         if let Some((symbol, name, id, line_number, path)) = debug_global_struct_marker(line) {
             let Some(type_id) = debug_struct_type(
                 &mut metadata,
@@ -2148,6 +2287,31 @@ fn add_debug_metadata(out: &str, strings: &[(String, String)]) -> String {
         }
         if line_index == function.end {
             output_lines.push(line.clone());
+            continue;
+        }
+        if let Some((symbol, name, id, length, line_number)) = debug_var_array_struct_marker(line) {
+            if let Some(type_id) = debug_struct_array_type(
+                &mut metadata,
+                &mut dbg_types,
+                &mut dbg_struct_types,
+                &mut dbg_struct_array_types,
+                &struct_defs,
+                &mut file_ids,
+                id,
+                length,
+            ) {
+                let variable = metadata.len();
+                metadata.push(format!(
+                    "!{variable} = !DILocalVariable(name: \"{}\", scope: !{}, file: !{}, line: {line_number}, type: !{type_id})",
+                    debug_escape(&name),
+                    function.subprogram,
+                    file_ids[&function.file]
+                ));
+                output_lines.push(format!(
+                    "  call void @llvm.dbg.declare(metadata ptr {symbol}, metadata !{variable}, metadata !DIExpression()), !dbg !{}",
+                    function.current_location
+                ));
+            }
             continue;
         }
         if let Some((symbol, name, id, line_number)) = debug_var_struct_marker(line) {
@@ -6031,7 +6195,12 @@ impl<'a> Generator<'a> {
             return;
         }
         if let LlvmType::Array(element, length) = llvm_ty {
-            if let Some((type_name, size, encoding)) = debug_array_element(*element) {
+            if let ArrayElement::Struct(id) = element {
+                self.entry_allocas.push_str(&format!(
+                    "  ; z200c-var-array-struct {} {} {} {} {}\n",
+                    symbol, name, id.0, length, line
+                ));
+            } else if let Some((type_name, size, encoding)) = debug_array_element(*element) {
                 self.entry_allocas.push_str(&format!(
                     "  ; z200c-var-array {} {} {} {} {} {} {}\n",
                     symbol, name, type_name, size, encoding, length, line

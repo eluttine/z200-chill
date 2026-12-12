@@ -12,6 +12,7 @@ This branch accumulates changes before the next release.
   record fields.
 - `DIDerivedType` members with names, sizes, and byte offsets computed from the
   LLVM scalar layout.
+- Single-dimension arrays of records.
 - Record locals and module globals emit variable metadata using the new types.
 - Debug regression asserts structure types, members, `local_cell`, and
   `global_cell`.
