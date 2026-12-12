@@ -6,6 +6,8 @@
 
 - `exception-handling` now has a C `setjmp`/`longjmp` reference for handler
   overhead comparison.
+- DWARF structure types and members for moreta module, region, and task modes
+  whose components are scalars or supported records.
 
 ## 1.12.0
 

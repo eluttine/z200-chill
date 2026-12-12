@@ -10,6 +10,8 @@ This branch accumulates changes before the next release.
 
 - `benchmarks/exception-handling` now compares against C `setjmp`/`longjmp`.
   - Local ratio is roughly 17x, exposing handler setup cost.
+- Moreta debug layouts for module, region, and task modes with scalar or
+  supported record components.
 
 ## Accumulating
 

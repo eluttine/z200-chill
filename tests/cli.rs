@@ -8551,6 +8551,10 @@ M: MODULE
   NEWMODE Cell = STRUCT (value INT, weight LONG_INT);
   NEWMODE Point = STRUCT (x INT, y INT);
   NEWMODE Boxed = STRUCT (origin Point, weight LONG_INT);
+  NEWMODE Meter = MODULE BODY
+    DCL reading INT;
+  END Meter;
+  DCL global_meter Meter;
   DCL global_marker_value INT INIT := 5;
   DCL global_array_value ARRAY (1:4) INT;
   DCL global_cell Cell;
@@ -8629,6 +8633,8 @@ END M;
     assert!(info.contains("global_point_grid"), "readelf info: {info}");
     assert!(info.contains("POWERSET"), "readelf info: {info}");
     assert!(info.contains("TEXT"), "readelf info: {info}");
+    assert!(info.contains("Meter"), "readelf info: {info}");
+    assert!(info.contains("reading"), "readelf info: {info}");
     assert!(info.contains("record_alias"), "readelf info: {info}");
     assert!(info.contains("embedded_access"), "readelf info: {info}");
     assert!(info.contains("items"), "readelf info: {info}");

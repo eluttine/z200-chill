@@ -497,6 +497,9 @@ pub fn generate(
     }
     emit_struct_drop_functions(&mut out, modes, &struct_list)?;
     emit_moreta_types(&mut out, modes)?;
+    if llvm_debug_enabled() {
+        emit_debug_moreta_markers(&mut out, modes, profile);
+    }
     emit_moreta_drop_functions(&mut out, modes)?;
     for (module, name, _def) in &process_list {
         let sig = processes
@@ -781,19 +784,43 @@ pub fn generate(
                                     file.path.display()
                                 ));
                             }
+                            let moreta_described = if let LlvmType::Moreta(id) = global.ty {
+                                if debug_moreta_fields(id, modes, profile).is_some() {
+                                    if let Some(file) = source_map.get(var.span.source) {
+                                        let (line, _) =
+                                            crate::lexer::line_col(&file.text, var.span.start);
+                                        out.push_str(&format!(
+                                            "; z200c-global-struct {} {} {} {}|{}\n",
+                                            global.symbol,
+                                            var.name,
+                                            debug_moreta_id(id),
+                                            line,
+                                            file.path.display()
+                                        ));
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
                             if let (Some(type_name), Some(file)) = (
                                 debug_opaque_type(&global.ty),
                                 source_map.get(var.span.source),
                             ) {
-                                let (line, _) = crate::lexer::line_col(&file.text, var.span.start);
-                                out.push_str(&format!(
-                                    "; z200c-global-opaque {} {} {} {}|{}\n",
-                                    global.symbol,
-                                    var.name,
-                                    type_name,
-                                    line,
-                                    file.path.display()
-                                ));
+                                if !moreta_described {
+                                    let (line, _) =
+                                        crate::lexer::line_col(&file.text, var.span.start);
+                                    out.push_str(&format!(
+                                        "; z200c-global-opaque {} {} {} {}|{}\n",
+                                        global.symbol,
+                                        var.name,
+                                        type_name,
+                                        line,
+                                        file.path.display()
+                                    ));
+                                }
                             }
                             let described = debug_scalar_type(&resolved, profile)
                                 .map(|(name, size, encoding)| (name, size, encoding, None))
@@ -1459,6 +1486,71 @@ fn debug_struct_fields(
         None
     } else {
         Some(fields)
+    }
+}
+
+fn debug_type_descriptor(
+    ty: &Type,
+    modes: &ModeTable,
+    profile: crate::manifest::WidthProfile,
+) -> Option<String> {
+    if let Some((name, size, encoding)) = debug_scalar_type(ty, profile) {
+        return Some(format!("b:{name}:{size}:{encoding}"));
+    }
+    if let Type::Struct(id) = ty {
+        debug_struct_fields(*id, modes, profile, &mut HashSet::new())?;
+        return Some(format!("s:{}", id.0));
+    }
+    None
+}
+
+fn debug_moreta_fields(
+    id: crate::types::MoretaId,
+    modes: &ModeTable,
+    profile: crate::manifest::WidthProfile,
+) -> Option<Vec<String>> {
+    let components = moreta_var_components(id, modes);
+    if components.is_empty() {
+        return None;
+    }
+    let mut fields = Vec::with_capacity(components.len());
+    for (name, ty) in components {
+        let descriptor = debug_type_descriptor(&ty, modes, profile)?;
+        fields.push(format!("{name}:{descriptor}"));
+    }
+    Some(fields)
+}
+
+const DEBUG_MORETA_ID_BASE: usize = 1_000_000;
+
+fn debug_moreta_id(id: crate::types::MoretaId) -> usize {
+    DEBUG_MORETA_ID_BASE + id.0
+}
+
+fn emit_debug_moreta_markers(
+    out: &mut String,
+    modes: &ModeTable,
+    profile: crate::manifest::WidthProfile,
+) {
+    for (index, moreta) in modes.moretas.iter().enumerate() {
+        if !matches!(
+            moreta.kind,
+            crate::ast::MoretaKind::Module
+                | crate::ast::MoretaKind::Region
+                | crate::ast::MoretaKind::Task
+        ) {
+            continue;
+        }
+        let id = crate::types::MoretaId(index);
+        let Some(fields) = debug_moreta_fields(id, modes, profile) else {
+            continue;
+        };
+        out.push_str(&format!(
+            "; z200c-struct {} {} 0|unknown.ch {}\n",
+            debug_moreta_id(id),
+            moreta.name,
+            fields.join(",")
+        ));
     }
 }
 
@@ -6829,6 +6921,21 @@ impl<'a> Generator<'a> {
                 "  ; z200c-var-struct {} {} {} {}\n",
                 symbol, name, id.0, line
             ));
+        } else if let LlvmType::Moreta(id) = llvm_ty {
+            if debug_moreta_fields(*id, self.modes, self.profile).is_some() {
+                self.entry_allocas.push_str(&format!(
+                    "  ; z200c-var-struct {} {} {} {}\n",
+                    symbol,
+                    name,
+                    debug_moreta_id(*id),
+                    line
+                ));
+            } else if let Some(type_name) = debug_opaque_type(llvm_ty) {
+                self.entry_allocas.push_str(&format!(
+                    "  ; z200c-var-opaque {} {} {} {}\n",
+                    symbol, name, type_name, line
+                ));
+            }
         } else if let Some(type_name) = debug_opaque_type(llvm_ty) {
             self.entry_allocas.push_str(&format!(
                 "  ; z200c-var-opaque {} {} {} {}\n",
