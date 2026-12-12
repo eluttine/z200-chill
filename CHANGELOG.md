@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.10.0
+
+Release focus: LLVM call overhead.
 
 ### Changed
 
@@ -10,6 +12,11 @@
 - Tail-recursive procedures can now be optimized into loops; the stack-overflow
   regression uses a non-tail recursion to keep testing stack growth.
 - LLVM folds duplicate integer range checks on already-checked values.
+
+### Known limitations
+
+- Recursive procedure calls remain several times slower than C, mostly from
+  mandatory overflow checks and per-statement source locations.
 
 ## 1.9.0
 
