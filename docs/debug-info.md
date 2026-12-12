@@ -31,9 +31,8 @@ and compilation work.
   `EVENT`, `BUFFER`, `BITS`, `SLICE`, and moreta values.
 
 The compiler passes `-g` to `clang` when debug metadata is enabled. Link-time
-optimization is disabled automatically for debug builds; clang's LTO path is not
-reliable with the generated metadata on all programs. `Z200C_LLVM_LTO` still
-controls non-debug builds.
+optimization stays enabled; set `Z200C_LLVM_LTO=0` to disable it for either debug
+or non-debug builds.
 
 ## Verification
 

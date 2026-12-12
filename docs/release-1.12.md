@@ -14,6 +14,8 @@ This branch accumulates changes before the next release.
   - Local and module-global multidimensional arrays.
 - Debug regression covers scalar and record multidimensional arrays.
 - Byte sizes for named opaque runtime types.
+- Debug builds keep LTO enabled; the earlier clang crash was caused by
+  line-tables-only debug emission and no longer reproduces.
 
 ## Accumulating
 

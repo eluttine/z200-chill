@@ -94,7 +94,7 @@ backend = "llvm"
 - LLVM compiler: `Z200C_LLVM_CC`, then `CLANG`, then `clang`
 - LLVM optimization: `Z200C_LLVM_OPT`, default `-O2`
 - LLVM LTO: enabled by default; set `Z200C_LLVM_LTO=0` to disable
-- LLVM DWARF line tables: set `Z200C_LLVM_DEBUG=1` to enable (disables LTO)
+- LLVM DWARF line tables: set `Z200C_LLVM_DEBUG=1` to enable
 - C compiler: `Z200C_CC`, then `cc`
 - Process stack size: `Z200C_PROCESS_STACK`
 - Virtual scheduler time: `Z200C_VIRTUAL_TIME=1`

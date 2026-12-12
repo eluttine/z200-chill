@@ -9,6 +9,11 @@
 - Byte sizes for named opaque runtime types (text, powerset, association, access,
   event, buffer, bits, slice).
 
+### Changed
+
+- Debug builds keep link-time optimization enabled; `Z200C_LLVM_LTO=0` still
+  disables it.
+
 ## 1.11.0
 
 Release focus: DWARF records and benchmark breadth.

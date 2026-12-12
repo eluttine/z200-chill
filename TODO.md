@@ -37,7 +37,7 @@ silently skipped.
 - [x] LLVM multidimensional array debug metadata.
 - [x] LLVM runtime-backed type sizes.
 - [ ] LLVM detailed text/powerset members.
-- [ ] Debug metadata with LTO enabled (currently debug disables LTO).
+- [x] Debug metadata with LTO enabled.
 - [x] Automated performance benchmark suite beyond the reference baseline
       (see [benchmarks/README.md](benchmarks/README.md)).
 - [x] Benchmark memory/RSS metrics (peak `VmHWM` per run).

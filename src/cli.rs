@@ -174,7 +174,7 @@ fn compile_impl(target: &Path, requested_backend: Option<Backend>) -> Result<Pat
         let optimization = std::env::var("Z200C_LLVM_OPT").unwrap_or_else(|_| "-O2".to_owned());
         let mut link = std::process::Command::new(&compiler);
         link.arg(optimization);
-        if llvm_lto_enabled() && !llvm_debug_enabled() {
+        if llvm_lto_enabled() {
             link.arg("-flto");
         }
         if llvm_debug_enabled() {
@@ -289,7 +289,7 @@ fn prepare_native_runtime(out_dir: &Path, llvm: bool) -> Result<PathBuf, String>
         .arg("-O2")
         .arg("-Wall")
         .arg("-Wextra");
-    if llvm && llvm_lto_enabled() && !llvm_debug_enabled() {
+    if llvm && llvm_lto_enabled() {
         runtime_build.arg("-flto");
     }
     let output = runtime_build
