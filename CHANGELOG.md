@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `exception-handling` now has a C `setjmp`/`longjmp` reference for handler
+  overhead comparison.
+
 ## 1.12.0
 
 Release focus: DWARF arrays and runtime types.
