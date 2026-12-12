@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.11.0
+
+Release focus: DWARF records and benchmark breadth.
 
 ### Added
 
@@ -11,6 +13,11 @@
   buffers, bits, slices, and moreta values.
 - `benchmarks/array-copy` for array-to-array copies.
 - `benchmarks/exception-handling` for raise/catch throughput (CHILL-only).
+
+### Known limitations
+
+- Opaque runtime types have no members or size yet.
+- Multidimensional arrays are flattened and not described dimensionally.
 
 ## 1.10.0
 

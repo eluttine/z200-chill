@@ -1,10 +1,10 @@
 # 1.11 development plan
 
+Status: **complete**. Release checklist: [release-1.11.0.md](release-1.11.0.md).
+
 Branch: `1.11-dev`
 
-Release focus: **DWARF records**.
-
-This branch accumulates changes before the next release.
+Release focus: **DWARF records and benchmark breadth**.
 
 ## Completed
 
@@ -21,10 +21,10 @@ This branch accumulates changes before the next release.
 - `benchmarks/array-copy` with a C reference.
 - `benchmarks/exception-handling` for raise/catch throughput (CHILL-only).
 
-## Accumulating
+## Remaining
 
-- Records with nested aggregates or arrays of records.
-- Text, powerset, and multidimensional array debug metadata.
-- Further benchmark workload families.
+- Detailed text/powerset members and sizes.
+- Multidimensional array debug metadata.
+- Debug metadata with LTO enabled.
 - Test-harness consolidation.
 - Post-1.0 semantic extensions.
