@@ -8,6 +8,7 @@
   and record elements.
 - Byte sizes for named opaque runtime types (text, powerset, association, access,
   event, buffer, bits, slice).
+- `benchmarks/matrix-transpose` for strided multidimensional access.
 
 ### Changed
 

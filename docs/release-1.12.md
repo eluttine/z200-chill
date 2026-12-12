@@ -16,6 +16,7 @@ This branch accumulates changes before the next release.
 - Byte sizes for named opaque runtime types.
 - Debug builds keep LTO enabled; the earlier clang crash was caused by
   line-tables-only debug emission and no longer reproduces.
+- `benchmarks/matrix-transpose` with a C reference.
 
 ## Accumulating
 
