@@ -4,8 +4,8 @@
 
 ### Added
 
-- DWARF structure types and member offsets for records whose fields are all
-  scalars, covering local and module-level record variables.
+- DWARF structure types and member offsets for records with scalar and nested
+  record fields, covering local and module-level record variables.
 - `benchmarks/array-copy` for array-to-array copies.
 - `benchmarks/exception-handling` for raise/catch throughput (CHILL-only).
 

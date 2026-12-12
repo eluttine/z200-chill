@@ -8,7 +8,8 @@ This branch accumulates changes before the next release.
 
 ## Completed
 
-- DWARF `DICompositeType` structure types for records with all-scalar fields.
+- DWARF `DICompositeType` structure types for records with scalar and nested
+  record fields.
 - `DIDerivedType` members with names, sizes, and byte offsets computed from the
   LLVM scalar layout.
 - Record locals and module globals emit variable metadata using the new types.

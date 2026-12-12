@@ -8549,13 +8549,17 @@ fn llvm_emits_debug_line_tables() {
         r#"
 M: MODULE
   NEWMODE Cell = STRUCT (value INT, weight LONG_INT);
+  NEWMODE Point = STRUCT (x INT, y INT);
+  NEWMODE Boxed = STRUCT (origin Point, weight LONG_INT);
   DCL global_marker_value INT INIT := 5;
   DCL global_array_value ARRAY (1:4) INT;
   DCL global_cell Cell;
+  DCL global_box Boxed;
   Probe: PROC () RETURNS (INT);
     DCL debug_marker_value INT INIT := 7;
     DCL debug_array_value ARRAY (1:4) LONG_INT;
     DCL local_cell Cell;
+    DCL local_box Boxed;
     RETURN (debug_marker_value);
   END Probe;
   Add: PROC (left_marker INT, right_marker INT) RETURNS (INT);
@@ -8607,6 +8611,10 @@ END M;
     assert!(info.contains("DW_TAG_member"), "readelf info: {info}");
     assert!(info.contains("local_cell"), "readelf info: {info}");
     assert!(info.contains("global_cell"), "readelf info: {info}");
+    assert!(info.contains("local_box"), "readelf info: {info}");
+    assert!(info.contains("global_box"), "readelf info: {info}");
+    assert!(info.contains("Boxed"), "readelf info: {info}");
+    assert!(info.contains("Point"), "readelf info: {info}");
 
     let run = package.run();
     assert_success(&run);

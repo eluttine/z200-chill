@@ -1375,6 +1375,39 @@ pub fn generate(
     Ok(out)
 }
 
+fn debug_struct_fields(
+    id: crate::types::ModeId,
+    modes: &ModeTable,
+    profile: crate::manifest::WidthProfile,
+    visiting: &mut HashSet<crate::types::ModeId>,
+) -> Option<Vec<String>> {
+    if !visiting.insert(id) {
+        return None;
+    }
+    let mode = modes.get(id);
+    let mut fields = Vec::new();
+    for field in &mode.fields {
+        if let Some((type_name, size, encoding)) = debug_scalar_type(&field.ty, profile) {
+            fields.push(format!(
+                "{}:b:{}:{}:{}",
+                field.name, type_name, size, encoding
+            ));
+        } else if let Type::Struct(nested) = field.ty {
+            debug_struct_fields(nested, modes, profile, visiting)?;
+            fields.push(format!("{}:s:{}", field.name, nested.0));
+        } else {
+            visiting.remove(&id);
+            return None;
+        }
+    }
+    visiting.remove(&id);
+    if fields.is_empty() {
+        None
+    } else {
+        Some(fields)
+    }
+}
+
 fn emit_debug_struct_markers(
     out: &mut String,
     modes: &ModeTable,
@@ -1383,23 +1416,10 @@ fn emit_debug_struct_markers(
     profile: crate::manifest::WidthProfile,
 ) {
     for id in ids {
-        let mode = modes.get(*id);
-        let mut fields = Vec::new();
-        let mut supported = true;
-        for field in &mode.fields {
-            if let Some((type_name, size, encoding)) = debug_scalar_type(&field.ty, profile) {
-                fields.push(format!(
-                    "{}:{}:{}:{}",
-                    field.name, type_name, size, encoding
-                ));
-            } else {
-                supported = false;
-                break;
-            }
-        }
-        if !supported || fields.is_empty() {
+        let Some(fields) = debug_struct_fields(*id, modes, profile, &mut HashSet::new()) else {
             continue;
-        }
+        };
+        let mode = modes.get(*id);
         let (line, path) = match mode.span {
             Some(span) => source_map
                 .get(span.source)
@@ -1607,7 +1627,16 @@ fn debug_array_type(
     id
 }
 
-type DebugStructField = (String, String, u16, String);
+enum DebugFieldType {
+    Basic {
+        type_name: String,
+        size: u16,
+        encoding: String,
+    },
+    Struct(usize),
+}
+
+type DebugStructField = (String, DebugFieldType);
 type DebugStructDef = (String, i64, String, Vec<DebugStructField>);
 
 fn debug_struct_marker(line: &str) -> Option<(usize, DebugStructDef)> {
@@ -1621,12 +1650,17 @@ fn debug_struct_marker(line: &str) -> Option<(usize, DebugStructDef)> {
     let mut fields = Vec::new();
     for field in fields_text.split(',') {
         let mut pieces = field.split(':');
-        fields.push((
-            pieces.next()?.to_owned(),
-            pieces.next()?.to_owned(),
-            pieces.next()?.parse().ok()?,
-            pieces.next()?.to_owned(),
-        ));
+        let field_name = pieces.next()?.to_owned();
+        let field_type = match pieces.next()? {
+            "b" => DebugFieldType::Basic {
+                type_name: pieces.next()?.to_owned(),
+                size: pieces.next()?.parse().ok()?,
+                encoding: pieces.next()?.to_owned(),
+            },
+            "s" => DebugFieldType::Struct(pieces.next()?.parse().ok()?),
+            _ => return None,
+        };
+        fields.push((field_name, field_type));
     }
     Some((
         id,
@@ -1634,20 +1668,59 @@ fn debug_struct_marker(line: &str) -> Option<(usize, DebugStructDef)> {
     ))
 }
 
-fn debug_struct_layout(fields: &[DebugStructField]) -> (u64, Vec<u64>) {
+fn debug_field_size(
+    field: &DebugFieldType,
+    struct_defs: &HashMap<usize, DebugStructDef>,
+    sizes: &mut HashMap<usize, (u64, u64)>,
+) -> Option<(u64, u64)> {
+    match field {
+        DebugFieldType::Basic { size, .. } => {
+            let bytes = u64::from(*size).div_ceil(8).max(1);
+            Some((bytes, bytes))
+        }
+        DebugFieldType::Struct(id) => debug_struct_size(*id, struct_defs, sizes),
+    }
+}
+
+fn debug_struct_size(
+    id: usize,
+    struct_defs: &HashMap<usize, DebugStructDef>,
+    sizes: &mut HashMap<usize, (u64, u64)>,
+) -> Option<(u64, u64)> {
+    if let Some(size) = sizes.get(&id) {
+        return Some(*size);
+    }
+    let (_, _, _, fields) = struct_defs.get(&id)?;
+    let mut offset = 0u64;
+    let mut max_align = 1u64;
+    for (_, field) in fields {
+        let (size, align) = debug_field_size(field, struct_defs, sizes)?;
+        offset = offset.div_ceil(align) * align + size;
+        max_align = max_align.max(align);
+    }
+    let total = offset.div_ceil(max_align) * max_align;
+    sizes.insert(id, (total, max_align));
+    Some((total, max_align))
+}
+
+fn debug_struct_layout(
+    id: usize,
+    struct_defs: &HashMap<usize, DebugStructDef>,
+) -> Option<(u64, Vec<u64>)> {
+    let (_, _, _, fields) = struct_defs.get(&id)?;
+    let mut sizes = HashMap::new();
     let mut offset = 0u64;
     let mut max_align = 1u64;
     let mut offsets = Vec::with_capacity(fields.len());
-    for (_, _, size, _) in fields {
-        let bytes = u64::from(*size) / 8;
-        let bytes = bytes.max(1);
-        offset = offset.div_ceil(bytes) * bytes;
+    for (_, field) in fields {
+        let (size, align) = debug_field_size(field, struct_defs, &mut sizes)?;
+        offset = offset.div_ceil(align) * align;
         offsets.push(offset * 8);
-        offset += bytes;
-        max_align = max_align.max(bytes);
+        offset += size;
+        max_align = max_align.max(align);
     }
     let total = offset.div_ceil(max_align) * max_align;
-    (total * 8, offsets)
+    Some((total * 8, offsets))
 }
 
 fn debug_struct_type(
@@ -1675,10 +1748,32 @@ fn debug_struct_type(
         file_ids.insert(path.clone(), file_id);
         file_id
     };
-    let (size, offsets) = debug_struct_layout(fields);
+    let (size, offsets) = debug_struct_layout(id, struct_defs)?;
     let mut members = Vec::with_capacity(fields.len());
-    for ((field_name, type_name, field_size, encoding), offset) in fields.iter().zip(&offsets) {
-        let base = debug_basic_type(metadata, dbg_types, type_name, *field_size, encoding);
+    for ((field_name, field_type), offset) in fields.iter().zip(&offsets) {
+        let (base, field_size) = match field_type {
+            DebugFieldType::Basic {
+                type_name,
+                size,
+                encoding,
+            } => (
+                debug_basic_type(metadata, dbg_types, type_name, *size, encoding),
+                *size,
+            ),
+            DebugFieldType::Struct(nested) => {
+                let base = debug_struct_type(
+                    metadata,
+                    dbg_types,
+                    dbg_struct_types,
+                    struct_defs,
+                    file_ids,
+                    *nested,
+                )?;
+                let mut sizes = HashMap::new();
+                let (bytes, _) = debug_struct_size(*nested, struct_defs, &mut sizes)?;
+                (base, u16::try_from(bytes * 8).unwrap_or(u16::MAX))
+            }
+        };
         let member = metadata.len();
         metadata.push(format!(
             "!{member} = !DIDerivedType(tag: DW_TAG_member, name: \"{}\", file: !{}, line: {}, baseType: !{}, size: {}, offset: {}, flags: DIFlagPublic)",
