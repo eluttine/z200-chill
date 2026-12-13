@@ -157,8 +157,8 @@ impl<'a> Interpreter<'a> {
             ir::Expr::Builtin {
                 builtin,
                 args,
+                ty,
                 span,
-                ..
             } => {
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
@@ -304,6 +304,55 @@ impl<'a> Interpreter<'a> {
                             }
                         };
                         Ok(Value::Int { value, kind: None })
+                    }
+                    crate::builtins::Builtin::Card
+                    | crate::builtins::Builtin::Max
+                    | crate::builtins::Builtin::Min => {
+                        let Some(Value::PowerSet(set)) = values.first() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "CARD/MAX/MIN require a powerset value",
+                            ));
+                        };
+                        if matches!(builtin, crate::builtins::Builtin::Card) {
+                            return Ok(Value::Int {
+                                value: set.len() as i128,
+                                kind: None,
+                            });
+                        }
+                        let element = if matches!(builtin, crate::builtins::Builtin::Max) {
+                            set.iter().next_back()
+                        } else {
+                            set.iter().next()
+                        };
+                        let Some(element) = element.copied() else {
+                            return Err(Error::exception(
+                                "EMPTY",
+                                *span,
+                                "EMPTY: MAX/MIN of empty powerset",
+                            ));
+                        };
+                        match ty {
+                            Some(Type::Bool) => Ok(Value::Bool(element != 0)),
+                            Some(Type::Char | Type::WChar) => char::from_u32(element as u32)
+                                .map(Value::Char)
+                                .ok_or_else(|| {
+                                    Error::exception(
+                                        "RANGEFAIL",
+                                        *span,
+                                        "RANGEFAIL: powerset element",
+                                    )
+                                }),
+                            Some(Type::Int(kind)) => Ok(Value::Int {
+                                value: element,
+                                kind: Some(*kind),
+                            }),
+                            _ => Ok(Value::Int {
+                                value: element,
+                                kind: None,
+                            }),
+                        }
                     }
                     crate::builtins::Builtin::Terminate => {
                         let Some(Value::Ref(reference)) = values.first() else {

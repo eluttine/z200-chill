@@ -4878,6 +4878,32 @@ impl Checker {
                     }
                     Some(Type::IntLiteral)
                 }
+                crate::builtins::Builtin::Card
+                | crate::builtins::Builtin::Max
+                | crate::builtins::Builtin::Min => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "CARD/MAX/MIN take exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    let Type::PowerSet(powerset) = ty else {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!(
+                                "CARD/MAX/MIN require a powerset value, found {}",
+                                ty.describe()
+                            ),
+                        ));
+                    };
+                    match builtin {
+                        crate::builtins::Builtin::Card => Some(Type::IntLiteral),
+                        _ => Some(powerset_member_type(powerset.member)),
+                    }
+                }
                 crate::builtins::Builtin::Terminate => {
                     if args.len() != 1 {
                         return Err(Error::coded(

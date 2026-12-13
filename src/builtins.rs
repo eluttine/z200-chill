@@ -34,6 +34,12 @@ pub enum Builtin {
     Succ,
     /// Internal integer representation of a discrete value.
     Num,
+    /// Number of elements in a powerset value.
+    Card,
+    /// Greatest element of a powerset value.
+    Max,
+    /// Smallest element of a powerset value.
+    Min,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +69,9 @@ pub fn lookup(name: &str) -> Option<Builtin> {
         "PRED" => Some(Builtin::Pred),
         "SUCC" => Some(Builtin::Succ),
         "NUM" => Some(Builtin::Num),
+        "CARD" => Some(Builtin::Card),
+        "MAX" => Some(Builtin::Max),
+        "MIN" => Some(Builtin::Min),
         _ => None,
     }
 }

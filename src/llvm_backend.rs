@@ -6954,6 +6954,92 @@ impl<'a> Generator<'a> {
                     _ => Err("llvm backend: NUM requires a discrete value".to_owned()),
                 }
             }
+            Builtin::Card | Builtin::Max | Builtin::Min => {
+                let value = self.expr(args.first().ok_or_else(|| {
+                    "llvm backend: CARD/MAX/MIN require an argument".to_owned()
+                })?)?;
+                if value.ty != LlvmType::PowerSet {
+                    return Err("llvm backend: CARD/MAX/MIN require a powerset value".to_owned());
+                }
+                let loaded = self.temp("powerset_value");
+                self.inst(&format!("{} = load %ZPowerSet, ptr {}", loaded, value.repr));
+                let length = self.temp("powerset_length");
+                self.inst(&format!(
+                    "{} = extractvalue %ZPowerSet {}, 1",
+                    length, loaded
+                ));
+                if builtin == Builtin::Card {
+                    return match result_ty {
+                        Some(Type::Int(_)) => {
+                            let narrowed = self.temp("powerset_card");
+                            self.inst(&format!("{} = trunc i64 {} to i32", narrowed, length));
+                            Ok(Value {
+                                repr: narrowed,
+                                ty: LlvmType::I32,
+                            })
+                        }
+                        _ => Ok(Value {
+                            repr: length,
+                            ty: LlvmType::I64,
+                        }),
+                    };
+                }
+                let empty = self.temp("powerset_empty");
+                self.inst(&format!("{} = icmp eq i64 {}, 0", empty, length));
+                let fail = self.new_label("powerset_fail");
+                let ok = self.new_label("powerset_ok");
+                self.inst(&format!("br i1 {}, label %{}, label %{}", empty, fail, ok));
+                self.terminated = true;
+                self.start_block(&fail);
+                let code = self.string_constant("EMPTY");
+                let message = self.string_constant("empty powerset");
+                self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+                self.inst("unreachable");
+                self.terminated = true;
+                self.start_block(&ok);
+                let items = self.temp("powerset_items");
+                self.inst(&format!(
+                    "{} = extractvalue %ZPowerSet {}, 0",
+                    items, loaded
+                ));
+                let index = if builtin == Builtin::Max {
+                    let index = self.temp("powerset_index");
+                    self.inst(&format!("{} = sub i64 {}, 1", index, length));
+                    index
+                } else {
+                    "0".to_owned()
+                };
+                let pointer = self.temp("powerset_item_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr i64, ptr {}, i64 {}",
+                    pointer, items, index
+                ));
+                let raw = self.temp("powerset_item");
+                self.inst(&format!("{} = load i64, ptr {}", raw, pointer));
+                let value = match result_ty {
+                    Some(Type::Bool) => {
+                        let narrowed = self.temp("powerset_bool");
+                        self.inst(&format!("{} = trunc i64 {} to i1", narrowed, raw));
+                        Value {
+                            repr: narrowed,
+                            ty: LlvmType::I1,
+                        }
+                    }
+                    Some(Type::Char | Type::WChar) => {
+                        let narrowed = self.temp("powerset_char");
+                        self.inst(&format!("{} = trunc i64 {} to i32", narrowed, raw));
+                        Value {
+                            repr: narrowed,
+                            ty: LlvmType::I32,
+                        }
+                    }
+                    _ => Value {
+                        repr: raw,
+                        ty: LlvmType::I64,
+                    },
+                };
+                Ok(value)
+            }
             Builtin::ReadLine => {
                 if !args.is_empty() {
                     return Err("llvm backend: READLINE takes no arguments".to_owned());
