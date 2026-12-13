@@ -5,6 +5,7 @@
 ### Added
 
 - `benchmarks/array-search` for branch-heavy binary search.
+- Full Z.200 clause conformance matrix in `docs/z200-conformance.md`.
 
 ### Changed
 

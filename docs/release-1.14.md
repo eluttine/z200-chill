@@ -13,6 +13,7 @@ This branch accumulates changes before the next release.
 - Added `scripts/check_fixtures.sh` consolidating normal, debug, fail, external,
   and pipeline verification modes.
 - `benchmarks/array-search` for branch-heavy binary search.
+- Z.200 clause conformance matrix tracking all 13 sections and appendices.
 
 ## Accumulating
 

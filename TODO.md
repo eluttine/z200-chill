@@ -46,6 +46,8 @@ silently skipped.
 - [ ] Further benchmark workload families.
 - [x] LLVM skip-check consolidation in `tests/cli.rs`.
 - [ ] Further test-harness consolidation in `tests/cli.rs`.
+- [x] Z.200 clause conformance matrix (see
+      [docs/z200-conformance.md](docs/z200-conformance.md)).
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and
