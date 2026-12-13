@@ -12,6 +12,7 @@ This branch accumulates changes before the next release.
   `skip_without_llvm!` macro.
 - Added `scripts/check_fixtures.sh` consolidating normal, debug, fail, external,
   and pipeline verification modes.
+- `benchmarks/array-search` for branch-heavy binary search.
 
 ## Accumulating
 

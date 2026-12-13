@@ -1,0 +1,5 @@
+[package]
+name = "array-search"
+
+[build]
+entry = "src/main.ch"

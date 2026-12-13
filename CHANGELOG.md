@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `benchmarks/array-search` for branch-heavy binary search.
+
 ### Changed
 
 - Consolidated the LLVM availability skip check in the CLI test suite behind a

@@ -8,6 +8,7 @@ Current families:
 | --- | --- |
 | `arithmetic` | checked integer arithmetic and control flow |
 | `array-sum` | input-driven one-dimensional arrays |
+| `array-search` | branch-heavy binary search over arrays |
 | `matrix-multiply` | multidimensional arrays and nested loops |
 | `matrix-transpose` | strided multidimensional access and copies |
 | `moreta-dispatch` | module-mode object method dispatch and state copy/commit |
