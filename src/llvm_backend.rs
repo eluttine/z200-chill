@@ -221,6 +221,17 @@ declare void @z_text_assign(ptr, ptr, i64)
 declare void @z_text_assign_slot(ptr, ptr)
 declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)
 declare i32 @_setjmp(ptr) returns_twice
+declare i64 @strlen(ptr)
+declare double @sin(double)
+declare double @cos(double)
+declare double @tan(double)
+declare double @asin(double)
+declare double @acos(double)
+declare double @atan(double)
+declare double @exp(double)
+declare double @log(double)
+declare double @log10(double)
+declare double @sqrt(double)
 declare double @llvm.fabs.f64(double)
 declare void @z_throw(ptr) noreturn
 declare ptr @z_exception_current()
@@ -7039,6 +7050,67 @@ impl<'a> Generator<'a> {
                     },
                 };
                 Ok(value)
+            }
+            Builtin::Length => {
+                let value = self.expr(
+                    args.first()
+                        .ok_or_else(|| "llvm backend: LENGTH requires an argument".to_owned())?,
+                )?;
+                match value.ty {
+                    LlvmType::Ptr => {
+                        let length = self.temp("length");
+                        self.inst(&format!(
+                            "{} = call i64 @strlen(ptr {})",
+                            length, value.repr
+                        ));
+                        Ok(Value {
+                            repr: length,
+                            ty: LlvmType::I64,
+                        })
+                    }
+                    LlvmType::Text { .. } => {
+                        let text = self.temp("length_text");
+                        self.inst(&format!("{} = load %ZText, ptr {}", text, value.repr));
+                        let length = self.temp("length");
+                        self.inst(&format!("{} = extractvalue %ZText {}, 2", length, text));
+                        Ok(Value {
+                            repr: length,
+                            ty: LlvmType::I64,
+                        })
+                    }
+                    _ => Err("llvm backend: LENGTH requires a string or text value".to_owned()),
+                }
+            }
+            Builtin::Math(op) => {
+                let value = self.expr(args.first().ok_or_else(|| {
+                    "llvm backend: math built-in requires an argument".to_owned()
+                })?)?;
+                if value.ty != LlvmType::Double {
+                    return Err(
+                        "llvm backend: math built-in requires a floating-point value".to_owned(),
+                    );
+                }
+                let name = match op {
+                    crate::builtins::MathFn::Sin => "sin",
+                    crate::builtins::MathFn::Cos => "cos",
+                    crate::builtins::MathFn::Tan => "tan",
+                    crate::builtins::MathFn::ArcSin => "asin",
+                    crate::builtins::MathFn::ArcCos => "acos",
+                    crate::builtins::MathFn::ArcTan => "atan",
+                    crate::builtins::MathFn::Exp => "exp",
+                    crate::builtins::MathFn::Ln => "log",
+                    crate::builtins::MathFn::Log => "log10",
+                    crate::builtins::MathFn::Sqrt => "sqrt",
+                };
+                let result = self.temp("math");
+                self.inst(&format!(
+                    "{} = call double @{}(double {})",
+                    result, name, value.repr
+                ));
+                Ok(Value {
+                    repr: result,
+                    ty: LlvmType::Double,
+                })
             }
             Builtin::ReadLine => {
                 if !args.is_empty() {

@@ -4904,6 +4904,48 @@ impl Checker {
                         _ => Some(powerset_member_type(powerset.member)),
                     }
                 }
+                crate::builtins::Builtin::Length => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "LENGTH takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !(is_string_type(ty) || matches!(ty, Type::Text { .. })) {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!(
+                                "LENGTH requires a string or text value, found {}",
+                                ty.describe()
+                            ),
+                        ));
+                    }
+                    Some(Type::IntLiteral)
+                }
+                crate::builtins::Builtin::Math(_) => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "math built-in takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::Float {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!(
+                                "math built-in requires a floating-point value, found {}",
+                                ty.describe()
+                            ),
+                        ));
+                    }
+                    Some(Type::Float)
+                }
                 crate::builtins::Builtin::Terminate => {
                     if args.len() != 1 {
                         return Err(Error::coded(

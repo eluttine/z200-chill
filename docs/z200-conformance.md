@@ -104,7 +104,7 @@ subset, not that it is standards-complete.
 | 6.17 | Delay case action | ✅ | ✅ | ✅ | ❌ | |
 | 6.18 | Send action | ✅ | ✅ | ✅ | ❌ | Signals and buffers |
 | 6.19 | Receive case action | ✅ | ✅ | ✅ | ❌ | `RECEIVE CASE`, `RECEIVE CASE SET` |
-| 6.20 | CHILL built-in routine calls | 🟡 | ✅ | ✅ | 🟡 | ABS/PRED/SUCC/NUM/CARD/MAX/MIN plus implementation-defined builtins; LENGTH/SIZE/UPPER/LOWER/math/text still missing |
+| 6.20 | CHILL built-in routine calls | 🟡 | ✅ | ✅ | 🟡 | ABS/PRED/SUCC/NUM/CARD/MAX/MIN/LENGTH and math routines; SIZE/UPPER/LOWER and text/library routines still missing |
 
 ## 7. Input and output
 

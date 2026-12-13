@@ -40,6 +40,24 @@ pub enum Builtin {
     Max,
     /// Smallest element of a powerset value.
     Min,
+    /// Actual length of a string or text value.
+    Length,
+    /// Standard floating-point math routine.
+    Math(MathFn),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MathFn {
+    Sin,
+    Cos,
+    Tan,
+    ArcSin,
+    ArcCos,
+    ArcTan,
+    Exp,
+    Ln,
+    Log,
+    Sqrt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +90,17 @@ pub fn lookup(name: &str) -> Option<Builtin> {
         "CARD" => Some(Builtin::Card),
         "MAX" => Some(Builtin::Max),
         "MIN" => Some(Builtin::Min),
+        "LENGTH" => Some(Builtin::Length),
+        "SIN" => Some(Builtin::Math(MathFn::Sin)),
+        "COS" => Some(Builtin::Math(MathFn::Cos)),
+        "TAN" => Some(Builtin::Math(MathFn::Tan)),
+        "ARCSIN" => Some(Builtin::Math(MathFn::ArcSin)),
+        "ARCCOS" => Some(Builtin::Math(MathFn::ArcCos)),
+        "ARCTAN" => Some(Builtin::Math(MathFn::ArcTan)),
+        "EXP" => Some(Builtin::Math(MathFn::Exp)),
+        "LN" => Some(Builtin::Math(MathFn::Ln)),
+        "LOG" => Some(Builtin::Math(MathFn::Log)),
+        "SQRT" => Some(Builtin::Math(MathFn::Sqrt)),
         _ => None,
     }
 }

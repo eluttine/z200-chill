@@ -50,8 +50,8 @@ are noted where they matter.
   - module, region, task, and interface moreta modes.
 - Declarations and initialization.
 - Expressions, conversions, comparisons, arithmetic, string and bit-string
-  operations, including the `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, and
-  `MIN` predefined value routines.
+  operations, including the `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
+  `LENGTH`, and floating-point math predefined routines.
 - Assignments, including compound assignment and array/slice/field targets.
 - Control flow: `IF`, `CASE`, `DO WHILE`, `DO FOR`, `DO FOR EVER`, `EXIT`,
   `BEGIN`, labelled actions.

@@ -354,6 +354,41 @@ impl<'a> Interpreter<'a> {
                             }),
                         }
                     }
+                    crate::builtins::Builtin::Length => {
+                        let Some(Value::String(value)) = values.first() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "LENGTH requires a string or text value",
+                            ));
+                        };
+                        Ok(Value::Int {
+                            value: value.chars().count() as i128,
+                            kind: None,
+                        })
+                    }
+                    crate::builtins::Builtin::Math(op) => {
+                        let Some(Value::Float(value)) = values.first() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "math built-in requires a floating-point value",
+                            ));
+                        };
+                        let value = match op {
+                            crate::builtins::MathFn::Sin => value.sin(),
+                            crate::builtins::MathFn::Cos => value.cos(),
+                            crate::builtins::MathFn::Tan => value.tan(),
+                            crate::builtins::MathFn::ArcSin => value.asin(),
+                            crate::builtins::MathFn::ArcCos => value.acos(),
+                            crate::builtins::MathFn::ArcTan => value.atan(),
+                            crate::builtins::MathFn::Exp => value.exp(),
+                            crate::builtins::MathFn::Ln => value.ln(),
+                            crate::builtins::MathFn::Log => value.log10(),
+                            crate::builtins::MathFn::Sqrt => value.sqrt(),
+                        };
+                        Ok(Value::Float(value))
+                    }
                     crate::builtins::Builtin::Terminate => {
                         let Some(Value::Ref(reference)) = values.first() else {
                             return Err(Error::coded(

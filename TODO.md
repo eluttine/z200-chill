@@ -48,10 +48,9 @@ silently skipped.
 - [ ] Further test-harness consolidation in `tests/cli.rs`.
 - [x] Z.200 clause conformance matrix (see
       [docs/z200-conformance.md](docs/z200-conformance.md)).
-- [x] First batch of Z.200 predefined value routines (`ABS`, `PRED`, `SUCC`,
-      `NUM`, `CARD`, `MAX`, `MIN`).
-- [ ] Remaining Z.200 predefined routines (`LENGTH`, `UPPER`, `LOWER`, `SIZE`,
-      math functions, text/IO routines).
+- [x] Predefined value routines (`ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`,
+      `MIN`, `LENGTH`, math functions).
+- [ ] Remaining Z.200 predefined routines (`UPPER`, `LOWER`, `SIZE`, text/IO).
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and
