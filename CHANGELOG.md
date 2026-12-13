@@ -6,6 +6,8 @@
 
 - `benchmarks/array-search` for branch-heavy binary search.
 - Full Z.200 clause conformance matrix in `docs/z200-conformance.md`.
+- Predefined value routines `ABS`, `PRED`, `SUCC`, and `NUM` in the interpreter
+  and LLVM backend.
 
 ### Changed
 

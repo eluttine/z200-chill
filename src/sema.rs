@@ -4821,6 +4821,63 @@ impl Checker {
                         "text index built-in was not resolved",
                     ));
                 }
+                crate::builtins::Builtin::Abs => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "ABS takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !(ty.is_int() || ty == Type::Float) {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!("ABS requires a numeric value, found {}", ty.describe()),
+                        ));
+                    }
+                    Some(ty)
+                }
+                crate::builtins::Builtin::Pred | crate::builtins::Builtin::Succ => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "PRED/SUCC take exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !(ty.is_int() || ty == Type::Char || ty == Type::WChar) {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!(
+                                "PRED/SUCC require a discrete value, found {}",
+                                ty.describe()
+                            ),
+                        ));
+                    }
+                    Some(ty)
+                }
+                crate::builtins::Builtin::Num => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "NUM takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !(ty.is_int() || ty == Type::Bool || ty == Type::Char || ty == Type::WChar) {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!("NUM requires a discrete value, found {}", ty.describe()),
+                        ));
+                    }
+                    Some(Type::IntLiteral)
+                }
                 crate::builtins::Builtin::Terminate => {
                     if args.len() != 1 {
                         return Err(Error::coded(

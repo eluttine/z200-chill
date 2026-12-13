@@ -104,7 +104,7 @@ subset, not that it is standards-complete.
 | 6.17 | Delay case action | ✅ | ✅ | ✅ | ❌ | |
 | 6.18 | Send action | ✅ | ✅ | ✅ | ❌ | Signals and buffers |
 | 6.19 | Receive case action | ✅ | ✅ | ✅ | ❌ | `RECEIVE CASE`, `RECEIVE CASE SET` |
-| 6.20 | CHILL built-in routine calls | 🟡 | ✅ | ✅ | 🟡 | Implementation-defined builtins only |
+| 6.20 | CHILL built-in routine calls | 🟡 | ✅ | ✅ | 🟡 | ABS/PRED/SUCC/NUM plus implementation-defined builtins; CARD/MAX/MIN/LENGTH/math/text still missing |
 
 ## 7. Input and output
 
@@ -173,7 +173,7 @@ subset, not that it is standards-complete.
 
 | Clause | Area | Status | I | L | C | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| 13.1 | Implementation-defined built-in routines | 🟡 | ✅ | ✅ | 🟡 | Small builtin table; no full standard library |
+| 13.1 | Implementation-defined built-in routines | 🟡 | ✅ | ✅ | 🟡 | Growing; standard value routines are being added incrementally |
 | 13.2 | Implementation-defined integer modes | ✅ | ✅ | ✅ | ✅ | 16/32/64-bit `SHORT_INT`/`INT`/`LONG_INT` |
 | 13.3 | Implementation-defined floating point modes | 🟡 | ✅ | ✅ | ✅ | One `FLOAT` mode |
 | 13.4 | Implementation-defined process names | 🟡 | ✅ | ✅ | ❌ | Internal naming only |

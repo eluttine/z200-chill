@@ -26,6 +26,14 @@ pub enum Builtin {
     GetTextIndex,
     /// Set the actual index of a TEXT/WTEXT location.
     SetTextIndex,
+    /// Absolute value of an integer or floating-point value.
+    Abs,
+    /// Predecessor of a discrete value.
+    Pred,
+    /// Successor of a discrete value.
+    Succ,
+    /// Internal integer representation of a discrete value.
+    Num,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +59,10 @@ pub fn lookup(name: &str) -> Option<Builtin> {
         "ABSTIME" => Some(Builtin::AbsoluteTime),
         "GETTEXTINDEX" => Some(Builtin::GetTextIndex),
         "SETTEXTINDEX" => Some(Builtin::SetTextIndex),
+        "ABS" => Some(Builtin::Abs),
+        "PRED" => Some(Builtin::Pred),
+        "SUCC" => Some(Builtin::Succ),
+        "NUM" => Some(Builtin::Num),
         _ => None,
     }
 }

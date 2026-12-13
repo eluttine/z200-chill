@@ -14,6 +14,7 @@ This branch accumulates changes before the next release.
   and pipeline verification modes.
 - `benchmarks/array-search` for branch-heavy binary search.
 - Z.200 clause conformance matrix tracking all 13 sections and appendices.
+- Predefined value routines `ABS`, `PRED`, `SUCC`, and `NUM`.
 
 ## Accumulating
 

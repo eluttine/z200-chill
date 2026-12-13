@@ -235,6 +235,76 @@ impl<'a> Interpreter<'a> {
                         })?;
                         Ok(Value::Duration(milliseconds))
                     }
+                    crate::builtins::Builtin::Abs => {
+                        let Some(value) = values.into_iter().next() else {
+                            return Err(Error::coded("E0507", *span, "ABS requires an argument"));
+                        };
+                        match value {
+                            Value::Int { value, kind } => {
+                                let value = value.checked_abs().ok_or_else(|| {
+                                    Error::exception("OVERFLOW", *span, "OVERFLOW: ABS")
+                                })?;
+                                Ok(Value::Int { value, kind })
+                            }
+                            Value::Float(value) => Ok(Value::Float(value.abs())),
+                            _ => Err(Error::coded("E0507", *span, "ABS requires a numeric value")),
+                        }
+                    }
+                    crate::builtins::Builtin::Pred | crate::builtins::Builtin::Succ => {
+                        let Some(value) = values.into_iter().next() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "PRED/SUCC require an argument",
+                            ));
+                        };
+                        let delta: i128 = if matches!(builtin, crate::builtins::Builtin::Pred) {
+                            -1
+                        } else {
+                            1
+                        };
+                        match value {
+                            Value::Int { value, kind } => {
+                                let value = value.checked_add(delta).ok_or_else(|| {
+                                    Error::exception("OVERFLOW", *span, "OVERFLOW: PRED/SUCC")
+                                })?;
+                                Ok(Value::Int { value, kind })
+                            }
+                            Value::Char(value) => {
+                                let code = value as i128 + delta;
+                                let value = u32::try_from(code)
+                                    .ok()
+                                    .and_then(char::from_u32)
+                                    .ok_or_else(|| {
+                                        Error::exception("RANGEFAIL", *span, "RANGEFAIL: PRED/SUCC")
+                                    })?;
+                                Ok(Value::Char(value))
+                            }
+                            _ => Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "PRED/SUCC require a discrete value",
+                            )),
+                        }
+                    }
+                    crate::builtins::Builtin::Num => {
+                        let Some(value) = values.into_iter().next() else {
+                            return Err(Error::coded("E0507", *span, "NUM requires an argument"));
+                        };
+                        let value = match value {
+                            Value::Int { value, .. } => value,
+                            Value::Bool(value) => i128::from(value),
+                            Value::Char(value) => value as i128,
+                            _ => {
+                                return Err(Error::coded(
+                                    "E0507",
+                                    *span,
+                                    "NUM requires a discrete value",
+                                ))
+                            }
+                        };
+                        Ok(Value::Int { value, kind: None })
+                    }
                     crate::builtins::Builtin::Terminate => {
                         let Some(Value::Ref(reference)) = values.first() else {
                             return Err(Error::coded(

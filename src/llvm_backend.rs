@@ -221,6 +221,7 @@ declare void @z_text_assign(ptr, ptr, i64)
 declare void @z_text_assign_slot(ptr, ptr)
 declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)
 declare i32 @_setjmp(ptr) returns_twice
+declare double @llvm.fabs.f64(double)
 declare void @z_throw(ptr) noreturn
 declare ptr @z_exception_current()
 declare i64 @z_handler_size()
@@ -6641,6 +6642,7 @@ impl<'a> Generator<'a> {
         &mut self,
         builtin: crate::builtins::Builtin,
         args: &[Node],
+        result_ty: Option<Type>,
     ) -> Result<Value, String> {
         use crate::builtins::Builtin;
         match builtin {
@@ -6847,6 +6849,110 @@ impl<'a> Generator<'a> {
                     repr: "0".to_owned(),
                     ty: LlvmType::I64,
                 })
+            }
+            Builtin::Abs => {
+                let value = self.expr(
+                    args.first()
+                        .ok_or_else(|| "llvm backend: ABS requires an argument".to_owned())?,
+                )?;
+                match value.ty {
+                    LlvmType::I64 => {
+                        let negative = self.temp("abs_negative");
+                        self.inst(&format!("{} = icmp slt i64 {}, 0", negative, value.repr));
+                        let negated = self.temp("abs_negated");
+                        self.inst(&format!("{} = sub i64 0, {}", negated, value.repr));
+                        let absolute = self.temp("abs_value");
+                        self.inst(&format!(
+                            "{} = select i1 {}, i64 {}, i64 {}",
+                            absolute, negative, negated, value.repr
+                        ));
+                        let value = Value {
+                            repr: absolute,
+                            ty: LlvmType::I64,
+                        };
+                        match result_ty {
+                            Some(Type::Int(kind)) => self.check_int_kind(value, kind),
+                            _ => Ok(value),
+                        }
+                    }
+                    LlvmType::Double => {
+                        let absolute = self.temp("abs_value");
+                        self.inst(&format!(
+                            "{} = call double @llvm.fabs.f64(double {})",
+                            absolute, value.repr
+                        ));
+                        Ok(Value {
+                            repr: absolute,
+                            ty: LlvmType::Double,
+                        })
+                    }
+                    _ => Err("llvm backend: ABS requires a numeric value".to_owned()),
+                }
+            }
+            Builtin::Pred | Builtin::Succ => {
+                let value = self
+                    .expr(args.first().ok_or_else(|| {
+                        "llvm backend: PRED/SUCC require an argument".to_owned()
+                    })?)?;
+                let delta = if builtin == Builtin::Pred { -1 } else { 1 };
+                match value.ty {
+                    LlvmType::I64 => {
+                        let next = self.temp("pred_succ");
+                        self.inst(&format!("{} = add i64 {}, {}", next, value.repr, delta));
+                        let value = Value {
+                            repr: next,
+                            ty: LlvmType::I64,
+                        };
+                        match result_ty {
+                            Some(Type::Int(kind)) => self.check_int_kind(value, kind),
+                            _ => Ok(value),
+                        }
+                    }
+                    LlvmType::I32 => {
+                        let next = self.temp("pred_succ");
+                        self.inst(&format!("{} = add i32 {}, {}", next, value.repr, delta));
+                        let widened = self.temp("pred_succ_wide");
+                        self.inst(&format!("{} = sext i32 {} to i64", widened, next));
+                        let checked = self.temp("pred_succ_checked");
+                        self.inst(&format!(
+                            "{} = call i64 @z_check_int(i64 {}, i64 0, i64 1114111)",
+                            checked, widened
+                        ));
+                        let narrowed = self.temp("pred_succ_char");
+                        self.inst(&format!("{} = trunc i64 {} to i32", narrowed, checked));
+                        Ok(Value {
+                            repr: narrowed,
+                            ty: LlvmType::I32,
+                        })
+                    }
+                    _ => Err("llvm backend: PRED/SUCC require a discrete value".to_owned()),
+                }
+            }
+            Builtin::Num => {
+                let value = self.expr(
+                    args.first()
+                        .ok_or_else(|| "llvm backend: NUM requires an argument".to_owned())?,
+                )?;
+                match value.ty {
+                    LlvmType::I64 => Ok(value),
+                    LlvmType::I32 => {
+                        let widened = self.temp("num");
+                        self.inst(&format!("{} = zext i32 {} to i64", widened, value.repr));
+                        Ok(Value {
+                            repr: widened,
+                            ty: LlvmType::I64,
+                        })
+                    }
+                    LlvmType::I1 => {
+                        let widened = self.temp("num");
+                        self.inst(&format!("{} = zext i1 {} to i64", widened, value.repr));
+                        Ok(Value {
+                            repr: widened,
+                            ty: LlvmType::I64,
+                        })
+                    }
+                    _ => Err("llvm backend: NUM requires a discrete value".to_owned()),
+                }
             }
             Builtin::ReadLine => {
                 if !args.is_empty() {
