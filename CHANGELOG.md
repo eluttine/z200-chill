@@ -6,6 +6,8 @@
 
 - Consolidated the LLVM availability skip check in the CLI test suite behind a
   `skip_without_llvm!` macro.
+- Added `scripts/check_fixtures.sh` for the normal, debug, and external fixture
+  sweeps used during releases.
 
 ## 1.13.0
 

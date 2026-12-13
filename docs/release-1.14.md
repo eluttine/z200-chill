@@ -10,6 +10,8 @@ This branch accumulates changes before the next release.
 
 - Replaced 83 repeated LLVM-availability checks in `tests/cli.rs` with a
   `skip_without_llvm!` macro.
+- Added `scripts/check_fixtures.sh` consolidating normal, debug, fail, external,
+  and pipeline verification modes.
 
 ## Accumulating
 
