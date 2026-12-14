@@ -2220,6 +2220,12 @@ impl<'a> Parser<'a> {
             });
         }
 
+        if matches!(self.kind(), Some(TokenKind::Identifier(name)) if name == "INTTIME")
+            && self.kind_at(1) == Some(&TokenKind::LParen)
+        {
+            return self.parse_inttime();
+        }
+
         match self.kind() {
             Some(TokenKind::Keyword(Keyword::Context))
             | Some(TokenKind::Keyword(Keyword::Module)) => {
@@ -2654,6 +2660,32 @@ impl<'a> Parser<'a> {
         let end = self.expect_semicolon()?;
         Ok(Action::Result {
             value,
+            span: Span::new(self.source, start.start, end.end),
+        })
+    }
+
+    fn parse_inttime(&mut self) -> Result<Action, Error> {
+        let start = self.current_span();
+        self.advance();
+        self.expect_lparen()?;
+        let time = self.parse_expr()?;
+        let mut outputs = Vec::new();
+        while self.at_comma() {
+            self.advance();
+            outputs.push(self.parse_expr()?);
+        }
+        let end = self.expect_rparen()?;
+        if outputs.is_empty() || outputs.len() > 6 {
+            return Err(Error::coded(
+                "E0200",
+                Span::new(self.source, start.start, end.end),
+                "INTTIME requires between 1 and 6 output locations",
+            ));
+        }
+        let end = self.expect_semicolon()?;
+        Ok(Action::IntTime {
+            time: Box::new(time),
+            outputs,
             span: Span::new(self.source, start.start, end.end),
         })
     }

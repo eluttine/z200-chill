@@ -672,6 +672,47 @@ int64_t z_abs_time(int64_t year, int64_t month, int64_t day, int64_t hour, int64
     return (days * 86400 + hour * 3600 + minute * 60 + second) * 1000;
 }
 
+int64_t z_inttime_component(int64_t milliseconds, int64_t component) {
+    int64_t total_seconds = milliseconds >= 0
+        ? milliseconds / 1000
+        : -((-milliseconds + 999) / 1000);
+    int64_t days;
+    int64_t seconds_of_day;
+    if (total_seconds >= 0) {
+        days = total_seconds / 86400;
+        seconds_of_day = total_seconds % 86400;
+    } else {
+        days = -((-total_seconds + 86399) / 86400);
+        seconds_of_day = total_seconds - days * 86400;
+    }
+    int64_t z = days + 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    int64_t doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t year = yoe + era * 400;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    int64_t day = doy - (153 * mp + 2) / 5 + 1;
+    int64_t month = mp < 10 ? mp + 3 : mp - 9;
+    if (month <= 2) {
+        year += 1;
+    }
+    switch (component) {
+        case 0:
+            return year;
+        case 1:
+            return month;
+        case 2:
+            return day;
+        case 3:
+            return seconds_of_day / 3600;
+        case 4:
+            return (seconds_of_day % 3600) / 60;
+        default:
+            return seconds_of_day % 60;
+    }
+}
+
 static void z_event_wait_begin(ZEvent *event, ZWaitGroup *group, int32_t index, int64_t priority) {
     ZEventWaiter *waiter = (ZEventWaiter *)calloc(1, sizeof(ZEventWaiter));
     if (waiter == NULL) {

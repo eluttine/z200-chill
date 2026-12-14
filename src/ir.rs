@@ -482,6 +482,11 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    IntTime {
+        time: Node,
+        outputs: Vec<AssignTarget>,
+        span: Span,
+    },
     Return {
         value: Option<Node>,
         span: Span,
@@ -559,6 +564,7 @@ impl Stmt {
             | Self::DelayCase { span, .. }
             | Self::Timing { span, .. }
             | Self::Cycle { span, .. }
+            | Self::IntTime { span, .. }
             | Self::Return { span, .. }
             | Self::Result { span, .. }
             | Self::If { span, .. }
@@ -593,6 +599,7 @@ fn walk_children<V: StmtVisitor>(stmt: &Stmt, visitor: &mut V) {
             walk_stmts(timeout, visitor);
         }
         Stmt::Cycle { body, .. } | Stmt::Do { body, .. } => walk_stmts(body, visitor),
+        Stmt::IntTime { .. } => {}
         Stmt::Begin { actions, .. } | Stmt::Module { actions, .. } => walk_stmts(actions, visitor),
         Stmt::If {
             branches,
@@ -1008,6 +1015,22 @@ impl Lowerer<'_> {
                 timeout: self.lower_actions(timeout)?,
                 span: *span,
             }),
+            Action::IntTime {
+                time,
+                outputs,
+                span,
+            } => {
+                let time = self.lower_expr(time)?;
+                let outputs = outputs
+                    .iter()
+                    .map(|output| self.lower_target(output))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Stmt::IntTime {
+                    time,
+                    outputs,
+                    span: *span,
+                })
+            }
             Action::Cycle {
                 duration,
                 body,

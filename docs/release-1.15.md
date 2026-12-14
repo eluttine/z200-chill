@@ -15,6 +15,7 @@ This branch accumulates changes before the next release.
 - `ALLOCATEFAIL`/`SPACEFAIL` storage exceptions and LLVM allocation null checks.
 - `WAIT` and `EXPIRED` timing routines, with `TIMERFAIL` when no supervision is
   active.
+- `INTTIME` action and declared `TIME`/`DURATION` locations in LLVM.
 
 ## Accumulating
 

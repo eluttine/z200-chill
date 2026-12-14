@@ -2642,6 +2642,42 @@ impl Checker {
                 let _ = span;
                 Ok(())
             }
+            Action::IntTime {
+                time,
+                outputs,
+                span,
+            } => {
+                let ty = self.check_expr(time)?;
+                if ty != Type::Time {
+                    return Err(Error::coded(
+                        "E0404",
+                        time.span(),
+                        format!("INTTIME requires a TIME value, found {}", ty.describe()),
+                    ));
+                }
+                if outputs.is_empty() || outputs.len() > 6 {
+                    return Err(Error::coded(
+                        "E0400",
+                        *span,
+                        "INTTIME requires between 1 and 6 output locations",
+                    ));
+                }
+                for output in outputs {
+                    let output_ty = self.location_type(output)?;
+                    if !output_ty.is_int() {
+                        return Err(Error::coded(
+                            "E0404",
+                            output.span(),
+                            format!(
+                                "INTTIME output must be an integer location, found {}",
+                                output_ty.describe()
+                            ),
+                        ));
+                    }
+                    self.types.insert(output.span(), output_ty);
+                }
+                Ok(())
+            }
             Action::Timing {
                 duration,
                 absolute,

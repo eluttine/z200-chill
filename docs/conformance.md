@@ -48,15 +48,17 @@ are noted where they matter.
   - `TEXT(n)`, `WTEXT(n)`, indexed and `DYNAMIC` surface syntax,
   - arrays, multidimensional arrays, slices, structures, sets, powersets,
   - `REF`, `PTR`, `ROW`, `NULL`, `ACCESS`, `ASSOCIATION`, `EVENT`, `BUFFER`,
-  - `DURATION`, `TIME`, `INSTANCE`,
+  - `DURATION`, `TIME`, `INSTANCE` (including declared `TIME`/`DURATION`
+    locations),
   - module, region, task, and interface moreta modes.
 - Declarations and initialization.
 - Expressions, conversions, comparisons, arithmetic, string and bit-string
   operations, including the `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
   `LENGTH` for strings, text, events, and buffers, layout-based `SIZE`,
   `UPPER`/`LOWER` for integer, float, char, string, array, and indexed text
-  modes, `EOLN`, `WAIT`, `EXPIRED`, named and inline mode arguments for
-  `SIZE`/`UPPER`/`LOWER`/`LENGTH`, and floating-point math predefined routines.
+  modes, `EOLN`, `WAIT`, `EXPIRED`, `INTTIME`, named and inline mode arguments
+  for `SIZE`/`UPPER`/`LOWER`/`LENGTH`, and floating-point math predefined
+  routines.
 - Assignments, including compound assignment and array/slice/field targets.
 - Control flow: `IF`, `CASE`, `DO WHILE`, `DO FOR`, `DO FOR EVER`, `EXIT`,
   `BEGIN`, labelled actions.

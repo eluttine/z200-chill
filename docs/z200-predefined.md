@@ -27,7 +27,7 @@ Text access, record, and index operations:
 
 Time supervision:
 
-`EXPIRED`, `WAIT`
+`EXPIRED`, `INTTIME`, `WAIT`
 
 Association and access operations:
 
@@ -59,9 +59,8 @@ Predefined value routines:
 
 ### Missing
 
-| Name | Area | Notes |
-| --- | --- | --- |
-| `INTTIME` | Time supervision (9.4) | Action assigning Gregorian components |
+None. All Appendix III.2 predefined simple names are implemented for the
+supported subset.
 
 ## Appendix III.3 — Exception names
 

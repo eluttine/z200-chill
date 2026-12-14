@@ -863,7 +863,9 @@ pub(super) fn resolve_mode(
 
 pub(super) fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String> {
     match ty {
-        Type::Int(_) | Type::IntLiteral | Type::Set(_) => Ok(LlvmType::I64),
+        Type::Int(_) | Type::IntLiteral | Type::Set(_) | Type::Time | Type::Duration => {
+            Ok(LlvmType::I64)
+        }
         Type::Bool => Ok(LlvmType::I1),
         Type::Char | Type::WChar => Ok(LlvmType::I32),
         Type::Float => Ok(LlvmType::Double),

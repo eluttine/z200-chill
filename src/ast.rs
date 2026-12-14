@@ -519,6 +519,11 @@ pub enum Action {
         body: Vec<Action>,
         span: Span,
     },
+    IntTime {
+        time: Box<Expr>,
+        outputs: Vec<Expr>,
+        span: Span,
+    },
     Return {
         value: Option<Expr>,
         span: Span,
@@ -823,6 +828,7 @@ impl Action {
             | Self::ReceiveCase { span, .. }
             | Self::Timing { span, .. }
             | Self::Cycle { span, .. }
+            | Self::IntTime { span, .. }
             | Self::DelayCase { span, .. }
             | Self::Return { span, .. }
             | Self::Result { span, .. }

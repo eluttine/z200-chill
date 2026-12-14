@@ -12,6 +12,8 @@
   `ALLOCATE` checks `calloc` failure.
 - `WAIT` and `EXPIRED` time-supervision routines; `TIMERFAIL` for `WAIT` without
   a supervision.
+- `INTTIME` action decomposing TIME values into Gregorian components.
+- Declared `TIME`/`DURATION` locations in the LLVM backend.
 
 ## 1.14.0
 

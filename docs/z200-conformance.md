@@ -104,7 +104,7 @@ subset, not that it is standards-complete.
 | 6.17 | Delay case action | ✅ | ✅ | ✅ | ❌ | |
 | 6.18 | Send action | ✅ | ✅ | ✅ | ❌ | Signals and buffers |
 | 6.19 | Receive case action | ✅ | ✅ | ✅ | ❌ | `RECEIVE CASE`, `RECEIVE CASE SET` |
-| 6.20 | CHILL built-in routine calls | 🟡 | ✅ | ✅ | 🟡 | All Appendix III.2 routines except INTTIME; see [z200-predefined.md](z200-predefined.md); remaining assoc/file attributes and runtime-parameterized modes |
+| 6.20 | CHILL built-in routine calls | ✅ | ✅ | ✅ | 🟡 | All Appendix III.2 routines implemented in interpreter/LLVM; see [z200-predefined.md](z200-predefined.md); C backend still partial and association/file attributes remain simplified |
 
 ## 7. Input and output
 
@@ -187,7 +187,7 @@ subset, not that it is standards-complete.
 | --- | --- | --- | --- |
 | I | Character set for CHILL | 🟡 | UTF-8 source; standard charset mapping not audited |
 | II | Special symbols | ✅ | |
-| III | Special simple name strings | 🟡 | Reserved words complete; predefined names tracked in [z200-predefined.md](z200-predefined.md); only `EXPIRED`, `INTTIME`, `WAIT` missing |
+| III | Special simple name strings | ✅ | Reserved words complete; all Appendix III.2 predefined names implemented (tracked in [z200-predefined.md](z200-predefined.md)); some III.3 exception names remain missing |
 | IV | Program examples | 🟡 | External `chill-test` examples cover many, not all 32 |
 | V | Decommitted features | ➖ | Not required |
 | VI | Index of production rules | ➖ | Reference |

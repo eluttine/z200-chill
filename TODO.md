@@ -53,8 +53,8 @@ silently skipped.
 - [x] Compiler directive clauses accepted as trivia.
 - [x] `EOLN` predefined routine.
 - [x] Named and inline mode arguments in predefined routines.
-- [ ] Remaining Z.200 predefined routines (`INTTIME`, text/IO completion,
-      runtime-parameterized mode arguments, unbounded string bounds).
+- [x] All Appendix III.2 predefined routines (`INTTIME` completes the list).
+- [ ] Runtime-parameterized mode arguments and unbounded string bounds.
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and

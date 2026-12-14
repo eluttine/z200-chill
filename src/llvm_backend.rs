@@ -223,6 +223,7 @@ declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i3
 declare i32 @_setjmp(ptr) returns_twice
 declare void @z_wait_deadline()
 declare void @z_expired()
+declare i64 @z_inttime_component(i64, i64)
 declare i64 @strlen(ptr)
 declare double @sin(double)
 declare double @cos(double)
@@ -1617,6 +1618,8 @@ fn debug_scalar_type(
         Type::Int(kind) => Some((kind.name(), kind.width(profile), "signed")),
         Type::Float => Some(("FLOAT", 64, "float")),
         Type::Bool => Some(("BOOL", 8, "signed")),
+        Type::Time => Some(("TIME", 64, "signed")),
+        Type::Duration => Some(("DURATION", 64, "signed")),
         _ => None,
     }
 }
