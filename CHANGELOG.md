@@ -10,6 +10,8 @@
   `docs/z200-predefined.md`.
 - Storage failures now raise standard `ALLOCATEFAIL` / `SPACEFAIL`; LLVM
   `ALLOCATE` checks `calloc` failure.
+- `WAIT` and `EXPIRED` time-supervision routines; `TIMERFAIL` for `WAIT` without
+  a supervision.
 
 ## 1.14.0
 

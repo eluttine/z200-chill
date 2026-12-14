@@ -52,6 +52,10 @@ pub enum Builtin {
     Lower,
     /// Whether the actual text index is at the end of the record.
     Eoln,
+    /// Wait for the active time supervision to expire.
+    Wait,
+    /// Trigger the timeout handler if the active supervision has expired.
+    Expired,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +117,8 @@ pub fn lookup(name: &str) -> Option<Builtin> {
         "UPPER" => Some(Builtin::Upper),
         "LOWER" => Some(Builtin::Lower),
         "EOLN" => Some(Builtin::Eoln),
+        "WAIT" => Some(Builtin::Wait),
+        "EXPIRED" => Some(Builtin::Expired),
         _ => None,
     }
 }

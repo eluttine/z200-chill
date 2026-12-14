@@ -13,6 +13,8 @@ This branch accumulates changes before the next release.
 - Debug/regression fixtures for `EOLN` and mode arguments.
 - Appendix III predefined-name and exception-name inventory.
 - `ALLOCATEFAIL`/`SPACEFAIL` storage exceptions and LLVM allocation null checks.
+- `WAIT` and `EXPIRED` timing routines, with `TIMERFAIL` when no supervision is
+  active.
 
 ## Accumulating
 

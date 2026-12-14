@@ -642,6 +642,25 @@ void z_sleep_ms(int64_t milliseconds) {
     z_timer_cancel(&group);
 }
 
+void z_expired(void) {
+    int64_t deadline = z_current_deadline();
+    if (deadline != INT64_MAX && z_now_ms() >= deadline) {
+        z_fail("Z200_TIMEOUT", "time supervision expired");
+    }
+}
+
+void z_wait_deadline(void) {
+    int64_t deadline = z_current_deadline();
+    if (deadline == INT64_MAX) {
+        z_fail("TIMERFAIL", "WAIT requires an active time supervision");
+    }
+    int64_t now = z_now_ms();
+    if (deadline > now) {
+        z_sleep_ms(deadline - now);
+    }
+    z_fail("Z200_TIMEOUT", "time supervision expired");
+}
+
 int64_t z_abs_time(int64_t year, int64_t month, int64_t day, int64_t hour, int64_t minute, int64_t second) {
     int64_t y = year - (month <= 2 ? 1 : 0);
     int64_t era = (y >= 0 ? y : y - 399) / 400;

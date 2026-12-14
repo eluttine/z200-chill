@@ -104,7 +104,7 @@ subset, not that it is standards-complete.
 | 6.17 | Delay case action | ✅ | ✅ | ✅ | ❌ | |
 | 6.18 | Send action | ✅ | ✅ | ✅ | ❌ | Signals and buffers |
 | 6.19 | Receive case action | ✅ | ✅ | ✅ | ❌ | `RECEIVE CASE`, `RECEIVE CASE SET` |
-| 6.20 | CHILL built-in routine calls | 🟡 | ✅ | ✅ | 🟡 | All Appendix III.2 value/IO routines except EXPIRED/INTTIME/WAIT; see [z200-predefined.md](z200-predefined.md); remaining assoc/file attributes and runtime-parameterized modes |
+| 6.20 | CHILL built-in routine calls | 🟡 | ✅ | ✅ | 🟡 | All Appendix III.2 routines except INTTIME; see [z200-predefined.md](z200-predefined.md); remaining assoc/file attributes and runtime-parameterized modes |
 
 ## 7. Input and output
 

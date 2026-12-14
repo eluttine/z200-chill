@@ -566,6 +566,36 @@ impl<'a> Interpreter<'a> {
                         };
                         Ok(Value::Bool(index == length))
                     }
+                    crate::builtins::Builtin::Wait => {
+                        let Some(deadline) = self.deadline else {
+                            return Err(Error::exception(
+                                "TIMERFAIL",
+                                *span,
+                                "TIMERFAIL: WAIT requires an active time supervision",
+                            ));
+                        };
+                        let now = Instant::now();
+                        if deadline > now {
+                            std::thread::sleep(deadline - now);
+                        }
+                        Err(Error::exception(
+                            "Z200_TIMEOUT",
+                            *span,
+                            "time supervision expired",
+                        ))
+                    }
+                    crate::builtins::Builtin::Expired => {
+                        if let Some(deadline) = self.deadline {
+                            if Instant::now() >= deadline {
+                                return Err(Error::exception(
+                                    "Z200_TIMEOUT",
+                                    *span,
+                                    "time supervision expired",
+                                ));
+                            }
+                        }
+                        Ok(Value::Undefined)
+                    }
                     crate::builtins::Builtin::Terminate => {
                         let Some(Value::Ref(reference)) = values.first() else {
                             return Err(Error::coded(

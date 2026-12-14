@@ -25,6 +25,10 @@ Text access, record, and index operations:
 `GETTEXTRECORD`, `OUTOFFILE`, `SETTEXTACCESS`, `SETTEXTINDEX`,
 `SETTEXTRECORD`
 
+Time supervision:
+
+`EXPIRED`, `WAIT`
+
 Association and access operations:
 
 `ASSOCIATE`, `CREATE`, `DELETE`, `DISSOCIATE`, `EXISTING`, `GETASSOCIATION`,
@@ -57,9 +61,7 @@ Predefined value routines:
 
 | Name | Area | Notes |
 | --- | --- | --- |
-| `EXPIRED` | Time supervision (9.4) | Requires timeoutable-process work |
 | `INTTIME` | Time supervision (9.4) | Action assigning Gregorian components |
-| `WAIT` | Time supervision (9.4) | Requires timeoutable-process work |
 
 ## Appendix III.3 — Exception names
 
@@ -68,7 +70,7 @@ Predefined value routines:
 `ALLOCATEFAIL`, `ASSERTFAIL`, `ASSOCIATEFAIL`, `CONNECTFAIL`, `CREATEFAIL`,
 `DELAYFAIL`, `DELETEFAIL`, `EMPTY`, `INVFAIL`, `NOTASSOCIATED`, `NOTCONNECTED`,
 `OVERFLOW`, `RANGEFAIL`, `READFAIL`, `SENDFAIL`, `SPACEFAIL`, `TEXTFAIL`,
-`WRITEFAIL`
+`TIMERFAIL`, `WRITEFAIL`
 
 ### Missing
 
@@ -79,7 +81,6 @@ Predefined value routines:
 | `PREFAIL` | Shared-variable pre action |
 | `TAGFAIL` | Tag/value mismatch for variant/dynamic modes |
 | `THIS_FAIL` | `THIS` misuse |
-| `TIMERFAIL` | Time supervision |
 | `UNDERFLOW` | Arithmetic underflow |
 
 Some of these belong to features not implemented in the subset (shared-variable

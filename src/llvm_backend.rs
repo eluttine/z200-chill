@@ -221,6 +221,8 @@ declare void @z_text_assign(ptr, ptr, i64)
 declare void @z_text_assign_slot(ptr, ptr)
 declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)
 declare i32 @_setjmp(ptr) returns_twice
+declare void @z_wait_deadline()
+declare void @z_expired()
 declare i64 @strlen(ptr)
 declare double @sin(double)
 declare double @cos(double)
@@ -7262,6 +7264,20 @@ impl<'a> Generator<'a> {
                 Ok(Value {
                     repr: at_end,
                     ty: LlvmType::I1,
+                })
+            }
+            Builtin::Wait => {
+                self.inst("call void @z_wait_deadline()");
+                Ok(Value {
+                    repr: "0".to_owned(),
+                    ty: LlvmType::I64,
+                })
+            }
+            Builtin::Expired => {
+                self.inst("call void @z_expired()");
+                Ok(Value {
+                    repr: "0".to_owned(),
+                    ty: LlvmType::I64,
                 })
             }
             Builtin::ReadLine => {

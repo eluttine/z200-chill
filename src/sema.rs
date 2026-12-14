@@ -5080,6 +5080,16 @@ impl Checker {
                     }
                     Some(Type::Bool)
                 }
+                crate::builtins::Builtin::Wait | crate::builtins::Builtin::Expired => {
+                    if !args.is_empty() {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "WAIT/EXPIRED take no arguments",
+                        ));
+                    }
+                    None
+                }
                 crate::builtins::Builtin::Terminate => {
                     if args.len() != 1 {
                         return Err(Error::coded(
