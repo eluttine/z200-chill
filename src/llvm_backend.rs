@@ -7825,6 +7825,22 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
+    fn check_allocation(&mut self, pointer: &str, message: &str) {
+        let failed = self.temp("alloc_failed");
+        self.inst(&format!("{} = icmp eq ptr {}, null", failed, pointer));
+        let fail = self.new_label("alloc_fail");
+        let ok = self.new_label("alloc_ok");
+        self.inst(&format!("br i1 {}, label %{}, label %{}", failed, fail, ok));
+        self.terminated = true;
+        self.start_block(&fail);
+        let code = self.string_constant("ALLOCATEFAIL");
+        let message = self.string_constant(message);
+        self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+        self.inst("unreachable");
+        self.terminated = true;
+        self.start_block(&ok);
+    }
+
     fn cleanup_mark(&mut self) -> String {
         let mark = self.temp("cleanup_mark");
         self.inst(&format!("{} = call ptr @z_cleanup_mark()", mark));

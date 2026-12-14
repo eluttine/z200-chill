@@ -12,6 +12,7 @@ This branch accumulates changes before the next release.
 - Named and inline mode arguments for `SIZE`, `UPPER`, `LOWER`, and `LENGTH`.
 - Debug/regression fixtures for `EOLN` and mode arguments.
 - Appendix III predefined-name and exception-name inventory.
+- `ALLOCATEFAIL`/`SPACEFAIL` storage exceptions and LLVM allocation null checks.
 
 ## Accumulating
 

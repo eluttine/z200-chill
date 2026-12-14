@@ -65,26 +65,27 @@ Predefined value routines:
 
 ### Raised by the implementation
 
-`ASSERTFAIL`, `ASSOCIATEFAIL`, `CONNECTFAIL`, `CREATEFAIL`, `DELAYFAIL`,
-`DELETEFAIL`, `EMPTY`, `INVFAIL`, `NOTASSOCIATED`, `NOTCONNECTED`, `OVERFLOW`,
-`RANGEFAIL`, `READFAIL`, `SENDFAIL`, `TEXTFAIL`, `WRITEFAIL`
+`ALLOCATEFAIL`, `ASSERTFAIL`, `ASSOCIATEFAIL`, `CONNECTFAIL`, `CREATEFAIL`,
+`DELAYFAIL`, `DELETEFAIL`, `EMPTY`, `INVFAIL`, `NOTASSOCIATED`, `NOTCONNECTED`,
+`OVERFLOW`, `RANGEFAIL`, `READFAIL`, `SENDFAIL`, `SPACEFAIL`, `TEXTFAIL`,
+`WRITEFAIL`
 
 ### Missing
 
 | Exception | Area |
 | --- | --- |
-| `ALLOCATEFAIL` | Allocation failure (currently reported with implementation storage diagnostics) |
 | `MODIFYFAIL` | Association modification |
 | `POSTFAIL` | Shared-variable post action |
 | `PREFAIL` | Shared-variable pre action |
-| `SPACEFAIL` | Space/stack/register? |
-| `TAGFAIL` | Tag/value mismatch |
+| `TAGFAIL` | Tag/value mismatch for variant/dynamic modes |
 | `THIS_FAIL` | `THIS` misuse |
 | `TIMERFAIL` | Time supervision |
 | `UNDERFLOW` | Arithmetic underflow |
 
 Some of these belong to features not implemented in the subset (shared-variable
-pre/post actions, full timer supervision); the rest are missing runtime paths.
+pre/post actions, full timer supervision, variant modes); the rest are missing
+runtime paths. `UNDERFLOW` applies to cross-real-mode conversions, which cannot
+occur with the single implementation-defined `FLOAT` mode.
 
 ## Related implementation options (section 13)
 

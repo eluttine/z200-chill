@@ -885,6 +885,7 @@ impl<'a> Generator<'a> {
                         "{} = call ptr @calloc(i64 1, i64 {})",
                         object, size
                     ));
+                    self.check_allocation(&object, "allocation failed");
                     self.initialize_moreta(&object, *id)?;
                     if let Some(args) = constructor_args {
                         if !args.is_empty() {
@@ -911,6 +912,7 @@ impl<'a> Generator<'a> {
                     "{} = call ptr @calloc(i64 1, i64 {})",
                     object, size
                 ));
+                self.check_allocation(&object, "allocation failed");
                 if let Some(value) = value {
                     match target {
                         LlvmType::Ptr | LlvmType::Bits => {
