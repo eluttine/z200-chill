@@ -437,7 +437,21 @@ impl<'a> Lexer<'a> {
                 self.bump();
             }
 
-            if self.starts_with("/*") {
+            if self.starts_with("<>") {
+                let start = self.pos;
+                self.pos += 2;
+                match self.source[self.pos..].find("<>") {
+                    Some(index) => self.pos += index + 2,
+                    None => {
+                        self.pos = self.source.len();
+                        return Err(Error::coded(
+                            "E0107",
+                            start,
+                            "unterminated compiler directive",
+                        ));
+                    }
+                }
+            } else if self.starts_with("/*") {
                 let start = self.pos;
                 self.pos += 2;
                 match self.source[self.pos..].find("*/") {
@@ -748,7 +762,6 @@ impl<'a> Lexer<'a> {
             ("<=", TokenKind::Le),
             (">=", TokenKind::Ge),
             ("/=", TokenKind::Ne),
-            ("<>", TokenKind::Diamond),
             ("->", TokenKind::Arrow),
             ("(:", TokenKind::LParenColon),
             (":)", TokenKind::RParenColon),
@@ -967,15 +980,34 @@ mod tests {
     }
 
     #[test]
+    fn compiler_directives_are_trivia() {
+        assert_eq!(
+            kinds("<> any text here <> A"),
+            vec![TokenKind::Identifier("A".to_owned())]
+        );
+        assert_eq!(
+            kinds("A<> x <>B"),
+            vec![
+                TokenKind::Identifier("A".to_owned()),
+                TokenKind::Identifier("B".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn unterminated_compiler_directive_is_an_error() {
+        assert!(tokenize("<> missing end").is_err());
+    }
+
+    #[test]
     fn multi_character_operators() {
         assert_eq!(
-            kinds(":= <= >= /= <> -> // (: :) +:= //:= **"),
+            kinds(":= <= >= /= -> // (: :) +:= //:= **"),
             vec![
                 TokenKind::Assign,
                 TokenKind::Le,
                 TokenKind::Ge,
                 TokenKind::Ne,
-                TokenKind::Diamond,
                 TokenKind::Arrow,
                 TokenKind::Concat,
                 TokenKind::LParenColon,

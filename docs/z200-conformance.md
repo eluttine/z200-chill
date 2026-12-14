@@ -43,7 +43,7 @@ subset, not that it is standards-complete.
 | 2.3 | Use of spaces | ✅ | ✅ | ✅ | ✅ | |
 | 2.4 | Comments | ✅ | ✅ | ✅ | ✅ | `--` and `/* … */` |
 | 2.5 | Format effectors | ✅ | ✅ | ✅ | ✅ | Source is UTF-8 |
-| 2.6 | Compiler directives | ❌ | ❌ | ❌ | ❌ | `<>` token exists; no directive semantics |
+| 2.6 | Compiler directives | ✅ | ✅ | ✅ | ✅ | Directive clauses are skipped as trivia, which is standards-correct |
 | 2.7 | Names and defining occurrences | 🟡 | ✅ | ✅ | ✅ | Visibility follows the frozen moreta/module subset |
 
 ## 3. Modes and classes

@@ -50,6 +50,7 @@ silently skipped.
       [docs/z200-conformance.md](docs/z200-conformance.md)).
 - [x] Predefined value routines (`ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`,
       `MIN`, `LENGTH`, layout-based `SIZE`, integer `UPPER`/`LOWER`, math).
+- [x] Compiler directive clauses accepted as trivia.
 - [ ] Remaining Z.200 predefined routines (text/IO, mode-name arguments,
       `UPPER`/`LOWER` for all modes).
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
