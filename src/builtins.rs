@@ -26,6 +26,44 @@ pub enum Builtin {
     GetTextIndex,
     /// Set the actual index of a TEXT/WTEXT location.
     SetTextIndex,
+    /// Absolute value of an integer or floating-point value.
+    Abs,
+    /// Predecessor of a discrete value.
+    Pred,
+    /// Successor of a discrete value.
+    Succ,
+    /// Internal integer representation of a discrete value.
+    Num,
+    /// Number of elements in a powerset value.
+    Card,
+    /// Greatest element of a powerset value.
+    Max,
+    /// Smallest element of a powerset value.
+    Min,
+    /// Actual length of a string or text value.
+    Length,
+    /// Standard floating-point math routine.
+    Math(MathFn),
+    /// Size in addressable memory units.
+    Size,
+    /// Upper bound of a discrete mode.
+    Upper,
+    /// Lower bound of a discrete mode.
+    Lower,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MathFn {
+    Sin,
+    Cos,
+    Tan,
+    ArcSin,
+    ArcCos,
+    ArcTan,
+    Exp,
+    Ln,
+    Log,
+    Sqrt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +89,27 @@ pub fn lookup(name: &str) -> Option<Builtin> {
         "ABSTIME" => Some(Builtin::AbsoluteTime),
         "GETTEXTINDEX" => Some(Builtin::GetTextIndex),
         "SETTEXTINDEX" => Some(Builtin::SetTextIndex),
+        "ABS" => Some(Builtin::Abs),
+        "PRED" => Some(Builtin::Pred),
+        "SUCC" => Some(Builtin::Succ),
+        "NUM" => Some(Builtin::Num),
+        "CARD" => Some(Builtin::Card),
+        "MAX" => Some(Builtin::Max),
+        "MIN" => Some(Builtin::Min),
+        "LENGTH" => Some(Builtin::Length),
+        "SIN" => Some(Builtin::Math(MathFn::Sin)),
+        "COS" => Some(Builtin::Math(MathFn::Cos)),
+        "TAN" => Some(Builtin::Math(MathFn::Tan)),
+        "ARCSIN" => Some(Builtin::Math(MathFn::ArcSin)),
+        "ARCCOS" => Some(Builtin::Math(MathFn::ArcCos)),
+        "ARCTAN" => Some(Builtin::Math(MathFn::ArcTan)),
+        "EXP" => Some(Builtin::Math(MathFn::Exp)),
+        "LN" => Some(Builtin::Math(MathFn::Ln)),
+        "LOG" => Some(Builtin::Math(MathFn::Log)),
+        "SQRT" => Some(Builtin::Math(MathFn::Sqrt)),
+        "SIZE" => Some(Builtin::Size),
+        "UPPER" => Some(Builtin::Upper),
+        "LOWER" => Some(Builtin::Lower),
         _ => None,
     }
 }

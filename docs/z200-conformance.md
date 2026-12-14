@@ -1,0 +1,225 @@
+# Z.200 conformance matrix
+
+Status: **working engineering matrix**, not a conformance claim.
+
+Reference: **ITU-T Recommendation Z.200 (11/99) / ISO/IEC 9496:2003**.
+Section numbers follow the official table of contents.
+
+This matrix tracks the project against the whole standard, not just the
+documented subset in [conformance.md](conformance.md). It is intentionally
+broader than the current claim and should be updated as work lands.
+
+## Legend
+
+Status:
+
+- **✅** implemented and covered by fixtures for the supported subset
+- **🟡** partial, simplified, or only covers common cases
+- **❌** missing
+- **➖** descriptive/reference material, no implementation work
+
+Backends:
+
+- `I` — interpreter (semantic reference)
+- `L` — LLVM native backend
+- `C` — C fallback (sequential subset only)
+
+`✅` in a backend column means the feature works there for the supported
+subset, not that it is standards-complete.
+
+## 1. Introduction
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1.1–1.12 | Language survey and semantics | ➖ | ➖ | ➖ | ➖ | Descriptive |
+| 1.13 | Implementation options | 🟡 | ✅ | ✅ | ✅ | See section 13 and [install.md](install.md) |
+
+## 2. Preliminaries
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2.1 | Metalanguage | ➖ | ➖ | ➖ | ➖ | Reference only |
+| 2.2 | Vocabulary | ✅ | ✅ | ✅ | ✅ | Reserved words, literals |
+| 2.3 | Use of spaces | ✅ | ✅ | ✅ | ✅ | |
+| 2.4 | Comments | ✅ | ✅ | ✅ | ✅ | `--` and `/* … */` |
+| 2.5 | Format effectors | ✅ | ✅ | ✅ | ✅ | Source is UTF-8 |
+| 2.6 | Compiler directives | ✅ | ✅ | ✅ | ✅ | Directive clauses are skipped as trivia, which is standards-correct |
+| 2.7 | Names and defining occurrences | 🟡 | ✅ | ✅ | ✅ | Visibility follows the frozen moreta/module subset |
+
+## 3. Modes and classes
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3.1 | General | ➖ | ➖ | ➖ | ➖ | |
+| 3.2 | Mode definitions | ✅ | ✅ | ✅ | ✅ | `NEWMODE`, `SYNMODE`, structured modes |
+| 3.3 | Mode classification | ✅ | ✅ | ✅ | ✅ | Subset of classes |
+| 3.4 | Discrete modes | ✅ | ✅ | ✅ | ✅ | Ints, bool, char, sets, powersets |
+| 3.5 | Real modes | ✅ | ✅ | ✅ | ✅ | `FLOAT` only |
+| 3.6 | Powerset modes | ✅ | ✅ | ✅ | ✅ | |
+| 3.7 | Reference modes | 🟡 | ✅ | ✅ | ✅ | Nested `REF`/`ROW` modes not implemented |
+| 3.8 | Procedure modes | ✅ | ✅ | ✅ | ✅ | |
+| 3.9 | Instance modes | ✅ | ✅ | ✅ | 🟡 | `INSTANCE` supported; C backend sequential |
+| 3.10 | Synchronization modes | ✅ | ✅ | ✅ | ❌ | `EVENT`, `BUFFER`, signals |
+| 3.11 | Input-output modes | 🟡 | ✅ | ✅ | 🟡 | `TEXT`, `ACCESS`, `ASSOCIATION` simplified |
+| 3.12 | Timing modes | ✅ | ✅ | ✅ | ✅ | `TIME`, `DURATION` |
+| 3.13 | Composite modes | ✅ | ✅ | ✅ | ✅ | Arrays, multidimensional arrays, structures, slices |
+| 3.14 | Dynamic modes | 🟡 | ✅ | ✅ | ✅ | `DYNAMIC` surface accepted; semantics simplified |
+| 3.15 | Moreta modes | 🟡 | ✅ | ✅ | ❌ | Module/region/task/interface subset |
+
+## 4. Locations and their accesses
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4.1 | Declarations | ✅ | ✅ | ✅ | ✅ | Subset of attributes |
+| 4.2 | Locations | ✅ | ✅ | ✅ | ✅ | Locals, globals, fields, elements, slices |
+
+## 5. Values and their operations
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5.1 | Synonym definitions | ✅ | ✅ | ✅ | ✅ | `SYN` |
+| 5.2 | Primitive values | 🟡 | ✅ | ✅ | ✅ | Supported literal set; no full standard library surface |
+| 5.3 | Values and expressions | ✅ | ✅ | ✅ | ✅ | Subset documented in [subset.md](subset.md) |
+
+## 6. Actions
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 6.1 | General | ✅ | ✅ | ✅ | ✅ | |
+| 6.2 | Assignment action | ✅ | ✅ | ✅ | ✅ | Includes compound assignment |
+| 6.3 | If action | ✅ | ✅ | ✅ | ✅ | |
+| 6.4 | Case action | ✅ | ✅ | ✅ | ✅ | Multiple selectors |
+| 6.5 | Do action | ✅ | ✅ | ✅ | ✅ | `DO WHILE`, `DO FOR`, `DO FOR EVER` |
+| 6.6 | Exit action | ✅ | ✅ | ✅ | ✅ | Labelled exits |
+| 6.7 | Call action | ✅ | ✅ | ✅ | ✅ | |
+| 6.8 | Result and return action | ✅ | ✅ | ✅ | ✅ | |
+| 6.9 | Goto action | ❌ | ❌ | ❌ | ❌ | Keyword exists; action not lowered |
+| 6.10 | Assert action | ✅ | ✅ | ✅ | ✅ | |
+| 6.11 | Empty action | ✅ | ✅ | ✅ | ✅ | |
+| 6.12 | Cause action | ✅ | ✅ | ✅ | ✅ | |
+| 6.13 | Start action | ✅ | ✅ | ✅ | ❌ | |
+| 6.14 | Stop action | ✅ | ✅ | ✅ | ❌ | |
+| 6.15 | Continue action | ✅ | ✅ | ✅ | ❌ | |
+| 6.16 | Delay action | ✅ | ✅ | ✅ | ❌ | |
+| 6.17 | Delay case action | ✅ | ✅ | ✅ | ❌ | |
+| 6.18 | Send action | ✅ | ✅ | ✅ | ❌ | Signals and buffers |
+| 6.19 | Receive case action | ✅ | ✅ | ✅ | ❌ | `RECEIVE CASE`, `RECEIVE CASE SET` |
+| 6.20 | CHILL built-in routine calls | 🟡 | ✅ | ✅ | 🟡 | ABS/PRED/SUCC/NUM/CARD/MAX/MIN, LENGTH for string/text/event/buffer, SIZE, UPPER/LOWER for int/float/char/string/array/text, math; text/IO and mode-name arguments still missing |
+
+## 7. Input and output
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 7.1 | I/O reference model | 🟡 | ✅ | ✅ | 🟡 | Simplified host-file model; see [association-file-design.md](association-file-design.md) |
+| 7.2 | Association values | 🟡 | ✅ | ✅ | 🟡 | Path + attribute subset |
+| 7.3 | Access values | 🟡 | ✅ | ✅ | 🟡 | Line-record oriented |
+| 7.4 | Built-in routines for I/O | 🟡 | ✅ | ✅ | 🟡 | `READTEXT`, `WRITETEXT`, index helpers; not the whole surface |
+| 7.5 | Text input output | 🟡 | ✅ | ✅ | 🟡 | Phased model in [text.md](text.md) |
+
+## 8. Exception handling
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 8.1 | General | ✅ | ✅ | ✅ | ✅ | |
+| 8.2 | Handlers | ✅ | ✅ | ✅ | ✅ | Action handlers, `ELSE` |
+| 8.3 | Handler identification | 🟡 | ✅ | ✅ | ✅ | Name matching; deeper rules not audited |
+
+## 9. Time supervision
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 9.1 | General | ✅ | ✅ | ✅ | 🟡 | Interpreter and LLVM timing |
+| 9.2 | Timeoutable processes | 🟡 | ✅ | ✅ | ❌ | Region-call timeouts; not full timeoutable-process model |
+| 9.3 | Timing actions | ✅ | ✅ | ✅ | 🟡 | `DELAY`, `DELAY CASE`, `AT`, `AFTER` subset |
+| 9.4 | Built-in routines for time | 🟡 | ✅ | ✅ | 🟡 | Duration/time constructors and index helpers |
+
+## 10. Program structure
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10.1 | General | ✅ | ✅ | ✅ | ✅ | |
+| 10.2 | Reaches and nesting | 🟡 | ✅ | ✅ | ✅ | Module nesting; deeper reach rules not audited |
+| 10.3 | Begin-end blocks | ✅ | ✅ | ✅ | ✅ | |
+| 10.4 | Procedure specifications and definitions | ✅ | ✅ | ✅ | ✅ | |
+| 10.5 | Process specifications and definitions | ✅ | ✅ | ✅ | ❌ | |
+| 10.6 | Modules | ✅ | ✅ | ✅ | ✅ | `SPEC`/`BODY` |
+| 10.7 | Regions | ✅ | ✅ | ✅ | ❌ | |
+| 10.8 | Program | 🟡 | ✅ | ✅ | ✅ | Main module body is not a coroutine |
+| 10.9 | Storage allocation and lifetime | 🟡 | ✅ | ✅ | 🟡 | `GETSTACK` treated like `ALLOCATE` |
+| 10.10 | Constructs for piecewise programming | 🟡 | ✅ | ✅ | 🟡 | Contexts, remote pieces, grant/seize subset |
+| 10.11 | Genericity | ✅ | ✅ | ✅ | ✅ | `MODE`, `SYN`, `PROC` generics |
+
+## 11. Concurrent execution
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 11.1 | Processes, tasks, threads and definitions | 🟡 | ✅ | ✅ | ❌ | Cooperative processes/tasks; no OS threads |
+| 11.2 | Mutual exclusion and regions | ✅ | ✅ | ✅ | ❌ | Region locking |
+| 11.3 | Delaying of a thread | ✅ | ✅ | ✅ | ❌ | |
+| 11.4 | Re-activation of a thread | ✅ | ✅ | ✅ | ❌ | Signals, buffers, events |
+| 11.5 | Signal definition statements | ✅ | ✅ | ✅ | ❌ | |
+| 11.6 | Completion of region and task locations | ✅ | ✅ | ✅ | ❌ | Task shutdown |
+
+## 12. General semantic properties
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 12.1 | Mode rules | 🟡 | ✅ | ✅ | ✅ | Documented subset |
+| 12.2 | Visibility and name binding | 🟡 | ✅ | ✅ | ✅ | Deeper moreta visibility not implemented |
+| 12.3 | Case selection | ✅ | ✅ | ✅ | ✅ | |
+| 12.4 | Definition and summary of semantic categories | ➖ | ➖ | ➖ | ➖ | Reference |
+
+## 13. Implementation options
+
+| Clause | Area | Status | I | L | C | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 13.1 | Implementation-defined built-in routines | 🟡 | ✅ | ✅ | 🟡 | Growing; standard value routines are being added incrementally |
+| 13.2 | Implementation-defined integer modes | ✅ | ✅ | ✅ | ✅ | 16/32/64-bit `SHORT_INT`/`INT`/`LONG_INT` |
+| 13.3 | Implementation-defined floating point modes | 🟡 | ✅ | ✅ | ✅ | One `FLOAT` mode |
+| 13.4 | Implementation-defined process names | 🟡 | ✅ | ✅ | ❌ | Internal naming only |
+| 13.5 | Implementation-defined handlers | ✅ | ✅ | ✅ | ✅ | |
+| 13.6 | Implementation-defined exception names | ✅ | ✅ | ✅ | ✅ | Documented runtime failures |
+| 13.7 | Other implementation-defined features | 🟡 | ✅ | ✅ | ✅ | Mixed; needs a consolidated list |
+
+## Appendices
+
+| Appendix | Area | Status | Notes |
+| --- | --- | --- | --- |
+| I | Character set for CHILL | 🟡 | UTF-8 source; standard charset mapping not audited |
+| II | Special symbols | ✅ | |
+| III | Special simple name strings | 🟡 | Reserved words complete; predefined routine surface incomplete |
+| IV | Program examples | 🟡 | External `chill-test` examples cover many, not all 32 |
+| V | Decommitted features | ➖ | Not required |
+| VI | Index of production rules | ➖ | Reference |
+
+## Summary by status
+
+Counts are a quick snapshot, not a conformance score:
+
+- ✅ complete for the supported subset: core modes, actions, procedures,
+  modules, exceptions, arrays, processes, regions, signals.
+- 🟡 partial/simplified: I/O and association/access, text, predefined routines,
+  moreta visibility, references/dynamic modes, storage, piecewise programming,
+  semantics rules, implementation options.
+- ❌ missing: compiler directives, goto action, full timeoutable processes,
+  some concurrency surface in the C backend.
+
+## Priority gaps toward full Z.200
+
+1. **Input/output, association, and access model** (7.1–7.5) — largest subsystem.
+2. **Standard predefined routines and attributes** (6.20, 13.1, Appendix III).
+3. **Compiler directives** (2.6).
+4. **Moreta visibility, inheritance, and interface rules** (3.15, 12.2).
+5. **Scheduler guarantees, timeoutable processes, main-body coroutine**
+   (9.2, 10.8, 11.1).
+6. **References, dynamic modes, storage lifetimes** (3.7, 3.14, 10.9).
+7. **Conformance evidence**: map every row to fixtures and audit Appendix IV
+   examples.
+
+## Maintenance rule
+
+- Every new feature should update the affected rows and link tests.
+- A row may be ✅ only when the interpreter and LLVM backend agree, unless the
+  row is explicitly backend-specific.
+- C-backend gaps are tracked separately; the C backend is a sequential fallback,
+  not the conformance target.

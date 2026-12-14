@@ -157,12 +157,20 @@ impl<'a> Interpreter<'a> {
             ir::Expr::Builtin {
                 builtin,
                 args,
+                ty,
                 span,
-                ..
             } => {
                 let mut values = Vec::with_capacity(args.len());
-                for arg in args {
-                    values.push(self.eval_ir(arg)?);
+                if !matches!(
+                    builtin,
+                    crate::builtins::Builtin::Size
+                        | crate::builtins::Builtin::Upper
+                        | crate::builtins::Builtin::Lower
+                        | crate::builtins::Builtin::Length
+                ) {
+                    for arg in args {
+                        values.push(self.eval_ir(arg)?);
+                    }
                 }
                 match builtin {
                     crate::builtins::Builtin::Write => {
@@ -234,6 +242,277 @@ impl<'a> Interpreter<'a> {
                             Error::coded("E0502", *span, "duration value overflow")
                         })?;
                         Ok(Value::Duration(milliseconds))
+                    }
+                    crate::builtins::Builtin::Abs => {
+                        let Some(value) = values.into_iter().next() else {
+                            return Err(Error::coded("E0507", *span, "ABS requires an argument"));
+                        };
+                        match value {
+                            Value::Int { value, kind } => {
+                                let value = value.checked_abs().ok_or_else(|| {
+                                    Error::exception("OVERFLOW", *span, "OVERFLOW: ABS")
+                                })?;
+                                Ok(Value::Int { value, kind })
+                            }
+                            Value::Float(value) => Ok(Value::Float(value.abs())),
+                            _ => Err(Error::coded("E0507", *span, "ABS requires a numeric value")),
+                        }
+                    }
+                    crate::builtins::Builtin::Pred | crate::builtins::Builtin::Succ => {
+                        let Some(value) = values.into_iter().next() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "PRED/SUCC require an argument",
+                            ));
+                        };
+                        let delta: i128 = if matches!(builtin, crate::builtins::Builtin::Pred) {
+                            -1
+                        } else {
+                            1
+                        };
+                        match value {
+                            Value::Int { value, kind } => {
+                                let value = value.checked_add(delta).ok_or_else(|| {
+                                    Error::exception("OVERFLOW", *span, "OVERFLOW: PRED/SUCC")
+                                })?;
+                                Ok(Value::Int { value, kind })
+                            }
+                            Value::Char(value) => {
+                                let code = value as i128 + delta;
+                                let value = u32::try_from(code)
+                                    .ok()
+                                    .and_then(char::from_u32)
+                                    .ok_or_else(|| {
+                                        Error::exception("RANGEFAIL", *span, "RANGEFAIL: PRED/SUCC")
+                                    })?;
+                                Ok(Value::Char(value))
+                            }
+                            _ => Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "PRED/SUCC require a discrete value",
+                            )),
+                        }
+                    }
+                    crate::builtins::Builtin::Num => {
+                        let Some(value) = values.into_iter().next() else {
+                            return Err(Error::coded("E0507", *span, "NUM requires an argument"));
+                        };
+                        let value = match value {
+                            Value::Int { value, .. } => value,
+                            Value::Bool(value) => i128::from(value),
+                            Value::Char(value) => value as i128,
+                            _ => {
+                                return Err(Error::coded(
+                                    "E0507",
+                                    *span,
+                                    "NUM requires a discrete value",
+                                ))
+                            }
+                        };
+                        Ok(Value::Int { value, kind: None })
+                    }
+                    crate::builtins::Builtin::Card
+                    | crate::builtins::Builtin::Max
+                    | crate::builtins::Builtin::Min => {
+                        let Some(Value::PowerSet(set)) = values.first() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "CARD/MAX/MIN require a powerset value",
+                            ));
+                        };
+                        if matches!(builtin, crate::builtins::Builtin::Card) {
+                            return Ok(Value::Int {
+                                value: set.len() as i128,
+                                kind: None,
+                            });
+                        }
+                        let element = if matches!(builtin, crate::builtins::Builtin::Max) {
+                            set.iter().next_back()
+                        } else {
+                            set.iter().next()
+                        };
+                        let Some(element) = element.copied() else {
+                            return Err(Error::exception(
+                                "EMPTY",
+                                *span,
+                                "EMPTY: MAX/MIN of empty powerset",
+                            ));
+                        };
+                        match ty {
+                            Some(Type::Bool) => Ok(Value::Bool(element != 0)),
+                            Some(Type::Char | Type::WChar) => char::from_u32(element as u32)
+                                .map(Value::Char)
+                                .ok_or_else(|| {
+                                    Error::exception(
+                                        "RANGEFAIL",
+                                        *span,
+                                        "RANGEFAIL: powerset element",
+                                    )
+                                }),
+                            Some(Type::Int(kind)) => Ok(Value::Int {
+                                value: element,
+                                kind: Some(*kind),
+                            }),
+                            _ => Ok(Value::Int {
+                                value: element,
+                                kind: None,
+                            }),
+                        }
+                    }
+                    crate::builtins::Builtin::Length => {
+                        let Some(arg) = args.first() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "LENGTH requires an argument",
+                            ));
+                        };
+                        let ty = arg.ty().ok_or_else(|| {
+                            Error::coded("E0500", *span, "LENGTH argument has no mode")
+                        })?;
+                        let value = match ty {
+                            Type::Event { length } => length.unwrap_or(0) as i128,
+                            Type::Buffer { length, .. } => length.unwrap_or(1) as i128,
+                            _ => {
+                                let value = self.eval_ir(arg)?;
+                                let Value::String(value) = value else {
+                                    return Err(Error::coded(
+                                        "E0507",
+                                        *span,
+                                        "LENGTH requires a string or text value",
+                                    ));
+                                };
+                                value.chars().count() as i128
+                            }
+                        };
+                        Ok(Value::Int { value, kind: None })
+                    }
+                    crate::builtins::Builtin::Math(op) => {
+                        let Some(Value::Float(value)) = values.first() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "math built-in requires a floating-point value",
+                            ));
+                        };
+                        let value = match op {
+                            crate::builtins::MathFn::Sin => value.sin(),
+                            crate::builtins::MathFn::Cos => value.cos(),
+                            crate::builtins::MathFn::Tan => value.tan(),
+                            crate::builtins::MathFn::ArcSin => value.asin(),
+                            crate::builtins::MathFn::ArcCos => value.acos(),
+                            crate::builtins::MathFn::ArcTan => value.atan(),
+                            crate::builtins::MathFn::Exp => value.exp(),
+                            crate::builtins::MathFn::Ln => value.ln(),
+                            crate::builtins::MathFn::Log => value.log10(),
+                            crate::builtins::MathFn::Sqrt => value.sqrt(),
+                        };
+                        Ok(Value::Float(value))
+                    }
+                    crate::builtins::Builtin::Size => {
+                        let Some(arg) = args.first() else {
+                            return Err(Error::coded("E0507", *span, "SIZE requires an argument"));
+                        };
+                        let ty = arg.ty().ok_or_else(|| {
+                            Error::coded("E0500", *span, "SIZE argument has no mode")
+                        })?;
+                        let size = self.type_size(ty).ok_or_else(|| {
+                            Error::coded(
+                                "E0507",
+                                *span,
+                                format!("SIZE does not support {}", ty.describe()),
+                            )
+                        })?;
+                        Ok(Value::Int {
+                            value: i128::from(size),
+                            kind: None,
+                        })
+                    }
+                    crate::builtins::Builtin::Upper | crate::builtins::Builtin::Lower => {
+                        let Some(arg) = args.first() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "UPPER/LOWER require an argument",
+                            ));
+                        };
+                        let ty = arg.ty().ok_or_else(|| {
+                            Error::coded("E0500", *span, "UPPER/LOWER argument has no mode")
+                        })?;
+                        let upper = matches!(builtin, crate::builtins::Builtin::Upper);
+                        let value = match ty {
+                            Type::Int(kind) => {
+                                let (low, high) = crate::types::int_bounds(kind, self.profile)
+                                    .ok_or_else(|| {
+                                        Error::coded("E0500", *span, "missing integer bounds")
+                                    })?;
+                                Value::Int {
+                                    value: if upper { high } else { low },
+                                    kind: Some(kind),
+                                }
+                            }
+                            Type::Range { low, high } => Value::Int {
+                                value: if upper { high } else { low },
+                                kind: None,
+                            },
+                            Type::IntLiteral => {
+                                let long = crate::types::IntKind::Long;
+                                let (low, high) = crate::types::int_bounds(long, self.profile)
+                                    .ok_or_else(|| {
+                                        Error::coded("E0500", *span, "missing integer bounds")
+                                    })?;
+                                Value::Int {
+                                    value: if upper { high } else { low },
+                                    kind: Some(long),
+                                }
+                            }
+                            Type::Float => Value::Float(if upper { f64::MAX } else { f64::MIN }),
+                            Type::Char => Value::Char(if upper { '\u{10FFFF}' } else { '\0' }),
+                            Type::WChar => Value::Char(if upper { '\u{FFFF}' } else { '\0' }),
+                            Type::BoundedString { length, .. }
+                            | Type::WBoundedString { length, .. } => Value::Int {
+                                value: if upper { length as i128 } else { 1 },
+                                kind: None,
+                            },
+                            Type::Array(array) => Value::Int {
+                                value: if upper { array.high } else { array.low },
+                                kind: None,
+                            },
+                            Type::MultiArray(array) => {
+                                let dim = array.dimensions()[0];
+                                Value::Int {
+                                    value: if upper { dim.high } else { dim.low },
+                                    kind: None,
+                                }
+                            }
+                            Type::Text {
+                                indexed: true,
+                                index: Some(dim),
+                                ..
+                            } => Value::Int {
+                                value: if upper { dim.high } else { dim.low },
+                                kind: None,
+                            },
+                            Type::Access(crate::types::AccessType {
+                                indexed: true,
+                                index: Some(dim),
+                                ..
+                            }) => Value::Int {
+                                value: if upper { dim.high } else { dim.low },
+                                kind: None,
+                            },
+                            other => {
+                                return Err(Error::coded(
+                                    "E0507",
+                                    *span,
+                                    format!("UPPER/LOWER does not support {}", other.describe()),
+                                ))
+                            }
+                        };
+                        Ok(value)
                     }
                     crate::builtins::Builtin::Terminate => {
                         let Some(Value::Ref(reference)) = values.first() else {

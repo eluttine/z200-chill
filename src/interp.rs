@@ -4363,6 +4363,110 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    fn type_align(&self, ty: Type) -> Option<u64> {
+        match ty {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => Some(8),
+            Type::Float | Type::Duration | Type::Time | Type::Instance => Some(8),
+            Type::Bool => Some(1),
+            Type::Char | Type::WChar => Some(4),
+            Type::String
+            | Type::BoundedString { .. }
+            | Type::WString
+            | Type::WBoundedString { .. }
+            | Type::Bits
+            | Type::BoundedBits { .. }
+            | Type::Ref(_)
+            | Type::Ptr
+            | Type::Row(_)
+            | Type::Null
+            | Type::Set(_)
+            | Type::Text { .. }
+            | Type::Event { .. }
+            | Type::Buffer { .. }
+            | Type::Association
+            | Type::Access(_)
+            | Type::PowerSet(_)
+            | Type::DynamicArray { .. } => Some(8),
+            Type::Struct(id) => self
+                .struct_layout(self.modes.get(id).fields.iter().map(|field| field.ty))
+                .map(|(_, align)| align),
+            Type::Moreta(id) => self
+                .struct_layout(self.modes.get_moreta(id).components.iter().filter_map(
+                    |component| match component {
+                        crate::modes::MoretaComponent::Var { ty, .. } => Some(*ty),
+                        _ => None,
+                    },
+                ))
+                .map(|(_, align)| align),
+            Type::Array(array) => self.type_align(array.element.ty()),
+            Type::MultiArray(array) => self.type_align(array.element.ty()),
+            Type::ArrayTuple => None,
+        }
+    }
+
+    fn struct_layout(&self, fields: impl Iterator<Item = Type>) -> Option<(u64, u64)> {
+        let mut offset = 0u64;
+        let mut max_align = 1u64;
+        for field in fields {
+            let size = self.type_size(field)?;
+            let align = self.type_align(field)?;
+            offset = offset.div_ceil(align) * align;
+            offset += size;
+            max_align = max_align.max(align);
+        }
+        let total = offset.div_ceil(max_align) * max_align;
+        Some((total, max_align))
+    }
+
+    fn type_size(&self, ty: Type) -> Option<u64> {
+        match ty {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => Some(8),
+            Type::Float | Type::Duration | Type::Time | Type::Instance => Some(8),
+            Type::Bool => Some(1),
+            Type::Char | Type::WChar => Some(4),
+            Type::String
+            | Type::BoundedString { .. }
+            | Type::WString
+            | Type::WBoundedString { .. }
+            | Type::Bits
+            | Type::BoundedBits { .. }
+            | Type::Ref(_)
+            | Type::Ptr
+            | Type::Row(_)
+            | Type::Null
+            | Type::Set(_) => Some(8),
+            Type::Text { .. } => Some(88),
+            Type::Event { .. } => Some(24),
+            Type::Buffer { .. } => Some(48),
+            Type::Association => Some(24),
+            Type::Access(_) => Some(48),
+            Type::PowerSet(_) => Some(16),
+            Type::DynamicArray { .. } => Some(24),
+            Type::Struct(id) => self
+                .struct_layout(self.modes.get(id).fields.iter().map(|field| field.ty))
+                .map(|(size, _)| size),
+            Type::Moreta(id) => self
+                .struct_layout(self.modes.get_moreta(id).components.iter().filter_map(
+                    |component| match component {
+                        crate::modes::MoretaComponent::Var { ty, .. } => Some(*ty),
+                        _ => None,
+                    },
+                ))
+                .map(|(size, _)| size),
+            Type::Array(array) => {
+                let element = self.type_size(array.element.ty())?;
+                let length = u64::try_from(array.high - array.low + 1).ok()?;
+                element.checked_mul(length)
+            }
+            Type::MultiArray(array) => {
+                let element = self.type_size(array.element.ty())?;
+                let length = u64::try_from(array.total_len()).ok()?;
+                element.checked_mul(length)
+            }
+            Type::ArrayTuple => None,
+        }
+    }
+
     fn expect_int(&self, value: Value, span: Span) -> Result<(i128, Option<IntKind>), Error> {
         match value {
             Value::Int { value, kind } => Ok((value, kind)),

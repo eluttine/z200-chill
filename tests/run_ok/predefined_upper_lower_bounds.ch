@@ -1,0 +1,18 @@
+M: MODULE
+  DCL s CHARS(10) VARYING;
+  DCL arr ARRAY (2:5) INT;
+  DCL c CHAR INIT := 'A';
+  DCL f FLOAT;
+  DCL t TEXT(20) 0:3;
+  ASSERT LOWER(s) = 1;
+  ASSERT UPPER(s) = 10;
+  ASSERT LOWER(arr) = 2;
+  ASSERT UPPER(arr) = 5;
+  ASSERT UPPER(c) >= c;
+  ASSERT LOWER(c) <= c;
+  ASSERT UPPER(f) > 0.0;
+  ASSERT LOWER(f) < 0.0;
+  ASSERT LOWER(t) = 0;
+  ASSERT UPPER(t) = 3;
+  WRITELINE("bounds ok");
+END M;

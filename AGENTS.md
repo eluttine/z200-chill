@@ -33,6 +33,8 @@ Prioritize clarity, deterministic behavior, and small, verifiable changes over c
 - Run a sample `.ch` program: `cargo run -- run examples/hello`
 - Write a package grant file: `cargo run -- grant examples/spec`
 - Lint / typecheck: `cargo fmt --all --check && cargo clippy --all-targets -- -D warnings`
+- Verify LLVM fixtures: `scripts/check_fixtures.sh` (`--normal`, `--debug`,
+  `--external`, or `--pipeline` to select modes)
 
 ## Working Style
 - Before editing large files or changing architecture, summarize the plan briefly.

@@ -114,3 +114,7 @@ For now:
 
 The `benchmarks/*` suite now provides repeated runs and statistical summaries in
 addition to these compile/run timings.
+
+Release verification uses `scripts/check_fixtures.sh` to run the LLVM fixtures in
+normal and debug modes, check failure diagnostics, and exercise the external
+examples and pipeline.

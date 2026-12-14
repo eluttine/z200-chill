@@ -8,6 +8,10 @@ Normative reference: **ITU-T Z.200 (11/99) / ISO/IEC 9496:2003**.
 `z200c` implements a documented subset of CHILL. It is not a complete Z.200
 implementation and it is not a GNU CHILL compatibility compiler.
 
+The broader, clause-by-clause view against the full recommendation is tracked in
+[z200-conformance.md](z200-conformance.md). That matrix is an engineering tracker,
+not a conformance claim.
+
 ## 1. Execution models
 
 `z200c` has three execution paths:
@@ -33,7 +37,8 @@ CLI selection overrides the manifest. `--llvm` is an alias for
 The following areas are implemented in the supported subset. Backend differences
 are noted where they matter.
 
-- Lexical structure, comments, literals, and uppercase reserved words.
+- Lexical structure, comments, compiler directive clauses (ignored as
+  semantically inert), literals, and uppercase reserved words.
 - Modes:
   - `SHORT_INT`, `INT`, `LONG_INT` with target widths 16/32/64,
   - `FLOAT`, `BOOL`, `CHAR`, `WCHAR`,
@@ -46,7 +51,10 @@ are noted where they matter.
   - module, region, task, and interface moreta modes.
 - Declarations and initialization.
 - Expressions, conversions, comparisons, arithmetic, string and bit-string
-  operations.
+  operations, including the `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
+  `LENGTH` for strings, text, events, and buffers, layout-based `SIZE`,
+  `UPPER`/`LOWER` for integer, float, char, string, array, and indexed text
+  modes, and floating-point math predefined routines.
 - Assignments, including compound assignment and array/slice/field targets.
 - Control flow: `IF`, `CASE`, `DO WHILE`, `DO FOR`, `DO FOR EVER`, `EXIT`,
   `BEGIN`, labelled actions.

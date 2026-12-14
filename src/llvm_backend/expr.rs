@@ -368,7 +368,9 @@ impl<'a> Generator<'a> {
                 passing,
                 ..
             } => self.call(name, args, passing),
-            ir::Expr::Builtin { builtin, args, .. } => self.builtin(*builtin, args),
+            ir::Expr::Builtin {
+                builtin, args, ty, ..
+            } => self.builtin(*builtin, args, *ty),
             ir::Expr::TextIndex {
                 get, target, value, ..
             } => {

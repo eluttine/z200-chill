@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.14.0
+
+Release focus: Z.200 conformance foundation.
+
+### Added
+
+- `benchmarks/array-search` for branch-heavy binary search.
+- Full Z.200 clause conformance matrix in `docs/z200-conformance.md`.
+- Compiler directive clauses (`<> ... <>`) are accepted and ignored.
+- Predefined value routines `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
+  `LENGTH` for strings, text, events, and buffers, layout-based `SIZE` for
+  representable modes, `UPPER`/`LOWER` for integers, floats, chars, strings,
+  arrays, and indexed text, and the standard floating-point math routines.
+- `scripts/check_fixtures.sh` for normal, debug, fail, external, and pipeline
+  verification.
+
+### Changed
+
+- Consolidated the LLVM availability skip check in the CLI test suite behind a
+  `skip_without_llvm!` macro.
+
+### Known limitations
+
+- Predefined routines still lack text/IO built-ins and mode-name arguments.
+- `GOTO` is still not implemented.
+- Text/IO, association/access, moreta visibility, and scheduler semantics
+  remain the major Z.200 gaps.
+
 ## 1.13.0
 
 Release focus: exception overhead and moreta debug layouts.

@@ -44,7 +44,15 @@ silently skipped.
 - [x] Benchmark memory/RSS metrics (peak `VmHWM` per run).
 - [x] Local benchmark regression baselines.
 - [ ] Further benchmark workload families.
+- [x] LLVM skip-check consolidation in `tests/cli.rs`.
 - [ ] Further test-harness consolidation in `tests/cli.rs`.
+- [x] Z.200 clause conformance matrix (see
+      [docs/z200-conformance.md](docs/z200-conformance.md)).
+- [x] Predefined value routines (`ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`,
+      `MIN`, `LENGTH`, layout-based `SIZE`, `UPPER`/`LOWER`, math).
+- [x] Compiler directive clauses accepted as trivia.
+- [ ] Remaining Z.200 predefined routines (text/IO, mode-name arguments,
+      unbounded string bounds).
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and

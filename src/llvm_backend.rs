@@ -221,6 +221,18 @@ declare void @z_text_assign(ptr, ptr, i64)
 declare void @z_text_assign_slot(ptr, ptr)
 declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)
 declare i32 @_setjmp(ptr) returns_twice
+declare i64 @strlen(ptr)
+declare double @sin(double)
+declare double @cos(double)
+declare double @tan(double)
+declare double @asin(double)
+declare double @acos(double)
+declare double @atan(double)
+declare double @exp(double)
+declare double @log(double)
+declare double @log10(double)
+declare double @sqrt(double)
+declare double @llvm.fabs.f64(double)
 declare void @z_throw(ptr) noreturn
 declare ptr @z_exception_current()
 declare i64 @z_handler_size()
@@ -6641,6 +6653,7 @@ impl<'a> Generator<'a> {
         &mut self,
         builtin: crate::builtins::Builtin,
         args: &[Node],
+        result_ty: Option<Type>,
     ) -> Result<Value, String> {
         use crate::builtins::Builtin;
         match builtin {
@@ -6846,6 +6859,370 @@ impl<'a> Generator<'a> {
                 Ok(Value {
                     repr: "0".to_owned(),
                     ty: LlvmType::I64,
+                })
+            }
+            Builtin::Abs => {
+                let value = self.expr(
+                    args.first()
+                        .ok_or_else(|| "llvm backend: ABS requires an argument".to_owned())?,
+                )?;
+                match value.ty {
+                    LlvmType::I64 => {
+                        let negative = self.temp("abs_negative");
+                        self.inst(&format!("{} = icmp slt i64 {}, 0", negative, value.repr));
+                        let negated = self.temp("abs_negated");
+                        self.inst(&format!("{} = sub i64 0, {}", negated, value.repr));
+                        let absolute = self.temp("abs_value");
+                        self.inst(&format!(
+                            "{} = select i1 {}, i64 {}, i64 {}",
+                            absolute, negative, negated, value.repr
+                        ));
+                        let value = Value {
+                            repr: absolute,
+                            ty: LlvmType::I64,
+                        };
+                        match result_ty {
+                            Some(Type::Int(kind)) => self.check_int_kind(value, kind),
+                            _ => Ok(value),
+                        }
+                    }
+                    LlvmType::Double => {
+                        let absolute = self.temp("abs_value");
+                        self.inst(&format!(
+                            "{} = call double @llvm.fabs.f64(double {})",
+                            absolute, value.repr
+                        ));
+                        Ok(Value {
+                            repr: absolute,
+                            ty: LlvmType::Double,
+                        })
+                    }
+                    _ => Err("llvm backend: ABS requires a numeric value".to_owned()),
+                }
+            }
+            Builtin::Pred | Builtin::Succ => {
+                let value = self
+                    .expr(args.first().ok_or_else(|| {
+                        "llvm backend: PRED/SUCC require an argument".to_owned()
+                    })?)?;
+                let delta = if builtin == Builtin::Pred { -1 } else { 1 };
+                match value.ty {
+                    LlvmType::I64 => {
+                        let next = self.temp("pred_succ");
+                        self.inst(&format!("{} = add i64 {}, {}", next, value.repr, delta));
+                        let value = Value {
+                            repr: next,
+                            ty: LlvmType::I64,
+                        };
+                        match result_ty {
+                            Some(Type::Int(kind)) => self.check_int_kind(value, kind),
+                            _ => Ok(value),
+                        }
+                    }
+                    LlvmType::I32 => {
+                        let next = self.temp("pred_succ");
+                        self.inst(&format!("{} = add i32 {}, {}", next, value.repr, delta));
+                        let widened = self.temp("pred_succ_wide");
+                        self.inst(&format!("{} = sext i32 {} to i64", widened, next));
+                        let checked = self.temp("pred_succ_checked");
+                        self.inst(&format!(
+                            "{} = call i64 @z_check_int(i64 {}, i64 0, i64 1114111)",
+                            checked, widened
+                        ));
+                        let narrowed = self.temp("pred_succ_char");
+                        self.inst(&format!("{} = trunc i64 {} to i32", narrowed, checked));
+                        Ok(Value {
+                            repr: narrowed,
+                            ty: LlvmType::I32,
+                        })
+                    }
+                    _ => Err("llvm backend: PRED/SUCC require a discrete value".to_owned()),
+                }
+            }
+            Builtin::Num => {
+                let value = self.expr(
+                    args.first()
+                        .ok_or_else(|| "llvm backend: NUM requires an argument".to_owned())?,
+                )?;
+                match value.ty {
+                    LlvmType::I64 => Ok(value),
+                    LlvmType::I32 => {
+                        let widened = self.temp("num");
+                        self.inst(&format!("{} = zext i32 {} to i64", widened, value.repr));
+                        Ok(Value {
+                            repr: widened,
+                            ty: LlvmType::I64,
+                        })
+                    }
+                    LlvmType::I1 => {
+                        let widened = self.temp("num");
+                        self.inst(&format!("{} = zext i1 {} to i64", widened, value.repr));
+                        Ok(Value {
+                            repr: widened,
+                            ty: LlvmType::I64,
+                        })
+                    }
+                    _ => Err("llvm backend: NUM requires a discrete value".to_owned()),
+                }
+            }
+            Builtin::Card | Builtin::Max | Builtin::Min => {
+                let value = self.expr(args.first().ok_or_else(|| {
+                    "llvm backend: CARD/MAX/MIN require an argument".to_owned()
+                })?)?;
+                if value.ty != LlvmType::PowerSet {
+                    return Err("llvm backend: CARD/MAX/MIN require a powerset value".to_owned());
+                }
+                let loaded = self.temp("powerset_value");
+                self.inst(&format!("{} = load %ZPowerSet, ptr {}", loaded, value.repr));
+                let length = self.temp("powerset_length");
+                self.inst(&format!(
+                    "{} = extractvalue %ZPowerSet {}, 1",
+                    length, loaded
+                ));
+                if builtin == Builtin::Card {
+                    return match result_ty {
+                        Some(Type::Int(_)) => {
+                            let narrowed = self.temp("powerset_card");
+                            self.inst(&format!("{} = trunc i64 {} to i32", narrowed, length));
+                            Ok(Value {
+                                repr: narrowed,
+                                ty: LlvmType::I32,
+                            })
+                        }
+                        _ => Ok(Value {
+                            repr: length,
+                            ty: LlvmType::I64,
+                        }),
+                    };
+                }
+                let empty = self.temp("powerset_empty");
+                self.inst(&format!("{} = icmp eq i64 {}, 0", empty, length));
+                let fail = self.new_label("powerset_fail");
+                let ok = self.new_label("powerset_ok");
+                self.inst(&format!("br i1 {}, label %{}, label %{}", empty, fail, ok));
+                self.terminated = true;
+                self.start_block(&fail);
+                let code = self.string_constant("EMPTY");
+                let message = self.string_constant("empty powerset");
+                self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+                self.inst("unreachable");
+                self.terminated = true;
+                self.start_block(&ok);
+                let items = self.temp("powerset_items");
+                self.inst(&format!(
+                    "{} = extractvalue %ZPowerSet {}, 0",
+                    items, loaded
+                ));
+                let index = if builtin == Builtin::Max {
+                    let index = self.temp("powerset_index");
+                    self.inst(&format!("{} = sub i64 {}, 1", index, length));
+                    index
+                } else {
+                    "0".to_owned()
+                };
+                let pointer = self.temp("powerset_item_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr i64, ptr {}, i64 {}",
+                    pointer, items, index
+                ));
+                let raw = self.temp("powerset_item");
+                self.inst(&format!("{} = load i64, ptr {}", raw, pointer));
+                let value = match result_ty {
+                    Some(Type::Bool) => {
+                        let narrowed = self.temp("powerset_bool");
+                        self.inst(&format!("{} = trunc i64 {} to i1", narrowed, raw));
+                        Value {
+                            repr: narrowed,
+                            ty: LlvmType::I1,
+                        }
+                    }
+                    Some(Type::Char | Type::WChar) => {
+                        let narrowed = self.temp("powerset_char");
+                        self.inst(&format!("{} = trunc i64 {} to i32", narrowed, raw));
+                        Value {
+                            repr: narrowed,
+                            ty: LlvmType::I32,
+                        }
+                    }
+                    _ => Value {
+                        repr: raw,
+                        ty: LlvmType::I64,
+                    },
+                };
+                Ok(value)
+            }
+            Builtin::Length => {
+                let arg = args
+                    .first()
+                    .ok_or_else(|| "llvm backend: LENGTH requires an argument".to_owned())?;
+                let arg_ty = arg
+                    .ty()
+                    .ok_or_else(|| "llvm backend: LENGTH argument has no mode".to_owned())?;
+                match arg_ty {
+                    Type::Event { length } => {
+                        return Ok(Value {
+                            repr: length.unwrap_or(0).to_string(),
+                            ty: LlvmType::I64,
+                        });
+                    }
+                    Type::Buffer { length, .. } => {
+                        return Ok(Value {
+                            repr: length.unwrap_or(1).to_string(),
+                            ty: LlvmType::I64,
+                        });
+                    }
+                    _ => {}
+                }
+                let value = self.expr(arg)?;
+                match value.ty {
+                    LlvmType::Ptr => {
+                        let length = self.temp("length");
+                        self.inst(&format!(
+                            "{} = call i64 @strlen(ptr {})",
+                            length, value.repr
+                        ));
+                        Ok(Value {
+                            repr: length,
+                            ty: LlvmType::I64,
+                        })
+                    }
+                    LlvmType::Text { .. } => {
+                        let text = self.temp("length_text");
+                        self.inst(&format!("{} = load %ZText, ptr {}", text, value.repr));
+                        let length = self.temp("length");
+                        self.inst(&format!("{} = extractvalue %ZText {}, 2", length, text));
+                        Ok(Value {
+                            repr: length,
+                            ty: LlvmType::I64,
+                        })
+                    }
+                    _ => Err("llvm backend: LENGTH requires a string or text value".to_owned()),
+                }
+            }
+            Builtin::Math(op) => {
+                let value = self.expr(args.first().ok_or_else(|| {
+                    "llvm backend: math built-in requires an argument".to_owned()
+                })?)?;
+                if value.ty != LlvmType::Double {
+                    return Err(
+                        "llvm backend: math built-in requires a floating-point value".to_owned(),
+                    );
+                }
+                let name = match op {
+                    crate::builtins::MathFn::Sin => "sin",
+                    crate::builtins::MathFn::Cos => "cos",
+                    crate::builtins::MathFn::Tan => "tan",
+                    crate::builtins::MathFn::ArcSin => "asin",
+                    crate::builtins::MathFn::ArcCos => "acos",
+                    crate::builtins::MathFn::ArcTan => "atan",
+                    crate::builtins::MathFn::Exp => "exp",
+                    crate::builtins::MathFn::Ln => "log",
+                    crate::builtins::MathFn::Log => "log10",
+                    crate::builtins::MathFn::Sqrt => "sqrt",
+                };
+                let result = self.temp("math");
+                self.inst(&format!(
+                    "{} = call double @{}(double {})",
+                    result, name, value.repr
+                ));
+                Ok(Value {
+                    repr: result,
+                    ty: LlvmType::Double,
+                })
+            }
+            Builtin::Size => {
+                let ty = args
+                    .first()
+                    .and_then(|arg| arg.ty())
+                    .ok_or_else(|| "llvm backend: SIZE argument has no mode".to_owned())?;
+                let llvm_ty = llvm_type(&ty, self.modes)?;
+                let pointer = self.temp("size_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr [1 x {}], ptr null, i64 1",
+                    pointer,
+                    llvm_ty.text()
+                ));
+                let size = self.temp("size");
+                self.inst(&format!("{} = ptrtoint ptr {} to i64", size, pointer));
+                Ok(Value {
+                    repr: size,
+                    ty: LlvmType::I64,
+                })
+            }
+            Builtin::Upper | Builtin::Lower => {
+                let ty = args
+                    .first()
+                    .and_then(|arg| arg.ty())
+                    .ok_or_else(|| "llvm backend: UPPER/LOWER argument has no mode".to_owned())?;
+                let upper = builtin == Builtin::Upper;
+                let (repr, result_ty) = match ty {
+                    Type::Int(kind) => {
+                        let (low, high) = self
+                            .int_kind_bounds(kind)
+                            .ok_or_else(|| "llvm backend: missing integer bounds".to_owned())?;
+                        ((if upper { high } else { low }).to_string(), LlvmType::I64)
+                    }
+                    Type::Range { low, high } => {
+                        let value = if upper { high } else { low };
+                        let value = i64::try_from(value)
+                            .map_err(|_| "llvm backend: range bound does not fit i64".to_owned())?;
+                        (value.to_string(), LlvmType::I64)
+                    }
+                    Type::IntLiteral => {
+                        let (low, high) = self
+                            .int_kind_bounds(crate::types::IntKind::Long)
+                            .ok_or_else(|| "llvm backend: missing integer bounds".to_owned())?;
+                        ((if upper { high } else { low }).to_string(), LlvmType::I64)
+                    }
+                    Type::Float => (
+                        format!("{:.17e}", if upper { f64::MAX } else { f64::MIN }),
+                        LlvmType::Double,
+                    ),
+                    Type::Char => (
+                        (if upper { 1_114_111 } else { 0 }).to_string(),
+                        LlvmType::I32,
+                    ),
+                    Type::WChar => ((if upper { 65_535 } else { 0 }).to_string(), LlvmType::I32),
+                    Type::BoundedString { length, .. } | Type::WBoundedString { length, .. } => {
+                        ((if upper { length } else { 1 }).to_string(), LlvmType::I64)
+                    }
+                    Type::Array(array) => (
+                        (if upper { array.high } else { array.low }).to_string(),
+                        LlvmType::I64,
+                    ),
+                    Type::MultiArray(array) => {
+                        let dim = array.dimensions()[0];
+                        (
+                            (if upper { dim.high } else { dim.low }).to_string(),
+                            LlvmType::I64,
+                        )
+                    }
+                    Type::Text {
+                        indexed: true,
+                        index: Some(dim),
+                        ..
+                    } => (
+                        (if upper { dim.high } else { dim.low }).to_string(),
+                        LlvmType::I64,
+                    ),
+                    Type::Access(crate::types::AccessType {
+                        indexed: true,
+                        index: Some(dim),
+                        ..
+                    }) => (
+                        (if upper { dim.high } else { dim.low }).to_string(),
+                        LlvmType::I64,
+                    ),
+                    other => {
+                        return Err(format!(
+                            "llvm backend: UPPER/LOWER does not support {}",
+                            other.describe()
+                        ))
+                    }
+                };
+                Ok(Value {
+                    repr,
+                    ty: result_ty,
                 })
             }
             Builtin::ReadLine => {

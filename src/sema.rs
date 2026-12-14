@@ -4821,6 +4821,197 @@ impl Checker {
                         "text index built-in was not resolved",
                     ));
                 }
+                crate::builtins::Builtin::Abs => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "ABS takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !(ty.is_int() || ty == Type::Float) {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!("ABS requires a numeric value, found {}", ty.describe()),
+                        ));
+                    }
+                    Some(ty)
+                }
+                crate::builtins::Builtin::Pred | crate::builtins::Builtin::Succ => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "PRED/SUCC take exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !(ty.is_int() || ty == Type::Char || ty == Type::WChar) {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!(
+                                "PRED/SUCC require a discrete value, found {}",
+                                ty.describe()
+                            ),
+                        ));
+                    }
+                    Some(ty)
+                }
+                crate::builtins::Builtin::Num => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "NUM takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !(ty.is_int() || ty == Type::Bool || ty == Type::Char || ty == Type::WChar) {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!("NUM requires a discrete value, found {}", ty.describe()),
+                        ));
+                    }
+                    Some(Type::IntLiteral)
+                }
+                crate::builtins::Builtin::Card
+                | crate::builtins::Builtin::Max
+                | crate::builtins::Builtin::Min => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "CARD/MAX/MIN take exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    let Type::PowerSet(powerset) = ty else {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!(
+                                "CARD/MAX/MIN require a powerset value, found {}",
+                                ty.describe()
+                            ),
+                        ));
+                    };
+                    match builtin {
+                        crate::builtins::Builtin::Card => Some(Type::IntLiteral),
+                        _ => Some(powerset_member_type(powerset.member)),
+                    }
+                }
+                crate::builtins::Builtin::Length => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "LENGTH takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !(is_string_type(ty)
+                        || matches!(
+                            ty,
+                            Type::Text { .. } | Type::Event { .. } | Type::Buffer { .. }
+                        ))
+                    {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!(
+                                "LENGTH requires a string, text, event, or buffer value, found {}",
+                                ty.describe()
+                            ),
+                        ));
+                    }
+                    Some(Type::IntLiteral)
+                }
+                crate::builtins::Builtin::Math(_) => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "math built-in takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::Float {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!(
+                                "math built-in requires a floating-point value, found {}",
+                                ty.describe()
+                            ),
+                        ));
+                    }
+                    Some(Type::Float)
+                }
+                crate::builtins::Builtin::Size => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "SIZE takes exactly one argument",
+                        ));
+                    }
+                    self.check_expr(&args[0])?;
+                    Some(Type::IntLiteral)
+                }
+                crate::builtins::Builtin::Upper | crate::builtins::Builtin::Lower => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "UPPER/LOWER take exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    let supported = ty.is_int()
+                        || matches!(
+                            ty,
+                            Type::Float
+                                | Type::Char
+                                | Type::WChar
+                                | Type::BoundedString { .. }
+                                | Type::WBoundedString { .. }
+                                | Type::Array(_)
+                                | Type::MultiArray(_)
+                        )
+                        || matches!(
+                            ty,
+                            Type::Text {
+                                indexed: true,
+                                index: Some(_),
+                                ..
+                            }
+                        )
+                        || matches!(
+                            ty,
+                            Type::Access(crate::types::AccessType {
+                                indexed: true,
+                                index: Some(_),
+                                ..
+                            })
+                        );
+                    if !supported {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!("UPPER/LOWER do not support {}", ty.describe()),
+                        ));
+                    }
+                    let result = match ty {
+                        Type::Float | Type::Char | Type::WChar => ty,
+                        Type::Int(_) | Type::IntLiteral | Type::Range { .. } => ty,
+                        _ => Type::IntLiteral,
+                    };
+                    Some(result)
+                }
                 crate::builtins::Builtin::Terminate => {
                     if args.len() != 1 {
                         return Err(Error::coded(
