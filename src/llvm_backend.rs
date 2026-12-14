@@ -7117,21 +7117,17 @@ impl<'a> Generator<'a> {
                     .first()
                     .and_then(|arg| arg.ty())
                     .ok_or_else(|| "llvm backend: SIZE argument has no mode".to_owned())?;
-                let bytes = match ty {
-                    Type::Int(kind) => u64::from(kind.width(self.profile)) / 8,
-                    Type::IntLiteral | Type::Range { .. } => 8,
-                    Type::Float => 8,
-                    Type::Bool => 1,
-                    Type::Char | Type::WChar => 4,
-                    other => {
-                        return Err(format!(
-                            "llvm backend: SIZE does not support {}",
-                            other.describe()
-                        ))
-                    }
-                };
+                let llvm_ty = llvm_type(&ty, self.modes)?;
+                let pointer = self.temp("size_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr [1 x {}], ptr null, i64 1",
+                    pointer,
+                    llvm_ty.text()
+                ));
+                let size = self.temp("size");
+                self.inst(&format!("{} = ptrtoint ptr {} to i64", size, pointer));
                 Ok(Value {
-                    repr: bytes.to_string(),
+                    repr: size,
                     ty: LlvmType::I64,
                 })
             }

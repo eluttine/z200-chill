@@ -403,22 +403,15 @@ impl<'a> Interpreter<'a> {
                         let ty = arg.ty().ok_or_else(|| {
                             Error::coded("E0500", *span, "SIZE argument has no mode")
                         })?;
-                        let size = match ty {
-                            Type::Int(kind) => u128::from(kind.width(self.profile)) / 8,
-                            Type::IntLiteral | Type::Range { .. } => 8,
-                            Type::Float => 8,
-                            Type::Bool => 1,
-                            Type::Char | Type::WChar => 4,
-                            other => {
-                                return Err(Error::coded(
-                                    "E0507",
-                                    *span,
-                                    format!("SIZE does not support {}", other.describe()),
-                                ))
-                            }
-                        };
+                        let size = self.type_size(ty).ok_or_else(|| {
+                            Error::coded(
+                                "E0507",
+                                *span,
+                                format!("SIZE does not support {}", ty.describe()),
+                            )
+                        })?;
                         Ok(Value::Int {
-                            value: size as i128,
+                            value: i128::from(size),
                             kind: None,
                         })
                     }

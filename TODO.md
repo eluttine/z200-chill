@@ -49,8 +49,8 @@ silently skipped.
 - [x] Z.200 clause conformance matrix (see
       [docs/z200-conformance.md](docs/z200-conformance.md)).
 - [x] Predefined value routines (`ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`,
-      `MIN`, `LENGTH`, scalar `SIZE`, integer `UPPER`/`LOWER`, math functions).
-- [ ] Remaining Z.200 predefined routines (text/IO, mode-argument `SIZE`,
+      `MIN`, `LENGTH`, layout-based `SIZE`, integer `UPPER`/`LOWER`, math).
+- [ ] Remaining Z.200 predefined routines (text/IO, mode-name arguments,
       `UPPER`/`LOWER` for all modes).
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.

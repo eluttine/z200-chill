@@ -4,8 +4,8 @@ M: MODULE
   DCL f FLOAT;
   DCL b BOOL;
   DCL c CHAR;
-  ASSERT SIZE(i) = 4;
-  ASSERT SIZE(s) = 2;
+  ASSERT SIZE(i) = 8;
+  ASSERT SIZE(s) = 8;
   ASSERT SIZE(f) = 8;
   ASSERT SIZE(b) = 1;
   ASSERT SIZE(c) = 4;

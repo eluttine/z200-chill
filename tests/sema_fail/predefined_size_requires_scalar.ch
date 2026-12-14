@@ -1,5 +1,0 @@
-M: MODULE
-  DCL s CHARS(8) VARYING;
-  DCL n INT;
-  n := SIZE(s);
-END M;

@@ -4954,22 +4954,7 @@ impl Checker {
                             "SIZE takes exactly one argument",
                         ));
                     }
-                    let ty = self.check_expr(&args[0])?;
-                    if !(ty.is_int()
-                        || ty == Type::Float
-                        || ty == Type::Bool
-                        || ty == Type::Char
-                        || ty == Type::WChar)
-                    {
-                        return Err(Error::coded(
-                            "E0404",
-                            args[0].span(),
-                            format!(
-                                "SIZE currently supports scalar values, found {}",
-                                ty.describe()
-                            ),
-                        ));
-                    }
+                    self.check_expr(&args[0])?;
                     Some(Type::IntLiteral)
                 }
                 crate::builtins::Builtin::Upper | crate::builtins::Builtin::Lower => {
