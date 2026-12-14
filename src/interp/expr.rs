@@ -166,6 +166,7 @@ impl<'a> Interpreter<'a> {
                     crate::builtins::Builtin::Size
                         | crate::builtins::Builtin::Upper
                         | crate::builtins::Builtin::Lower
+                        | crate::builtins::Builtin::Length
                 ) {
                     for arg in args {
                         values.push(self.eval_ir(arg)?);
@@ -362,17 +363,32 @@ impl<'a> Interpreter<'a> {
                         }
                     }
                     crate::builtins::Builtin::Length => {
-                        let Some(Value::String(value)) = values.first() else {
+                        let Some(arg) = args.first() else {
                             return Err(Error::coded(
                                 "E0507",
                                 *span,
-                                "LENGTH requires a string or text value",
+                                "LENGTH requires an argument",
                             ));
                         };
-                        Ok(Value::Int {
-                            value: value.chars().count() as i128,
-                            kind: None,
-                        })
+                        let ty = arg.ty().ok_or_else(|| {
+                            Error::coded("E0500", *span, "LENGTH argument has no mode")
+                        })?;
+                        let value = match ty {
+                            Type::Event { length } => length.unwrap_or(0) as i128,
+                            Type::Buffer { length, .. } => length.unwrap_or(1) as i128,
+                            _ => {
+                                let value = self.eval_ir(arg)?;
+                                let Value::String(value) = value else {
+                                    return Err(Error::coded(
+                                        "E0507",
+                                        *span,
+                                        "LENGTH requires a string or text value",
+                                    ));
+                                };
+                                value.chars().count() as i128
+                            }
+                        };
+                        Ok(Value::Int { value, kind: None })
                     }
                     crate::builtins::Builtin::Math(op) => {
                         let Some(Value::Float(value)) = values.first() else {

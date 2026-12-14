@@ -4913,12 +4913,17 @@ impl Checker {
                         ));
                     }
                     let ty = self.check_expr(&args[0])?;
-                    if !(is_string_type(ty) || matches!(ty, Type::Text { .. })) {
+                    if !(is_string_type(ty)
+                        || matches!(
+                            ty,
+                            Type::Text { .. } | Type::Event { .. } | Type::Buffer { .. }
+                        ))
+                    {
                         return Err(Error::coded(
                             "E0404",
                             args[0].span(),
                             format!(
-                                "LENGTH requires a string or text value, found {}",
+                                "LENGTH requires a string, text, event, or buffer value, found {}",
                                 ty.describe()
                             ),
                         ));

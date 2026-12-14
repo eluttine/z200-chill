@@ -7052,10 +7052,28 @@ impl<'a> Generator<'a> {
                 Ok(value)
             }
             Builtin::Length => {
-                let value = self.expr(
-                    args.first()
-                        .ok_or_else(|| "llvm backend: LENGTH requires an argument".to_owned())?,
-                )?;
+                let arg = args
+                    .first()
+                    .ok_or_else(|| "llvm backend: LENGTH requires an argument".to_owned())?;
+                let arg_ty = arg
+                    .ty()
+                    .ok_or_else(|| "llvm backend: LENGTH argument has no mode".to_owned())?;
+                match arg_ty {
+                    Type::Event { length } => {
+                        return Ok(Value {
+                            repr: length.unwrap_or(0).to_string(),
+                            ty: LlvmType::I64,
+                        });
+                    }
+                    Type::Buffer { length, .. } => {
+                        return Ok(Value {
+                            repr: length.unwrap_or(1).to_string(),
+                            ty: LlvmType::I64,
+                        });
+                    }
+                    _ => {}
+                }
+                let value = self.expr(arg)?;
                 match value.ty {
                     LlvmType::Ptr => {
                         let length = self.temp("length");
