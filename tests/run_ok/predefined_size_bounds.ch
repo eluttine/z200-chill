@@ -1,0 +1,17 @@
+M: MODULE
+  DCL i INT;
+  DCL s SHORT_INT;
+  DCL f FLOAT;
+  DCL b BOOL;
+  DCL c CHAR;
+  ASSERT SIZE(i) = 4;
+  ASSERT SIZE(s) = 2;
+  ASSERT SIZE(f) = 8;
+  ASSERT SIZE(b) = 1;
+  ASSERT SIZE(c) = 4;
+  ASSERT UPPER(i) = 2147483647;
+  ASSERT LOWER(i) = -2147483648;
+  ASSERT UPPER(s) = 32767;
+  ASSERT LOWER(s) = -32768;
+  WRITELINE("size bounds ok");
+END M;

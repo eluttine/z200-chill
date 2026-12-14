@@ -4946,6 +4946,53 @@ impl Checker {
                     }
                     Some(Type::Float)
                 }
+                crate::builtins::Builtin::Size => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "SIZE takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !(ty.is_int()
+                        || ty == Type::Float
+                        || ty == Type::Bool
+                        || ty == Type::Char
+                        || ty == Type::WChar)
+                    {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!(
+                                "SIZE currently supports scalar values, found {}",
+                                ty.describe()
+                            ),
+                        ));
+                    }
+                    Some(Type::IntLiteral)
+                }
+                crate::builtins::Builtin::Upper | crate::builtins::Builtin::Lower => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "UPPER/LOWER take exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !ty.is_int() {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!(
+                                "UPPER/LOWER currently support integer values, found {}",
+                                ty.describe()
+                            ),
+                        ));
+                    }
+                    Some(ty)
+                }
                 crate::builtins::Builtin::Terminate => {
                     if args.len() != 1 {
                         return Err(Error::coded(

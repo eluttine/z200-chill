@@ -51,7 +51,8 @@ are noted where they matter.
 - Declarations and initialization.
 - Expressions, conversions, comparisons, arithmetic, string and bit-string
   operations, including the `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
-  `LENGTH`, and floating-point math predefined routines.
+  `LENGTH`, `SIZE`, integer `UPPER`/`LOWER`, and floating-point math predefined
+  routines.
 - Assignments, including compound assignment and array/slice/field targets.
 - Control flow: `IF`, `CASE`, `DO WHILE`, `DO FOR`, `DO FOR EVER`, `EXIT`,
   `BEGIN`, labelled actions.

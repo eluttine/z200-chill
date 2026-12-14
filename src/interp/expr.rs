@@ -161,8 +161,15 @@ impl<'a> Interpreter<'a> {
                 span,
             } => {
                 let mut values = Vec::with_capacity(args.len());
-                for arg in args {
-                    values.push(self.eval_ir(arg)?);
+                if !matches!(
+                    builtin,
+                    crate::builtins::Builtin::Size
+                        | crate::builtins::Builtin::Upper
+                        | crate::builtins::Builtin::Lower
+                ) {
+                    for arg in args {
+                        values.push(self.eval_ir(arg)?);
+                    }
                 }
                 match builtin {
                     crate::builtins::Builtin::Write => {
@@ -388,6 +395,93 @@ impl<'a> Interpreter<'a> {
                             crate::builtins::MathFn::Sqrt => value.sqrt(),
                         };
                         Ok(Value::Float(value))
+                    }
+                    crate::builtins::Builtin::Size => {
+                        let Some(arg) = args.first() else {
+                            return Err(Error::coded("E0507", *span, "SIZE requires an argument"));
+                        };
+                        let ty = arg.ty().ok_or_else(|| {
+                            Error::coded("E0500", *span, "SIZE argument has no mode")
+                        })?;
+                        let size = match ty {
+                            Type::Int(kind) => u128::from(kind.width(self.profile)) / 8,
+                            Type::IntLiteral | Type::Range { .. } => 8,
+                            Type::Float => 8,
+                            Type::Bool => 1,
+                            Type::Char | Type::WChar => 4,
+                            other => {
+                                return Err(Error::coded(
+                                    "E0507",
+                                    *span,
+                                    format!("SIZE does not support {}", other.describe()),
+                                ))
+                            }
+                        };
+                        Ok(Value::Int {
+                            value: size as i128,
+                            kind: None,
+                        })
+                    }
+                    crate::builtins::Builtin::Upper | crate::builtins::Builtin::Lower => {
+                        let Some(arg) = args.first() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "UPPER/LOWER require an argument",
+                            ));
+                        };
+                        let ty = arg.ty().ok_or_else(|| {
+                            Error::coded("E0500", *span, "UPPER/LOWER argument has no mode")
+                        })?;
+                        let value = match ty {
+                            Type::Int(kind) => {
+                                let (low, high) = crate::types::int_bounds(kind, self.profile)
+                                    .ok_or_else(|| {
+                                        Error::coded("E0500", *span, "missing integer bounds")
+                                    })?;
+                                let value = if matches!(builtin, crate::builtins::Builtin::Upper) {
+                                    high
+                                } else {
+                                    low
+                                };
+                                Value::Int {
+                                    value,
+                                    kind: Some(kind),
+                                }
+                            }
+                            Type::Range { low, high } => {
+                                let value = if matches!(builtin, crate::builtins::Builtin::Upper) {
+                                    high
+                                } else {
+                                    low
+                                };
+                                Value::Int { value, kind: None }
+                            }
+                            Type::IntLiteral => {
+                                let long = crate::types::IntKind::Long;
+                                let (low, high) = crate::types::int_bounds(long, self.profile)
+                                    .ok_or_else(|| {
+                                        Error::coded("E0500", *span, "missing integer bounds")
+                                    })?;
+                                let value = if matches!(builtin, crate::builtins::Builtin::Upper) {
+                                    high
+                                } else {
+                                    low
+                                };
+                                Value::Int {
+                                    value,
+                                    kind: Some(long),
+                                }
+                            }
+                            other => {
+                                return Err(Error::coded(
+                                    "E0507",
+                                    *span,
+                                    format!("UPPER/LOWER does not support {}", other.describe()),
+                                ))
+                            }
+                        };
+                        Ok(value)
                     }
                     crate::builtins::Builtin::Terminate => {
                         let Some(Value::Ref(reference)) = values.first() else {

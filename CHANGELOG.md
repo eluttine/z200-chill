@@ -7,7 +7,8 @@
 - `benchmarks/array-search` for branch-heavy binary search.
 - Full Z.200 clause conformance matrix in `docs/z200-conformance.md`.
 - Predefined value routines `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
-  `LENGTH`, and the standard floating-point math routines.
+  `LENGTH`, scalar `SIZE`, integer `UPPER`/`LOWER`, and the standard
+  floating-point math routines.
 
 ### Changed
 

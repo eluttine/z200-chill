@@ -44,6 +44,12 @@ pub enum Builtin {
     Length,
     /// Standard floating-point math routine.
     Math(MathFn),
+    /// Size in addressable memory units.
+    Size,
+    /// Upper bound of a discrete mode.
+    Upper,
+    /// Lower bound of a discrete mode.
+    Lower,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +107,9 @@ pub fn lookup(name: &str) -> Option<Builtin> {
         "LN" => Some(Builtin::Math(MathFn::Ln)),
         "LOG" => Some(Builtin::Math(MathFn::Log)),
         "SQRT" => Some(Builtin::Math(MathFn::Sqrt)),
+        "SIZE" => Some(Builtin::Size),
+        "UPPER" => Some(Builtin::Upper),
+        "LOWER" => Some(Builtin::Lower),
         _ => None,
     }
 }

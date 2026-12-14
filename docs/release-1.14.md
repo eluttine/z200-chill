@@ -15,7 +15,7 @@ This branch accumulates changes before the next release.
 - `benchmarks/array-search` for branch-heavy binary search.
 - Z.200 clause conformance matrix tracking all 13 sections and appendices.
 - Predefined value routines `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
-  `LENGTH`, and standard math routines.
+  `LENGTH`, scalar `SIZE`, integer `UPPER`/`LOWER`, and standard math routines.
 
 ## Accumulating
 

@@ -7112,6 +7112,73 @@ impl<'a> Generator<'a> {
                     ty: LlvmType::Double,
                 })
             }
+            Builtin::Size => {
+                let ty = args
+                    .first()
+                    .and_then(|arg| arg.ty())
+                    .ok_or_else(|| "llvm backend: SIZE argument has no mode".to_owned())?;
+                let bytes = match ty {
+                    Type::Int(kind) => u64::from(kind.width(self.profile)) / 8,
+                    Type::IntLiteral | Type::Range { .. } => 8,
+                    Type::Float => 8,
+                    Type::Bool => 1,
+                    Type::Char | Type::WChar => 4,
+                    other => {
+                        return Err(format!(
+                            "llvm backend: SIZE does not support {}",
+                            other.describe()
+                        ))
+                    }
+                };
+                Ok(Value {
+                    repr: bytes.to_string(),
+                    ty: LlvmType::I64,
+                })
+            }
+            Builtin::Upper | Builtin::Lower => {
+                let ty = args
+                    .first()
+                    .and_then(|arg| arg.ty())
+                    .ok_or_else(|| "llvm backend: UPPER/LOWER argument has no mode".to_owned())?;
+                let upper = builtin == Builtin::Upper;
+                let value = match ty {
+                    Type::Int(kind) => {
+                        let (low, high) = self
+                            .int_kind_bounds(kind)
+                            .ok_or_else(|| "llvm backend: missing integer bounds".to_owned())?;
+                        if upper {
+                            high
+                        } else {
+                            low
+                        }
+                    }
+                    Type::Range { low, high } => {
+                        let value = if upper { high } else { low };
+                        i64::try_from(value)
+                            .map_err(|_| "llvm backend: range bound does not fit i64".to_owned())?
+                    }
+                    Type::IntLiteral => {
+                        let (low, high) = self
+                            .int_kind_bounds(crate::types::IntKind::Long)
+                            .ok_or_else(|| "llvm backend: missing integer bounds".to_owned())?;
+                        if upper {
+                            high
+                        } else {
+                            low
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "llvm backend: UPPER/LOWER does not support {}",
+                            other.describe()
+                        ))
+                    }
+                };
+                Ok(Value {
+                    repr: value.to_string(),
+                    ty: LlvmType::I64,
+                })
+            }
             Builtin::ReadLine => {
                 if !args.is_empty() {
                     return Err("llvm backend: READLINE takes no arguments".to_owned());
