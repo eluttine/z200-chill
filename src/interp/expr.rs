@@ -167,6 +167,7 @@ impl<'a> Interpreter<'a> {
                         | crate::builtins::Builtin::Upper
                         | crate::builtins::Builtin::Lower
                         | crate::builtins::Builtin::Length
+                        | crate::builtins::Builtin::Eoln
                 ) {
                     for arg in args {
                         values.push(self.eval_ir(arg)?);
@@ -513,6 +514,37 @@ impl<'a> Interpreter<'a> {
                             }
                         };
                         Ok(value)
+                    }
+                    crate::builtins::Builtin::Eoln => {
+                        let Some(arg) = args.first() else {
+                            return Err(Error::coded("E0507", *span, "EOLN requires an argument"));
+                        };
+                        let ir::Expr::Name { name, .. } = arg.as_ref() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "EOLN requires a text variable",
+                            ));
+                        };
+                        let cell = self.find_var_cell(name).ok_or_else(|| {
+                            Error::coded("E0505", *span, format!("unknown variable `{name}`"))
+                        })?;
+                        let var = cell.borrow();
+                        let Some(text) = &var.text else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "EOLN requires a text location",
+                            ));
+                        };
+                        let text = text.borrow();
+                        let index = text.index;
+                        let record = text.record.borrow();
+                        let length = match &record.value {
+                            Value::String(value) => value.chars().count() as i128,
+                            _ => 0,
+                        };
+                        Ok(Value::Bool(index == length))
                     }
                     crate::builtins::Builtin::Terminate => {
                         let Some(Value::Ref(reference)) = values.first() else {

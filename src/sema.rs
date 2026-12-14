@@ -5012,6 +5012,24 @@ impl Checker {
                     };
                     Some(result)
                 }
+                crate::builtins::Builtin::Eoln => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "EOLN takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !matches!(ty, Type::Text { .. }) {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!("EOLN requires a text location, found {}", ty.describe()),
+                        ));
+                    }
+                    Some(Type::Bool)
+                }
                 crate::builtins::Builtin::Terminate => {
                     if args.len() != 1 {
                         return Err(Error::coded(

@@ -1,0 +1,9 @@
+M: MODULE
+  DCL t TEXT(20) INIT := "abc";
+  ASSERT NOT EOLN(t);
+  SETTEXTINDEX(t, 3);
+  ASSERT EOLN(t);
+  SETTEXTINDEX(t, 1);
+  ASSERT NOT EOLN(t);
+  WRITELINE("eoln ok");
+END M;

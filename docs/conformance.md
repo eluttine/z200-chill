@@ -54,7 +54,7 @@ are noted where they matter.
   operations, including the `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
   `LENGTH` for strings, text, events, and buffers, layout-based `SIZE`,
   `UPPER`/`LOWER` for integer, float, char, string, array, and indexed text
-  modes, and floating-point math predefined routines.
+  modes, `EOLN`, and floating-point math predefined routines.
 - Assignments, including compound assignment and array/slice/field targets.
 - Control flow: `IF`, `CASE`, `DO WHILE`, `DO FOR`, `DO FOR EVER`, `EXIT`,
   `BEGIN`, labelled actions.

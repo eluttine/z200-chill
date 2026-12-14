@@ -7225,6 +7225,27 @@ impl<'a> Generator<'a> {
                     ty: result_ty,
                 })
             }
+            Builtin::Eoln => {
+                let arg = args
+                    .first()
+                    .ok_or_else(|| "llvm backend: EOLN requires an argument".to_owned())?;
+                let value = self.expr(arg)?;
+                if !matches!(value.ty, LlvmType::Text { .. }) {
+                    return Err("llvm backend: EOLN requires a text location".to_owned());
+                }
+                let text = self.temp("eoln_text");
+                self.inst(&format!("{} = load %ZText, ptr {}", text, value.repr));
+                let length = self.temp("eoln_length");
+                self.inst(&format!("{} = extractvalue %ZText {}, 2", length, text));
+                let index = self.temp("eoln_index");
+                self.inst(&format!("{} = extractvalue %ZText {}, 3", index, text));
+                let at_end = self.temp("eoln");
+                self.inst(&format!("{} = icmp eq i64 {}, {}", at_end, index, length));
+                Ok(Value {
+                    repr: at_end,
+                    ty: LlvmType::I1,
+                })
+            }
             Builtin::ReadLine => {
                 if !args.is_empty() {
                     return Err("llvm backend: READLINE takes no arguments".to_owned());

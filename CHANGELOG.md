@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `EOLN(text)` predefined routine in interpreter and LLVM backend.
+
 ## 1.14.0
 
 Release focus: Z.200 conformance foundation.

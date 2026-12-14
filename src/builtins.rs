@@ -50,6 +50,8 @@ pub enum Builtin {
     Upper,
     /// Lower bound of a discrete mode.
     Lower,
+    /// Whether the actual text index is at the end of the record.
+    Eoln,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,7 @@ pub fn lookup(name: &str) -> Option<Builtin> {
         "SIZE" => Some(Builtin::Size),
         "UPPER" => Some(Builtin::Upper),
         "LOWER" => Some(Builtin::Lower),
+        "EOLN" => Some(Builtin::Eoln),
         _ => None,
     }
 }

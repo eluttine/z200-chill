@@ -1,0 +1,20 @@
+# 1.15 development plan
+
+Branch: `1.15-dev`
+
+Release focus: **remaining standard predefined routines**.
+
+This branch accumulates changes before the next release.
+
+## Completed
+
+- `EOLN(text)` value routine.
+- Debug/regression fixtures for `EOLN`.
+
+## Accumulating
+
+- Mode-name arguments in predefined routines.
+- `INTTIME`, `WAIT`, `EXPIRED` time-supervision routines.
+- Text/IO and association/access library completion.
+- `GOTO` action.
+- Moreta visibility and scheduler guarantees.
