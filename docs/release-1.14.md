@@ -1,10 +1,10 @@
 # 1.14 development plan
 
+Status: **complete**. Release checklist: [release-1.14.0.md](release-1.14.0.md).
+
 Branch: `1.14-dev`
 
-Release focus: **test harness consolidation**.
-
-This branch accumulates changes before the next release.
+Release focus: **Z.200 conformance foundation**.
 
 ## Completed
 
@@ -20,9 +20,10 @@ This branch accumulates changes before the next release.
   `UPPER`/`LOWER` for integer, float, char, string, array, and indexed text
   modes, and standard math routines.
 
-## Accumulating
+## Remaining
 
-- Further test-harness consolidation.
-- Moreta layouts with unsupported component types.
-- Further benchmark workload families.
-- Post-1.0 semantic extensions.
+- Mode-name arguments in predefined routines.
+- Text/IO and association/access libraries.
+- `GOTO` action.
+- Moreta visibility and scheduler guarantees.
+- Further test-harness consolidation and benchmark families.
