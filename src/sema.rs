@@ -1746,6 +1746,12 @@ impl Checker {
     }
 
     fn mode_argument(&mut self, arg: &Expr) -> Option<Type> {
+        if let Expr::ModeLiteral { mode, span } = arg {
+            let ty = self.resolve_mode(mode).ok()?;
+            self.types.insert(*span, ty);
+            self.resolutions.insert(*span, ApplyResolution::Mode(ty));
+            return Some(ty);
+        }
         let Expr::Name { name, span } = arg else {
             return None;
         };
@@ -3209,6 +3215,11 @@ impl Checker {
 
     fn check_expr_inner(&mut self, expr: &Expr) -> Result<Type, Error> {
         match expr {
+            Expr::ModeLiteral { span, .. } => Err(Error::coded(
+                "E0407",
+                *span,
+                "a mode name cannot be used as a value",
+            )),
             Expr::Float { .. } => Ok(Type::Float),
             Expr::Integer { value, span, .. } => {
                 let long = IntKind::Long;

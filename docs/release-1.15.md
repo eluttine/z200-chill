@@ -9,7 +9,7 @@ This branch accumulates changes before the next release.
 ## Completed
 
 - `EOLN(text)` value routine.
-- Named mode arguments for `SIZE`, `UPPER`, `LOWER`, and `LENGTH`.
+- Named and inline mode arguments for `SIZE`, `UPPER`, `LOWER`, and `LENGTH`.
 - Debug/regression fixtures for `EOLN` and mode arguments.
 
 ## Accumulating

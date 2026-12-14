@@ -1417,6 +1417,13 @@ impl Lowerer<'_> {
     fn lower_expr(&mut self, expr: &AstExpr) -> Result<Node, Error> {
         let span = expr.span();
 
+        if matches!(expr, AstExpr::ModeLiteral { .. }) {
+            if let Some(ApplyResolution::Mode(ty)) = self.check.resolutions.get(&span) {
+                return Ok(Rc::new(Expr::ModeValue { ty: *ty, span }));
+            }
+            return Err(Error::new(span, "a mode name cannot be used as a value"));
+        }
+
         if let AstExpr::Apply {
             name,
             args: ast_args,
@@ -1776,6 +1783,9 @@ impl Lowerer<'_> {
             .ok_or_else(|| Error::new(span, "internal: expression has no checked mode"))?;
 
         let lowered: Node = match expr {
+            AstExpr::ModeLiteral { span, .. } => {
+                return Err(Error::new(*span, "a mode name cannot be used as a value"))
+            }
             AstExpr::Integer { value, base, .. } => Rc::new(Expr::Integer {
                 value: *value,
                 base: *base,

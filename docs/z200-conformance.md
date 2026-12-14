@@ -104,7 +104,7 @@ subset, not that it is standards-complete.
 | 6.17 | Delay case action | ✅ | ✅ | ✅ | ❌ | |
 | 6.18 | Send action | ✅ | ✅ | ✅ | ❌ | Signals and buffers |
 | 6.19 | Receive case action | ✅ | ✅ | ✅ | ❌ | `RECEIVE CASE`, `RECEIVE CASE SET` |
-| 6.20 | CHILL built-in routine calls | 🟡 | ✅ | ✅ | 🟡 | ABS/PRED/SUCC/NUM/CARD/MAX/MIN, LENGTH, SIZE, UPPER/LOWER, EOLN, math, named mode arguments; remaining text/IO, time supervision, dynamic mode arguments |
+| 6.20 | CHILL built-in routine calls | 🟡 | ✅ | ✅ | 🟡 | ABS/PRED/SUCC/NUM/CARD/MAX/MIN, LENGTH, SIZE, UPPER/LOWER, EOLN, math, named and inline mode arguments; remaining text/IO, time supervision, runtime-parameterized modes |
 
 ## 7. Input and output
 

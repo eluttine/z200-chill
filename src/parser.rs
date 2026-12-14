@@ -3152,6 +3152,29 @@ impl<'a> Parser<'a> {
             return Err(self.error_here("expected an expression"));
         };
         let span = token.span;
+        if matches!(
+            self.kind(),
+            Some(TokenKind::Keyword(
+                Keyword::Range
+                    | Keyword::Access
+                    | Keyword::Powerset
+                    | Keyword::Chars
+                    | Keyword::WChars
+                    | Keyword::Bools
+                    | Keyword::Text
+                    | Keyword::WText
+                    | Keyword::Ref
+                    | Keyword::Row
+                    | Keyword::Array
+            ))
+        ) {
+            let mode = self.parse_mode_ref()?;
+            let span = mode.span;
+            return Ok(Expr::ModeLiteral {
+                mode: Box::new(mode),
+                span,
+            });
+        }
 
         match &token.kind {
             TokenKind::Integer { value, base } => {

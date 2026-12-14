@@ -727,6 +727,10 @@ pub enum Expr {
         args: Vec<Expr>,
         span: Span,
     },
+    ModeLiteral {
+        mode: Box<ModeRef>,
+        span: Span,
+    },
     Unary {
         op: UnaryOp,
         operand: Box<Expr>,
@@ -793,6 +797,7 @@ impl Expr {
             | Self::Allocate { span, .. }
             | Self::Name { span, .. }
             | Self::Apply { span, .. }
+            | Self::ModeLiteral { span, .. }
             | Self::Unary { span, .. }
             | Self::Binary { span, .. }
             | Self::Field { span, .. }

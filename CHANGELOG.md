@@ -5,7 +5,7 @@
 ### Added
 
 - `EOLN(text)` predefined routine in interpreter and LLVM backend.
-- Named mode arguments for `SIZE`, `UPPER`, `LOWER`, and `LENGTH`.
+- Named and inline mode arguments for `SIZE`, `UPPER`, `LOWER`, and `LENGTH`.
 
 ## 1.14.0
 
