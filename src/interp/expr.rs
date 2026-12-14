@@ -426,46 +426,68 @@ impl<'a> Interpreter<'a> {
                         let ty = arg.ty().ok_or_else(|| {
                             Error::coded("E0500", *span, "UPPER/LOWER argument has no mode")
                         })?;
+                        let upper = matches!(builtin, crate::builtins::Builtin::Upper);
                         let value = match ty {
                             Type::Int(kind) => {
                                 let (low, high) = crate::types::int_bounds(kind, self.profile)
                                     .ok_or_else(|| {
                                         Error::coded("E0500", *span, "missing integer bounds")
                                     })?;
-                                let value = if matches!(builtin, crate::builtins::Builtin::Upper) {
-                                    high
-                                } else {
-                                    low
-                                };
                                 Value::Int {
-                                    value,
+                                    value: if upper { high } else { low },
                                     kind: Some(kind),
                                 }
                             }
-                            Type::Range { low, high } => {
-                                let value = if matches!(builtin, crate::builtins::Builtin::Upper) {
-                                    high
-                                } else {
-                                    low
-                                };
-                                Value::Int { value, kind: None }
-                            }
+                            Type::Range { low, high } => Value::Int {
+                                value: if upper { high } else { low },
+                                kind: None,
+                            },
                             Type::IntLiteral => {
                                 let long = crate::types::IntKind::Long;
                                 let (low, high) = crate::types::int_bounds(long, self.profile)
                                     .ok_or_else(|| {
                                         Error::coded("E0500", *span, "missing integer bounds")
                                     })?;
-                                let value = if matches!(builtin, crate::builtins::Builtin::Upper) {
-                                    high
-                                } else {
-                                    low
-                                };
                                 Value::Int {
-                                    value,
+                                    value: if upper { high } else { low },
                                     kind: Some(long),
                                 }
                             }
+                            Type::Float => Value::Float(if upper { f64::MAX } else { f64::MIN }),
+                            Type::Char => Value::Char(if upper { '\u{10FFFF}' } else { '\0' }),
+                            Type::WChar => Value::Char(if upper { '\u{FFFF}' } else { '\0' }),
+                            Type::BoundedString { length, .. }
+                            | Type::WBoundedString { length, .. } => Value::Int {
+                                value: if upper { length as i128 } else { 1 },
+                                kind: None,
+                            },
+                            Type::Array(array) => Value::Int {
+                                value: if upper { array.high } else { array.low },
+                                kind: None,
+                            },
+                            Type::MultiArray(array) => {
+                                let dim = array.dimensions()[0];
+                                Value::Int {
+                                    value: if upper { dim.high } else { dim.low },
+                                    kind: None,
+                                }
+                            }
+                            Type::Text {
+                                indexed: true,
+                                index: Some(dim),
+                                ..
+                            } => Value::Int {
+                                value: if upper { dim.high } else { dim.low },
+                                kind: None,
+                            },
+                            Type::Access(crate::types::AccessType {
+                                indexed: true,
+                                index: Some(dim),
+                                ..
+                            }) => Value::Int {
+                                value: if upper { dim.high } else { dim.low },
+                                kind: None,
+                            },
                             other => {
                                 return Err(Error::coded(
                                     "E0507",

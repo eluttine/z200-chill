@@ -16,8 +16,8 @@ This branch accumulates changes before the next release.
 - Z.200 clause conformance matrix tracking all 13 sections and appendices.
 - Compiler directive clauses are accepted as trivia.
 - Predefined value routines `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
-  `LENGTH`, layout-based `SIZE`, integer `UPPER`/`LOWER`, and standard math
-  routines.
+  `LENGTH`, layout-based `SIZE`, `UPPER`/`LOWER` for integer, float, char,
+  string, array, and indexed text modes, and standard math routines.
 
 ## Accumulating
 

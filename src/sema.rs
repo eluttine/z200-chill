@@ -4966,17 +4966,46 @@ impl Checker {
                         ));
                     }
                     let ty = self.check_expr(&args[0])?;
-                    if !ty.is_int() {
+                    let supported = ty.is_int()
+                        || matches!(
+                            ty,
+                            Type::Float
+                                | Type::Char
+                                | Type::WChar
+                                | Type::BoundedString { .. }
+                                | Type::WBoundedString { .. }
+                                | Type::Array(_)
+                                | Type::MultiArray(_)
+                        )
+                        || matches!(
+                            ty,
+                            Type::Text {
+                                indexed: true,
+                                index: Some(_),
+                                ..
+                            }
+                        )
+                        || matches!(
+                            ty,
+                            Type::Access(crate::types::AccessType {
+                                indexed: true,
+                                index: Some(_),
+                                ..
+                            })
+                        );
+                    if !supported {
                         return Err(Error::coded(
                             "E0404",
                             args[0].span(),
-                            format!(
-                                "UPPER/LOWER currently support integer values, found {}",
-                                ty.describe()
-                            ),
+                            format!("UPPER/LOWER do not support {}", ty.describe()),
                         ));
                     }
-                    Some(ty)
+                    let result = match ty {
+                        Type::Float | Type::Char | Type::WChar => ty,
+                        Type::Int(_) | Type::IntLiteral | Type::Range { .. } => ty,
+                        _ => Type::IntLiteral,
+                    };
+                    Some(result)
                 }
                 crate::builtins::Builtin::Terminate => {
                     if args.len() != 1 {

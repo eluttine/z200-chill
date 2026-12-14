@@ -7137,32 +7137,64 @@ impl<'a> Generator<'a> {
                     .and_then(|arg| arg.ty())
                     .ok_or_else(|| "llvm backend: UPPER/LOWER argument has no mode".to_owned())?;
                 let upper = builtin == Builtin::Upper;
-                let value = match ty {
+                let (repr, result_ty) = match ty {
                     Type::Int(kind) => {
                         let (low, high) = self
                             .int_kind_bounds(kind)
                             .ok_or_else(|| "llvm backend: missing integer bounds".to_owned())?;
-                        if upper {
-                            high
-                        } else {
-                            low
-                        }
+                        ((if upper { high } else { low }).to_string(), LlvmType::I64)
                     }
                     Type::Range { low, high } => {
                         let value = if upper { high } else { low };
-                        i64::try_from(value)
-                            .map_err(|_| "llvm backend: range bound does not fit i64".to_owned())?
+                        let value = i64::try_from(value)
+                            .map_err(|_| "llvm backend: range bound does not fit i64".to_owned())?;
+                        (value.to_string(), LlvmType::I64)
                     }
                     Type::IntLiteral => {
                         let (low, high) = self
                             .int_kind_bounds(crate::types::IntKind::Long)
                             .ok_or_else(|| "llvm backend: missing integer bounds".to_owned())?;
-                        if upper {
-                            high
-                        } else {
-                            low
-                        }
+                        ((if upper { high } else { low }).to_string(), LlvmType::I64)
                     }
+                    Type::Float => (
+                        format!("{:.17e}", if upper { f64::MAX } else { f64::MIN }),
+                        LlvmType::Double,
+                    ),
+                    Type::Char => (
+                        (if upper { 1_114_111 } else { 0 }).to_string(),
+                        LlvmType::I32,
+                    ),
+                    Type::WChar => ((if upper { 65_535 } else { 0 }).to_string(), LlvmType::I32),
+                    Type::BoundedString { length, .. } | Type::WBoundedString { length, .. } => {
+                        ((if upper { length } else { 1 }).to_string(), LlvmType::I64)
+                    }
+                    Type::Array(array) => (
+                        (if upper { array.high } else { array.low }).to_string(),
+                        LlvmType::I64,
+                    ),
+                    Type::MultiArray(array) => {
+                        let dim = array.dimensions()[0];
+                        (
+                            (if upper { dim.high } else { dim.low }).to_string(),
+                            LlvmType::I64,
+                        )
+                    }
+                    Type::Text {
+                        indexed: true,
+                        index: Some(dim),
+                        ..
+                    } => (
+                        (if upper { dim.high } else { dim.low }).to_string(),
+                        LlvmType::I64,
+                    ),
+                    Type::Access(crate::types::AccessType {
+                        indexed: true,
+                        index: Some(dim),
+                        ..
+                    }) => (
+                        (if upper { dim.high } else { dim.low }).to_string(),
+                        LlvmType::I64,
+                    ),
                     other => {
                         return Err(format!(
                             "llvm backend: UPPER/LOWER does not support {}",
@@ -7171,8 +7203,8 @@ impl<'a> Generator<'a> {
                     }
                 };
                 Ok(Value {
-                    repr: value.to_string(),
-                    ty: LlvmType::I64,
+                    repr,
+                    ty: result_ty,
                 })
             }
             Builtin::ReadLine => {

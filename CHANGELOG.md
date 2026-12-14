@@ -8,8 +8,9 @@
 - Full Z.200 clause conformance matrix in `docs/z200-conformance.md`.
 - Compiler directive clauses (`<> ... <>`) are accepted and ignored.
 - Predefined value routines `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
-  `LENGTH`, layout-based `SIZE` for representable modes, integer
-  `UPPER`/`LOWER`, and the standard floating-point math routines.
+  `LENGTH`, layout-based `SIZE` for representable modes, `UPPER`/`LOWER` for
+  integers, floats, chars, strings, arrays, and indexed text, and the standard
+  floating-point math routines.
 
 ### Changed
 
