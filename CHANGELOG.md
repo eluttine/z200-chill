@@ -6,6 +6,8 @@
 
 - `EOLN(text)` predefined routine in interpreter and LLVM backend.
 - Named and inline mode arguments for `SIZE`, `UPPER`, `LOWER`, and `LENGTH`.
+- Appendix III predefined-name and exception-name inventory in
+  `docs/z200-predefined.md`.
 
 ## 1.14.0
 

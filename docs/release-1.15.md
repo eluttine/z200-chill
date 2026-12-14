@@ -11,6 +11,7 @@ This branch accumulates changes before the next release.
 - `EOLN(text)` value routine.
 - Named and inline mode arguments for `SIZE`, `UPPER`, `LOWER`, and `LENGTH`.
 - Debug/regression fixtures for `EOLN` and mode arguments.
+- Appendix III predefined-name and exception-name inventory.
 
 ## Accumulating
 

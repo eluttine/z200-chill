@@ -9,8 +9,9 @@ Normative reference: **ITU-T Z.200 (11/99) / ISO/IEC 9496:2003**.
 implementation and it is not a GNU CHILL compatibility compiler.
 
 The broader, clause-by-clause view against the full recommendation is tracked in
-[z200-conformance.md](z200-conformance.md). That matrix is an engineering tracker,
-not a conformance claim.
+[z200-conformance.md](z200-conformance.md), with the predefined-name and
+exception-name inventory in [z200-predefined.md](z200-predefined.md). These are
+engineering trackers, not a conformance claim.
 
 ## 1. Execution models
 
