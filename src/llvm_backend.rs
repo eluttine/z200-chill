@@ -7058,6 +7058,7 @@ impl<'a> Generator<'a> {
                 let arg_ty = arg
                     .ty()
                     .ok_or_else(|| "llvm backend: LENGTH argument has no mode".to_owned())?;
+                let is_mode = matches!(arg.as_ref(), ir::Expr::ModeValue { .. });
                 match arg_ty {
                     Type::Event { length } => {
                         return Ok(Value {
@@ -7070,6 +7071,23 @@ impl<'a> Generator<'a> {
                             repr: length.unwrap_or(1).to_string(),
                             ty: LlvmType::I64,
                         });
+                    }
+                    Type::BoundedString { length, .. } | Type::WBoundedString { length, .. }
+                        if is_mode =>
+                    {
+                        return Ok(Value {
+                            repr: length.to_string(),
+                            ty: LlvmType::I64,
+                        });
+                    }
+                    Type::Text { length, .. } if is_mode => {
+                        return Ok(Value {
+                            repr: length.to_string(),
+                            ty: LlvmType::I64,
+                        });
+                    }
+                    _ if is_mode => {
+                        return Err("llvm backend: mode has no static LENGTH".to_owned());
                     }
                     _ => {}
                 }
@@ -8363,6 +8381,7 @@ fn expression_name(expr: &ir::Expr) -> &'static str {
         ir::Expr::String { .. } => "CHARS",
         ir::Expr::Bits { .. } => "bits",
         ir::Expr::Null { .. } => "NULL",
+        ir::Expr::ModeValue { .. } => "mode name",
         ir::Expr::This { .. } => "THIS",
         ir::Expr::Start { .. } => "START",
         ir::Expr::SelfValue { .. } => "SELF",

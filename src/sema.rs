@@ -83,6 +83,7 @@ pub enum ApplyResolution {
         ty: Type,
         value: i128,
     },
+    Mode(Type),
     Method {
         proc_span: Span,
         result: Option<Type>,
@@ -1742,6 +1743,34 @@ impl Checker {
             result,
             exceptions: Some(exceptions.to_vec()),
         })
+    }
+
+    fn mode_argument(&mut self, arg: &Expr) -> Option<Type> {
+        let Expr::Name { name, span } = arg else {
+            return None;
+        };
+        let mode_ref = ModeRef {
+            name: name.clone(),
+            arrays: Vec::new(),
+            string_length: None,
+            varying: false,
+            access: false,
+            powerset: false,
+            reference: false,
+            row: false,
+            element_reference: false,
+            element_row: false,
+            buffer_element: None,
+            access_indexed: false,
+            access_index: None,
+            range: None,
+            access_wide: false,
+            span: *span,
+        };
+        let ty = self.resolve_mode(&mode_ref).ok()?;
+        self.types.insert(*span, ty);
+        self.resolutions.insert(*span, ApplyResolution::Mode(ty));
+        Some(ty)
     }
 
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
@@ -4912,7 +4941,11 @@ impl Checker {
                             "LENGTH takes exactly one argument",
                         ));
                     }
-                    let ty = self.check_expr(&args[0])?;
+                    let ty = if let Some(ty) = self.mode_argument(&args[0]) {
+                        ty
+                    } else {
+                        self.check_expr(&args[0])?
+                    };
                     if !(is_string_type(ty)
                         || matches!(
                             ty,
@@ -4959,7 +4992,9 @@ impl Checker {
                             "SIZE takes exactly one argument",
                         ));
                     }
-                    self.check_expr(&args[0])?;
+                    if self.mode_argument(&args[0]).is_none() {
+                        self.check_expr(&args[0])?;
+                    }
                     Some(Type::IntLiteral)
                 }
                 crate::builtins::Builtin::Upper | crate::builtins::Builtin::Lower => {
@@ -4970,7 +5005,11 @@ impl Checker {
                             "UPPER/LOWER take exactly one argument",
                         ));
                     }
-                    let ty = self.check_expr(&args[0])?;
+                    let ty = if let Some(ty) = self.mode_argument(&args[0]) {
+                        ty
+                    } else {
+                        self.check_expr(&args[0])?
+                    };
                     let supported = ty.is_int()
                         || matches!(
                             ty,

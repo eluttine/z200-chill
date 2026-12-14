@@ -52,8 +52,9 @@ silently skipped.
       `MIN`, `LENGTH`, layout-based `SIZE`, `UPPER`/`LOWER`, math).
 - [x] Compiler directive clauses accepted as trivia.
 - [x] `EOLN` predefined routine.
-- [ ] Remaining Z.200 predefined routines (text/IO, time supervision,
-      mode-name arguments, unbounded string bounds).
+- [x] Named mode arguments in predefined routines.
+- [ ] Remaining Z.200 predefined routines (text/IO, time supervision, dynamic
+      mode arguments, unbounded string bounds).
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and

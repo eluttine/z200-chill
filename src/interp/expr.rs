@@ -24,6 +24,11 @@ impl<'a> Interpreter<'a> {
             ir::Expr::Char { value, .. } => Ok(Value::Char(*value)),
             ir::Expr::String { value, .. } => Ok(Value::String(value.clone())),
             ir::Expr::Bits { value, .. } => Ok(Value::Bits(value.clone())),
+            ir::Expr::ModeValue { span, .. } => Err(Error::coded(
+                "E0507",
+                *span,
+                "a mode name cannot be used as a value",
+            )),
             ir::Expr::Null { .. } => Ok(Value::Ref(None)),
             ir::Expr::This { span, .. } => {
                 if self.process_id == usize::MAX {
@@ -374,9 +379,24 @@ impl<'a> Interpreter<'a> {
                         let ty = arg.ty().ok_or_else(|| {
                             Error::coded("E0500", *span, "LENGTH argument has no mode")
                         })?;
+                        let is_mode = matches!(arg.as_ref(), ir::Expr::ModeValue { .. });
                         let value = match ty {
                             Type::Event { length } => length.unwrap_or(0) as i128,
                             Type::Buffer { length, .. } => length.unwrap_or(1) as i128,
+                            Type::BoundedString { length, .. }
+                            | Type::WBoundedString { length, .. }
+                                if is_mode =>
+                            {
+                                length as i128
+                            }
+                            Type::Text { length, .. } if is_mode => length as i128,
+                            _ if is_mode => {
+                                return Err(Error::coded(
+                                    "E0507",
+                                    *span,
+                                    "LENGTH of this mode has no static length",
+                                ))
+                            }
                             _ => {
                                 let value = self.eval_ir(arg)?;
                                 let Value::String(value) = value else {

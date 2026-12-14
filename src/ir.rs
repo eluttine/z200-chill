@@ -168,6 +168,10 @@ pub enum Expr {
         ty: Option<Type>,
         span: Span,
     },
+    ModeValue {
+        ty: Type,
+        span: Span,
+    },
     TextIo {
         kind: crate::builtins::TextIo,
         target: String,
@@ -291,6 +295,7 @@ impl Expr {
             | Self::Field { span, .. }
             | Self::Index { span, .. }
             | Self::Builtin { span, .. }
+            | Self::ModeValue { span, .. }
             | Self::TextIo { span, .. }
             | Self::TextIndex { span, .. }
             | Self::TextSub { span, .. }
@@ -350,6 +355,7 @@ impl Expr {
             | Self::Association { ty, .. }
             | Self::TextIndex { ty, .. }
             | Self::TextSub { ty, .. } => *ty,
+            Self::ModeValue { ty, .. } => Some(*ty),
             Self::TextIo { .. } => None,
         }
     }
@@ -1720,6 +1726,12 @@ impl Lowerer<'_> {
                         span,
                     })
                 }
+                Some(ApplyResolution::Mode(_)) => {
+                    return Err(Error::new(
+                        span,
+                        "internal: mode resolution attached to a call",
+                    ));
+                }
                 Some(ApplyResolution::Builtin(builtin)) => Rc::new(Expr::Builtin {
                     builtin: *builtin,
                     args,
@@ -1936,6 +1948,8 @@ impl Lowerer<'_> {
                         ty: *ty,
                         span,
                     })
+                } else if let Some(ApplyResolution::Mode(ty)) = self.check.resolutions.get(&span) {
+                    Rc::new(Expr::ModeValue { ty: *ty, span })
                 } else {
                     Rc::new(Expr::Name {
                         name: name.clone(),
