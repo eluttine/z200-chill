@@ -1,10 +1,11 @@
 # 1.15 development plan
 
+Status: **complete**. Release checklist: [release-1.15.0.md](release-1.15.0.md).
+
 Branch: `1.15-dev`
 
-Release focus: **remaining standard predefined routines**.
-
-This branch accumulates changes before the next release.
+Release focus: **complete predefined names, time supervision, and procedure
+assertions**.
 
 ## Completed
 
@@ -20,10 +21,10 @@ This branch accumulates changes before the next release.
 - C backend scalar value, powerset, string-length, and math predefined routines.
 - `MODIFY` parameter lists raising `MODIFYFAIL`.
 
-## Accumulating
+## Remaining
 
-- Mode-name arguments in predefined routines.
-- `INTTIME`, `WAIT`, `EXPIRED` time-supervision routines.
-- Text/IO and association/access library completion.
 - `GOTO` action.
+- Text/IO and association/access library completion.
 - Moreta visibility and scheduler guarantees.
+- C-backend parity for text/IO, locations, and remaining routines.
+- Runtime-parameterized mode arguments and unbounded string bounds.
