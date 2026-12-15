@@ -559,6 +559,7 @@ impl<'a> Generator<'a> {
                         }
                     }
                 }
+                self.check_procedure_post()?;
                 if let Some(mark) = self.function_cleanup.clone() {
                     self.cleanup_run(&mark);
                 }
@@ -697,6 +698,22 @@ impl<'a> Generator<'a> {
                 timeout,
                 span,
             } => self.timing_stmt(*span, duration, *absolute, body, timeout)?,
+            Stmt::IntTime { time, outputs, .. } => {
+                let value = self.expr(time)?;
+                let value = self.convert(value, LlvmType::I64)?.repr;
+                let start = 6usize.saturating_sub(outputs.len());
+                for (offset, target) in outputs.iter().enumerate() {
+                    let pointer = self.target_pointer(target)?;
+                    let component = self.temp("inttime_component");
+                    self.inst(&format!(
+                        "{} = call i64 @z_inttime_component(i64 {}, i64 {})",
+                        component,
+                        value,
+                        start + offset
+                    ));
+                    self.inst(&format!("store i64 {}, ptr {}", component, pointer));
+                }
+            }
             Stmt::Cycle { duration, body, .. } => {
                 let duration = self.expr(duration)?;
                 let duration = self.convert(duration, LlvmType::I64)?.repr;

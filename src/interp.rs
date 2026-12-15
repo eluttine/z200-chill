@@ -393,6 +393,7 @@ pub fn run_checked(
         nested_scopes: HashMap::new(),
         exprs: lowered.exprs,
         bodies: lowered.bodies,
+        proc_conditions: lowered.proc_conditions,
         refs: Rc::new(RefCell::new(Vec::new())),
         ref_allocated: Rc::new(RefCell::new(Vec::new())),
         event_cells: Rc::new(RefCell::new(HashMap::new())),
@@ -1377,6 +1378,7 @@ struct Interpreter<'a> {
     scheduler: Rc<RefCell<ScheduleState>>,
     exprs: ir::ExprTable,
     bodies: ir::BodyTable,
+    proc_conditions: HashMap<Span, ir::ProcConditions>,
     refs: Rc<RefCell<Vec<Option<RefSlot>>>>,
     ref_allocated: Rc<RefCell<Vec<bool>>>,
     event_cells: EventCells,
@@ -2012,6 +2014,7 @@ impl<'a> Interpreter<'a> {
         usage_node: Option<&ir::Node>,
         where_node: Option<&ir::Node>,
         value: Option<&ir::Node>,
+        modify_failed: bool,
         ty: Option<Type>,
         span: Span,
     ) -> Result<Value, Error> {
@@ -2098,6 +2101,13 @@ impl<'a> Interpreter<'a> {
             }
             AssociationOp::Modify => {
                 let _ = self.association_state(first, span)?;
+                if modify_failed {
+                    return Err(Error::exception(
+                        "MODIFYFAIL",
+                        span,
+                        "MODIFYFAIL: association properties cannot be modified",
+                    ));
+                }
                 Ok(Value::Undefined)
             }
             AssociationOp::Dissociate => {
@@ -4038,6 +4048,21 @@ impl<'a> Interpreter<'a> {
             )
         })?;
 
+        let conditions = self.proc_conditions.get(&proc_def.span).cloned();
+        if let Some(pre) = conditions
+            .as_ref()
+            .and_then(|conditions| conditions.pre.clone())
+        {
+            let value = self.eval_ir(&pre)?;
+            if !self.as_bool(value, pre.span())? {
+                return Err(Error::exception(
+                    "PREFAIL",
+                    pre.span(),
+                    "PREFAIL: precondition failed",
+                ));
+            }
+        }
+
         match self.exec_with_handler(proc_def.span, &body, &mut frame)? {
             Flow::Normal | Flow::Return | Flow::Stop | Flow::Timeout | Flow::Exit(None) => (),
             Flow::Exit(Some(name)) => {
@@ -4046,6 +4071,19 @@ impl<'a> Interpreter<'a> {
                     proc_def.span,
                     format!("unknown EXIT label `{name}`"),
                 ))
+            }
+        }
+        if let Some(post) = conditions
+            .as_ref()
+            .and_then(|conditions| conditions.post.clone())
+        {
+            let value = self.eval_ir(&post)?;
+            if !self.as_bool(value, post.span())? {
+                return Err(Error::exception(
+                    "POSTFAIL",
+                    post.span(),
+                    "POSTFAIL: postcondition failed",
+                ));
             }
         }
         let result = match result_type {
@@ -6001,6 +6039,7 @@ impl<'a> Interpreter<'a> {
             nested_scopes: self.nested_scopes.clone(),
             exprs: self.exprs.clone(),
             bodies: self.bodies.clone(),
+            proc_conditions: self.proc_conditions.clone(),
             refs: Rc::clone(&self.refs),
             ref_allocated: Rc::clone(&self.ref_allocated),
             event_cells: Rc::clone(&self.event_cells),

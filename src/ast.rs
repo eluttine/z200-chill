@@ -432,6 +432,8 @@ pub struct ProcDef {
     pub constructor: bool,
     pub destructor: bool,
     pub reimplement: bool,
+    pub pre: Option<Box<Expr>>,
+    pub post: Option<Box<Expr>>,
     pub declarations: Vec<Declaration>,
     pub actions: Vec<Action>,
     pub handler: Option<Handler>,
@@ -517,6 +519,11 @@ pub enum Action {
     Cycle {
         duration: Expr,
         body: Vec<Action>,
+        span: Span,
+    },
+    IntTime {
+        time: Box<Expr>,
+        outputs: Vec<Expr>,
         span: Span,
     },
     Return {
@@ -727,6 +734,10 @@ pub enum Expr {
         args: Vec<Expr>,
         span: Span,
     },
+    ModeLiteral {
+        mode: Box<ModeRef>,
+        span: Span,
+    },
     Unary {
         op: UnaryOp,
         operand: Box<Expr>,
@@ -793,6 +804,7 @@ impl Expr {
             | Self::Allocate { span, .. }
             | Self::Name { span, .. }
             | Self::Apply { span, .. }
+            | Self::ModeLiteral { span, .. }
             | Self::Unary { span, .. }
             | Self::Binary { span, .. }
             | Self::Field { span, .. }
@@ -818,6 +830,7 @@ impl Action {
             | Self::ReceiveCase { span, .. }
             | Self::Timing { span, .. }
             | Self::Cycle { span, .. }
+            | Self::IntTime { span, .. }
             | Self::DelayCase { span, .. }
             | Self::Return { span, .. }
             | Self::Result { span, .. }

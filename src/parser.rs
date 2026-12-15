@@ -1,4 +1,6 @@
 use crate::ast::*;
+
+type ProcedureConditions = (Option<Box<Expr>>, Option<Box<Expr>>);
 use crate::lexer::{Keyword, SourceId, Span, Token, TokenKind};
 use std::collections::HashMap;
 
@@ -1343,6 +1345,8 @@ impl<'a> Parser<'a> {
                 constructor: false,
                 destructor: false,
                 reimplement: false,
+                pre: None,
+                post: None,
                 declarations,
                 actions,
                 handler,
@@ -1530,6 +1534,7 @@ impl<'a> Parser<'a> {
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
         let (constructor, destructor, reimplement) = self.parse_component_attributes();
+        let (pre, post) = self.parse_proc_conditions()?;
 
         self.expect_semicolon()?;
         let declarations = self.parse_declarations(false, false)?;
@@ -1560,6 +1565,8 @@ impl<'a> Parser<'a> {
             constructor,
             destructor,
             reimplement,
+            pre,
+            post,
             declarations,
             actions,
             handler,
@@ -1598,6 +1605,26 @@ impl<'a> Parser<'a> {
             reimplement,
             span: Span::new(self.source, start.start, end.end),
         })
+    }
+
+    fn parse_proc_conditions(&mut self) -> Result<ProcedureConditions, Error> {
+        let mut pre = None;
+        let mut post = None;
+        loop {
+            let slot = if self.at_keyword(Keyword::Pre) {
+                &mut pre
+            } else if self.at_keyword(Keyword::Post) {
+                &mut post
+            } else {
+                break;
+            };
+            self.advance();
+            self.expect_lparen()?;
+            let condition = self.parse_expr()?;
+            self.expect_rparen()?;
+            *slot = Some(Box::new(condition));
+        }
+        Ok((pre, post))
     }
 
     fn parse_formal_params(&mut self) -> Result<Vec<Param>, Error> {
@@ -2220,6 +2247,12 @@ impl<'a> Parser<'a> {
             });
         }
 
+        if matches!(self.kind(), Some(TokenKind::Identifier(name)) if name == "INTTIME")
+            && self.kind_at(1) == Some(&TokenKind::LParen)
+        {
+            return self.parse_inttime();
+        }
+
         match self.kind() {
             Some(TokenKind::Keyword(Keyword::Context))
             | Some(TokenKind::Keyword(Keyword::Module)) => {
@@ -2654,6 +2687,32 @@ impl<'a> Parser<'a> {
         let end = self.expect_semicolon()?;
         Ok(Action::Result {
             value,
+            span: Span::new(self.source, start.start, end.end),
+        })
+    }
+
+    fn parse_inttime(&mut self) -> Result<Action, Error> {
+        let start = self.current_span();
+        self.advance();
+        self.expect_lparen()?;
+        let time = self.parse_expr()?;
+        let mut outputs = Vec::new();
+        while self.at_comma() {
+            self.advance();
+            outputs.push(self.parse_expr()?);
+        }
+        let end = self.expect_rparen()?;
+        if outputs.is_empty() || outputs.len() > 6 {
+            return Err(Error::coded(
+                "E0200",
+                Span::new(self.source, start.start, end.end),
+                "INTTIME requires between 1 and 6 output locations",
+            ));
+        }
+        let end = self.expect_semicolon()?;
+        Ok(Action::IntTime {
+            time: Box::new(time),
+            outputs,
             span: Span::new(self.source, start.start, end.end),
         })
     }
@@ -3152,6 +3211,29 @@ impl<'a> Parser<'a> {
             return Err(self.error_here("expected an expression"));
         };
         let span = token.span;
+        if matches!(
+            self.kind(),
+            Some(TokenKind::Keyword(
+                Keyword::Range
+                    | Keyword::Access
+                    | Keyword::Powerset
+                    | Keyword::Chars
+                    | Keyword::WChars
+                    | Keyword::Bools
+                    | Keyword::Text
+                    | Keyword::WText
+                    | Keyword::Ref
+                    | Keyword::Row
+                    | Keyword::Array
+            ))
+        ) {
+            let mode = self.parse_mode_ref()?;
+            let span = mode.span;
+            return Ok(Expr::ModeLiteral {
+                mode: Box::new(mode),
+                span,
+            });
+        }
 
         match &token.kind {
             TokenKind::Integer { value, base } => {

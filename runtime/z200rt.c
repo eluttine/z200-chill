@@ -287,7 +287,7 @@ static void z_install_stack_signal_handler(void) {
 static void z_stack_register(void *base, size_t size, size_t guard) {
     ZStackRegion *region = (ZStackRegion *)malloc(sizeof(ZStackRegion));
     if (region == NULL) {
-        z_fail("STORAGE", "out of memory tracking process stack");
+        z_fail("SPACEFAIL", "out of memory tracking process stack");
     }
     region->base = base;
     region->size = size;
@@ -521,7 +521,7 @@ static void z_timer_register(ZWaitGroup *group, int64_t deadline) {
     }
     ZTimer *timer = (ZTimer *)malloc(sizeof(ZTimer));
     if (timer == NULL) {
-        z_fail("STORAGE", "out of memory registering a timer");
+        z_fail("ALLOCATEFAIL", "out of memory registering a timer");
     }
     timer->deadline = deadline;
     timer->group = group;
@@ -642,6 +642,25 @@ void z_sleep_ms(int64_t milliseconds) {
     z_timer_cancel(&group);
 }
 
+void z_expired(void) {
+    int64_t deadline = z_current_deadline();
+    if (deadline != INT64_MAX && z_now_ms() >= deadline) {
+        z_fail("Z200_TIMEOUT", "time supervision expired");
+    }
+}
+
+void z_wait_deadline(void) {
+    int64_t deadline = z_current_deadline();
+    if (deadline == INT64_MAX) {
+        z_fail("TIMERFAIL", "WAIT requires an active time supervision");
+    }
+    int64_t now = z_now_ms();
+    if (deadline > now) {
+        z_sleep_ms(deadline - now);
+    }
+    z_fail("Z200_TIMEOUT", "time supervision expired");
+}
+
 int64_t z_abs_time(int64_t year, int64_t month, int64_t day, int64_t hour, int64_t minute, int64_t second) {
     int64_t y = year - (month <= 2 ? 1 : 0);
     int64_t era = (y >= 0 ? y : y - 399) / 400;
@@ -653,10 +672,51 @@ int64_t z_abs_time(int64_t year, int64_t month, int64_t day, int64_t hour, int64
     return (days * 86400 + hour * 3600 + minute * 60 + second) * 1000;
 }
 
+int64_t z_inttime_component(int64_t milliseconds, int64_t component) {
+    int64_t total_seconds = milliseconds >= 0
+        ? milliseconds / 1000
+        : -((-milliseconds + 999) / 1000);
+    int64_t days;
+    int64_t seconds_of_day;
+    if (total_seconds >= 0) {
+        days = total_seconds / 86400;
+        seconds_of_day = total_seconds % 86400;
+    } else {
+        days = -((-total_seconds + 86399) / 86400);
+        seconds_of_day = total_seconds - days * 86400;
+    }
+    int64_t z = days + 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    int64_t doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t year = yoe + era * 400;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    int64_t day = doy - (153 * mp + 2) / 5 + 1;
+    int64_t month = mp < 10 ? mp + 3 : mp - 9;
+    if (month <= 2) {
+        year += 1;
+    }
+    switch (component) {
+        case 0:
+            return year;
+        case 1:
+            return month;
+        case 2:
+            return day;
+        case 3:
+            return seconds_of_day / 3600;
+        case 4:
+            return (seconds_of_day % 3600) / 60;
+        default:
+            return seconds_of_day % 60;
+    }
+}
+
 static void z_event_wait_begin(ZEvent *event, ZWaitGroup *group, int32_t index, int64_t priority) {
     ZEventWaiter *waiter = (ZEventWaiter *)calloc(1, sizeof(ZEventWaiter));
     if (waiter == NULL) {
-        z_fail("STORAGE", "out of memory waiting on an event");
+        z_fail("ALLOCATEFAIL", "out of memory waiting on an event");
     }
     waiter->group = group;
     waiter->index = index;
@@ -838,12 +898,12 @@ void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProce
     }
     ZSignalMessage *message = (ZSignalMessage *)calloc(1, sizeof(ZSignalMessage));
     if (message == NULL) {
-        z_fail("STORAGE", "out of memory queuing a signal");
+        z_fail("ALLOCATEFAIL", "out of memory queuing a signal");
     }
     if (count > 0) {
         message->values = (int64_t *)malloc(sizeof(int64_t) * (size_t)count);
         if (message->values == NULL) {
-            z_fail("STORAGE", "out of memory copying signal values");
+            z_fail("ALLOCATEFAIL", "out of memory copying signal values");
         }
         memcpy(message->values, values, sizeof(int64_t) * (size_t)count);
     }
@@ -914,7 +974,7 @@ int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max
     for (int64_t index = 0; index < count; index++) {
         ZSignalWaiter *waiter = (ZSignalWaiter *)calloc(1, sizeof(ZSignalWaiter));
         if (waiter == NULL) {
-            z_fail("STORAGE", "out of memory waiting for a signal");
+            z_fail("ALLOCATEFAIL", "out of memory waiting for a signal");
         }
         waiter->group = &group;
         waiter->index = (int32_t)index;
@@ -949,7 +1009,7 @@ int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max
 static void z_buffer_enqueue(ZBuffer *buffer, int64_t *values, int64_t count, int64_t priority, ZProcess *sender) {
     ZBufferMessage *message = (ZBufferMessage *)calloc(1, sizeof(ZBufferMessage));
     if (message == NULL) {
-        z_fail("STORAGE", "out of memory buffering a message");
+        z_fail("ALLOCATEFAIL", "out of memory buffering a message");
     }
     message->values = values;
     message->count = count;
@@ -1052,7 +1112,7 @@ void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_
     if (count > 0) {
         copy = (int64_t *)malloc(sizeof(int64_t) * (size_t)count);
         if (copy == NULL) {
-            z_fail("STORAGE", "out of memory copying buffer values");
+            z_fail("ALLOCATEFAIL", "out of memory copying buffer values");
         }
         memcpy(copy, values, sizeof(int64_t) * (size_t)count);
     }
@@ -1072,7 +1132,7 @@ void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_
     group.value_count = 0;
     ZBufferWaiter *waiter = (ZBufferWaiter *)calloc(1, sizeof(ZBufferWaiter));
     if (waiter == NULL) {
-        z_fail("STORAGE", "out of memory waiting to send");
+        z_fail("ALLOCATEFAIL", "out of memory waiting to send");
     }
     waiter->group = &group;
     waiter->index = 0;
@@ -1230,7 +1290,7 @@ ZLock *z_region_lock(void *object) {
     }
     entry = (ZLockEntry *)calloc(1, sizeof(ZLockEntry));
     if (entry == NULL) {
-        z_fail("STORAGE", "out of memory creating a region lock");
+        z_fail("ALLOCATEFAIL", "out of memory creating a region lock");
     }
     entry->object = object;
     entry->next = z_lock_entries;
@@ -1279,14 +1339,14 @@ ZTask *z_task_for(void *object) {
     }
     task = (ZTask *)calloc(1, sizeof(ZTask));
     if (task == NULL) {
-        z_fail("STORAGE", "out of memory creating a task worker");
+        z_fail("SPACEFAIL", "out of memory creating a task worker");
     }
     task->object = object;
     task->next = z_tasks;
     z_tasks = task;
     ZTask **env = (ZTask **)malloc(sizeof(ZTask *));
     if (env == NULL) {
-        z_fail("STORAGE", "out of memory starting a task worker");
+        z_fail("SPACEFAIL", "out of memory starting a task worker");
     }
     *env = task;
     task->worker = z_process_start(z_task_worker, env, (int64_t)sizeof(ZTask *));
@@ -1300,13 +1360,13 @@ void z_task_enqueue(ZTask *task, void (*entry)(void *), const void *env, int64_t
     }
     ZTaskJob *job = (ZTaskJob *)calloc(1, sizeof(ZTaskJob));
     if (job == NULL) {
-        z_fail("STORAGE", "out of memory queueing a task job");
+        z_fail("SPACEFAIL", "out of memory queueing a task job");
     }
     job->entry = entry;
     if (env_size > 0 && env != NULL) {
         job->env = malloc((size_t)env_size);
         if (job->env == NULL) {
-            z_fail("STORAGE", "out of memory copying task arguments");
+            z_fail("SPACEFAIL", "out of memory copying task arguments");
         }
         memcpy(job->env, env, (size_t)env_size);
     }
@@ -1375,7 +1435,7 @@ void z_lock_enter(ZLock *lock) {
     }
     ZLockWaiter *waiter = (ZLockWaiter *)calloc(1, sizeof(ZLockWaiter));
     if (waiter == NULL) {
-        z_fail("STORAGE", "out of memory waiting for a region lock");
+        z_fail("ALLOCATEFAIL", "out of memory waiting for a region lock");
     }
     waiter->process = process;
     if (lock->tail == NULL) {
@@ -1476,7 +1536,7 @@ void z_runtime_init(void) {
 ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_size) {
     ZProcess *process = (ZProcess *)calloc(1, sizeof(ZProcess));
     if (process == NULL) {
-        z_fail("STORAGE", "out of memory creating a process");
+        z_fail("SPACEFAIL", "out of memory creating a process");
     }
     size_t stack_size = z_process_stack_size();
     long page_size_value = sysconf(_SC_PAGESIZE);
@@ -1485,11 +1545,11 @@ ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_si
     size_t total_size = stack_size + guard_size;
     void *mapping = mmap(NULL, total_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapping == MAP_FAILED) {
-        z_fail("STORAGE", "out of memory creating a process stack");
+        z_fail("SPACEFAIL", "out of memory creating a process stack");
     }
     if (mprotect(mapping, guard_size, PROT_NONE) != 0) {
         munmap(mapping, total_size);
-        z_fail("STORAGE", "cannot protect process stack guard page");
+        z_fail("SPACEFAIL", "cannot protect process stack guard page");
     }
     process->stack = mapping;
     process->stack_size = total_size;
@@ -1498,7 +1558,7 @@ ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_si
     if (env_size > 0 && env != NULL) {
         process->env = malloc((size_t)env_size);
         if (process->env == NULL) {
-            z_fail("STORAGE", "out of memory copying process arguments");
+            z_fail("SPACEFAIL", "out of memory copying process arguments");
         }
         memcpy(process->env, env, (size_t)env_size);
     }
@@ -2305,7 +2365,7 @@ static char *z_file_contents(const char *path, size_t *length) {
     if (size < 0) { fclose(file); z_fail("READFAIL", "cannot size file"); }
     rewind(file);
     char *contents = (char *)malloc((size_t)size + 1);
-    if (contents == NULL) { fclose(file); z_fail("STORAGE", "out of memory"); }
+    if (contents == NULL) { fclose(file); z_fail("ALLOCATEFAIL", "out of memory"); }
     size_t read = fread(contents, 1, (size_t)size, file);
     fclose(file);
     contents[read] = '\0';
@@ -2316,13 +2376,13 @@ static char *z_file_contents(const char *path, size_t *length) {
 static void z_lines_push(ZLines *lines, const char *start, size_t length) {
     if (length > 0 && start[length - 1] == '\r') { length--; }
     char *line = (char *)malloc(length + 1);
-    if (line == NULL) { z_fail("STORAGE", "out of memory"); }
+    if (line == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
     memcpy(line, start, length);
     line[length] = '\0';
     if (lines->count == lines->cap) {
         lines->cap = lines->cap == 0 ? 8 : lines->cap * 2;
         lines->items = (char **)realloc(lines->items, lines->cap * sizeof(char *));
-        if (lines->items == NULL) { z_fail("STORAGE", "out of memory"); }
+        if (lines->items == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
     }
     lines->items[lines->count++] = line;
 }
@@ -2393,7 +2453,7 @@ static void z_file_write_line(const char *path, int64_t position, const char *re
     free(lines.items[position]);
     size_t length = strlen(record);
     lines.items[position] = (char *)malloc(length + 1);
-    if (lines.items[position] == NULL) { z_fail("STORAGE", "out of memory"); }
+    if (lines.items[position] == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
     memcpy(lines.items[position], record, length + 1);
     FILE *file = fopen(path, "wb");
     if (file == NULL) { z_lines_free(&lines); z_fail("WRITEFAIL", "cannot open file"); }
@@ -2616,7 +2676,7 @@ void z_write_record(
         ZLines lines = z_lines_load(access->path, 1);
         size_t length = strlen(record);
         char *copy = (char *)malloc(length + 1);
-        if (copy == NULL) { z_fail("STORAGE", "out of memory"); }
+        if (copy == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
         memcpy(copy, record, length + 1);
         z_lines_push(&lines, copy, length);
         free(copy);
@@ -2959,7 +3019,7 @@ void z_text_write(ZText *text, const char *value, size_t limit) {
     size_t suffix_bytes = old_bytes > suffix_start ? old_bytes - suffix_start : 0;
     size_t total = prefix_bytes + pad_chars + add_bytes + suffix_bytes;
     char *copy = (char *)malloc(total + 1);
-    if (copy == NULL) { z_fail("STORAGE", "out of memory"); }
+    if (copy == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
     if (prefix_bytes > 0) {
         memcpy(copy, old, prefix_bytes);
     }
@@ -3018,7 +3078,7 @@ static void z_text_write_padded(
     if (len > target) {
         if (overflow) {
             char *stars = (char *)malloc(target + 1);
-            if (stars == NULL) { z_fail("STORAGE", "out of memory"); }
+            if (stars == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
             memset(stars, '*', target);
             stars[target] = '\0';
             z_text_write(text, stars, limit);
@@ -3026,7 +3086,7 @@ static void z_text_write_padded(
         } else if (left) {
             size_t bytes = z_utf8_offset(value, target);
             char *copy = (char *)malloc(bytes + 1);
-            if (copy == NULL) { z_fail("STORAGE", "out of memory"); }
+            if (copy == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
             memcpy(copy, value, bytes);
             copy[bytes] = '\0';
             z_text_write(text, copy, limit);
@@ -3040,7 +3100,7 @@ static void z_text_write_padded(
     size_t pad_count = target - len;
     size_t value_bytes = strlen(value);
     char *out = (char *)malloc(pad_count + value_bytes + 1);
-    if (out == NULL) { z_fail("STORAGE", "out of memory"); }
+    if (out == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
     if (left) {
         memcpy(out, value, value_bytes);
         memset(out + value_bytes, pad, pad_count);
@@ -3234,7 +3294,7 @@ double z_text_read_float_format(
             }
         }
         char *token = (char *)malloc(at - begin + 1);
-        if (token == NULL) { z_fail("STORAGE", "out of memory"); }
+        if (token == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
         memcpy(token, view + begin, at - begin);
         token[at - begin] = '\0';
         char *end = NULL;
@@ -3259,7 +3319,7 @@ double z_text_read_float_format(
     size_t byte_end = z_utf8_offset(view, start_chars + (size_t)width);
     size_t count = byte_end - start;
     char *field = (char *)malloc(count + 1);
-    if (field == NULL) { z_fail("STORAGE", "out of memory"); }
+    if (field == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
     memcpy(field, view + start, count);
     field[count] = '\0';
     char *begin = field;
@@ -3373,7 +3433,7 @@ static void z_text_pad_to(ZText *text, int64_t width, size_t limit) {
     if (old_chars < (size_t)width) {
         size_t pad_count = (size_t)width - old_chars;
         char *copy = (char *)malloc(old_bytes + pad_count + 1);
-        if (copy == NULL) { z_fail("STORAGE", "out of memory"); }
+        if (copy == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
         if (old_bytes > 0) {
             memcpy(copy, old, old_bytes);
         }
@@ -3393,7 +3453,7 @@ void z_text_edit_write(ZText *text, int code, int64_t width, size_t limit) {
         case 0: {
             size_t count = (size_t)width;
             char *spaces = (char *)malloc(count + 1);
-            if (spaces == NULL) { z_fail("STORAGE", "out of memory"); }
+            if (spaces == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
             memset(spaces, ' ', count);
             spaces[count] = '\0';
             z_text_write(text, spaces, limit);
@@ -3556,7 +3616,7 @@ int64_t z_text_read_int_format(
     size_t byte_end = z_utf8_offset(view, start_chars + (size_t)width);
     size_t count = byte_end - start;
     char *field = (char *)malloc(count + 1);
-    if (field == NULL) { z_fail("STORAGE", "out of memory"); }
+    if (field == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
     memcpy(field, view + start, count);
     field[count] = '\0';
     char *begin = field;
@@ -3606,7 +3666,7 @@ int z_text_read_bool_format(
         size_t byte_end = z_utf8_offset(view, start_chars + count);
         size_t byte_count = byte_end - start;
         field = (char *)malloc(byte_count + 1);
-        if (field == NULL) { z_fail("STORAGE", "out of memory"); }
+        if (field == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
         memcpy(field, view + start, byte_count);
         field[byte_count] = '\0';
         begin = field;

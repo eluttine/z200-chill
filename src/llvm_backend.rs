@@ -70,6 +70,7 @@ struct Generator<'a> {
     int_kinds: HashMap<String, crate::types::IntKind>,
     range_bounds: HashMap<String, (i64, i64)>,
     checked_ints: HashSet<(String, i64, i64)>,
+    procedure_post: Option<Node>,
     result_kind: Option<crate::types::IntKind>,
 }
 
@@ -221,6 +222,9 @@ declare void @z_text_assign(ptr, ptr, i64)
 declare void @z_text_assign_slot(ptr, ptr)
 declare void @z_slice_make(ptr sret(%slice) align 8, ptr, i64, i64, i64, i64, i32, i64)
 declare i32 @_setjmp(ptr) returns_twice
+declare void @z_wait_deadline()
+declare void @z_expired()
+declare i64 @z_inttime_component(i64, i64)
 declare i64 @strlen(ptr)
 declare double @sin(double)
 declare double @cos(double)
@@ -1045,6 +1049,7 @@ pub fn generate(
                     int_kinds: HashMap::new(),
                     range_bounds: HashMap::new(),
                     checked_ints: HashSet::new(),
+                    procedure_post: None,
                     result_kind: None,
                 };
                 let function = generator.procedure(proc_def, module)?;
@@ -1121,6 +1126,7 @@ pub fn generate(
                 int_kinds: HashMap::new(),
                 range_bounds: HashMap::new(),
                 checked_ints: HashSet::new(),
+                procedure_post: None,
                 result_kind: None,
             };
             let function = generator.moreta_method(id, proc_def, name)?;
@@ -1184,6 +1190,7 @@ pub fn generate(
             int_kinds: HashMap::new(),
             range_bounds: HashMap::new(),
             checked_ints: HashSet::new(),
+            procedure_post: None,
             result_kind: None,
         };
         let function = generator.process_function(*module, process, &sig)?;
@@ -1275,6 +1282,7 @@ pub fn generate(
             int_kinds: HashMap::new(),
             range_bounds: HashMap::new(),
             checked_ints: HashSet::new(),
+            procedure_post: None,
             result_kind: None,
         };
         let run = generator.module_run(module)?;
@@ -1615,6 +1623,8 @@ fn debug_scalar_type(
         Type::Int(kind) => Some((kind.name(), kind.width(profile), "signed")),
         Type::Float => Some(("FLOAT", 64, "float")),
         Type::Bool => Some(("BOOL", 8, "signed")),
+        Type::Time => Some(("TIME", 64, "signed")),
+        Type::Duration => Some(("DURATION", 64, "signed")),
         _ => None,
     }
 }
@@ -3547,15 +3557,25 @@ impl<'a> Generator<'a> {
                 .insert(param.name.clone(), Local::new(symbol, *ty));
         }
         self.locals(&proc_def.declarations)?;
+        let conditions = self.lowered.proc_conditions.get(&proc_def.span).cloned();
+        if let Some(pre) = conditions
+            .as_ref()
+            .and_then(|conditions| conditions.pre.clone())
+        {
+            self.check_condition(&pre, "PREFAIL", "precondition failed")?;
+        }
+        self.procedure_post = conditions.and_then(|conditions| conditions.post);
         if proc_def.handler.is_some() {
             self.handled(proc_def.span, body.as_slice())?;
         } else {
             self.stmts(body.as_slice())?;
         }
         if !self.terminated {
+            self.check_procedure_post()?;
             self.cleanup_run(&cleanup);
             self.br(&self.return_label.clone());
         }
+        self.procedure_post = None;
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
         self.restore_entry_handler();
@@ -7058,6 +7078,7 @@ impl<'a> Generator<'a> {
                 let arg_ty = arg
                     .ty()
                     .ok_or_else(|| "llvm backend: LENGTH argument has no mode".to_owned())?;
+                let is_mode = matches!(arg.as_ref(), ir::Expr::ModeValue { .. });
                 match arg_ty {
                     Type::Event { length } => {
                         return Ok(Value {
@@ -7070,6 +7091,23 @@ impl<'a> Generator<'a> {
                             repr: length.unwrap_or(1).to_string(),
                             ty: LlvmType::I64,
                         });
+                    }
+                    Type::BoundedString { length, .. } | Type::WBoundedString { length, .. }
+                        if is_mode =>
+                    {
+                        return Ok(Value {
+                            repr: length.to_string(),
+                            ty: LlvmType::I64,
+                        });
+                    }
+                    Type::Text { length, .. } if is_mode => {
+                        return Ok(Value {
+                            repr: length.to_string(),
+                            ty: LlvmType::I64,
+                        });
+                    }
+                    _ if is_mode => {
+                        return Err("llvm backend: mode has no static LENGTH".to_owned());
                     }
                     _ => {}
                 }
@@ -7223,6 +7261,41 @@ impl<'a> Generator<'a> {
                 Ok(Value {
                     repr,
                     ty: result_ty,
+                })
+            }
+            Builtin::Eoln => {
+                let arg = args
+                    .first()
+                    .ok_or_else(|| "llvm backend: EOLN requires an argument".to_owned())?;
+                let value = self.expr(arg)?;
+                if !matches!(value.ty, LlvmType::Text { .. }) {
+                    return Err("llvm backend: EOLN requires a text location".to_owned());
+                }
+                let text = self.temp("eoln_text");
+                self.inst(&format!("{} = load %ZText, ptr {}", text, value.repr));
+                let length = self.temp("eoln_length");
+                self.inst(&format!("{} = extractvalue %ZText {}, 2", length, text));
+                let index = self.temp("eoln_index");
+                self.inst(&format!("{} = extractvalue %ZText {}, 3", index, text));
+                let at_end = self.temp("eoln");
+                self.inst(&format!("{} = icmp eq i64 {}, {}", at_end, index, length));
+                Ok(Value {
+                    repr: at_end,
+                    ty: LlvmType::I1,
+                })
+            }
+            Builtin::Wait => {
+                self.inst("call void @z_wait_deadline()");
+                Ok(Value {
+                    repr: "0".to_owned(),
+                    ty: LlvmType::I64,
+                })
+            }
+            Builtin::Expired => {
+                self.inst("call void @z_expired()");
+                Ok(Value {
+                    repr: "0".to_owned(),
+                    ty: LlvmType::I64,
                 })
             }
             Builtin::ReadLine => {
@@ -7786,6 +7859,53 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
+    fn check_allocation(&mut self, pointer: &str, message: &str) {
+        let failed = self.temp("alloc_failed");
+        self.inst(&format!("{} = icmp eq ptr {}, null", failed, pointer));
+        let fail = self.new_label("alloc_fail");
+        let ok = self.new_label("alloc_ok");
+        self.inst(&format!("br i1 {}, label %{}, label %{}", failed, fail, ok));
+        self.terminated = true;
+        self.start_block(&fail);
+        let code = self.string_constant("ALLOCATEFAIL");
+        let message = self.string_constant(message);
+        self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+        self.inst("unreachable");
+        self.terminated = true;
+        self.start_block(&ok);
+    }
+
+    fn check_condition(
+        &mut self,
+        condition: &Node,
+        code: &str,
+        message: &str,
+    ) -> Result<(), String> {
+        let value = self.expr(condition)?;
+        let ok = self.new_label("cond_ok");
+        let fail = self.new_label("cond_fail");
+        self.inst(&format!(
+            "br i1 {}, label %{}, label %{}",
+            value.repr, ok, fail
+        ));
+        self.terminated = true;
+        self.start_block(&fail);
+        let code = self.string_constant(code);
+        let message = self.string_constant(message);
+        self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+        self.inst("unreachable");
+        self.terminated = true;
+        self.start_block(&ok);
+        Ok(())
+    }
+
+    fn check_procedure_post(&mut self) -> Result<(), String> {
+        if let Some(post) = self.procedure_post.clone() {
+            self.check_condition(&post, "POSTFAIL", "postcondition failed")?;
+        }
+        Ok(())
+    }
+
     fn cleanup_mark(&mut self) -> String {
         let mark = self.temp("cleanup_mark");
         self.inst(&format!("{} = call ptr @z_cleanup_mark()", mark));
@@ -8342,6 +8462,7 @@ fn expression_name(expr: &ir::Expr) -> &'static str {
         ir::Expr::String { .. } => "CHARS",
         ir::Expr::Bits { .. } => "bits",
         ir::Expr::Null { .. } => "NULL",
+        ir::Expr::ModeValue { .. } => "mode name",
         ir::Expr::This { .. } => "THIS",
         ir::Expr::Start { .. } => "START",
         ir::Expr::SelfValue { .. } => "SELF",

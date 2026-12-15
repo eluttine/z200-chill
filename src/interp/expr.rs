@@ -24,6 +24,11 @@ impl<'a> Interpreter<'a> {
             ir::Expr::Char { value, .. } => Ok(Value::Char(*value)),
             ir::Expr::String { value, .. } => Ok(Value::String(value.clone())),
             ir::Expr::Bits { value, .. } => Ok(Value::Bits(value.clone())),
+            ir::Expr::ModeValue { span, .. } => Err(Error::coded(
+                "E0507",
+                *span,
+                "a mode name cannot be used as a value",
+            )),
             ir::Expr::Null { .. } => Ok(Value::Ref(None)),
             ir::Expr::This { span, .. } => {
                 if self.process_id == usize::MAX {
@@ -167,6 +172,7 @@ impl<'a> Interpreter<'a> {
                         | crate::builtins::Builtin::Upper
                         | crate::builtins::Builtin::Lower
                         | crate::builtins::Builtin::Length
+                        | crate::builtins::Builtin::Eoln
                 ) {
                     for arg in args {
                         values.push(self.eval_ir(arg)?);
@@ -373,9 +379,24 @@ impl<'a> Interpreter<'a> {
                         let ty = arg.ty().ok_or_else(|| {
                             Error::coded("E0500", *span, "LENGTH argument has no mode")
                         })?;
+                        let is_mode = matches!(arg.as_ref(), ir::Expr::ModeValue { .. });
                         let value = match ty {
                             Type::Event { length } => length.unwrap_or(0) as i128,
                             Type::Buffer { length, .. } => length.unwrap_or(1) as i128,
+                            Type::BoundedString { length, .. }
+                            | Type::WBoundedString { length, .. }
+                                if is_mode =>
+                            {
+                                length as i128
+                            }
+                            Type::Text { length, .. } if is_mode => length as i128,
+                            _ if is_mode => {
+                                return Err(Error::coded(
+                                    "E0507",
+                                    *span,
+                                    "LENGTH of this mode has no static length",
+                                ))
+                            }
                             _ => {
                                 let value = self.eval_ir(arg)?;
                                 let Value::String(value) = value else {
@@ -513,6 +534,67 @@ impl<'a> Interpreter<'a> {
                             }
                         };
                         Ok(value)
+                    }
+                    crate::builtins::Builtin::Eoln => {
+                        let Some(arg) = args.first() else {
+                            return Err(Error::coded("E0507", *span, "EOLN requires an argument"));
+                        };
+                        let ir::Expr::Name { name, .. } = arg.as_ref() else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "EOLN requires a text variable",
+                            ));
+                        };
+                        let cell = self.find_var_cell(name).ok_or_else(|| {
+                            Error::coded("E0505", *span, format!("unknown variable `{name}`"))
+                        })?;
+                        let var = cell.borrow();
+                        let Some(text) = &var.text else {
+                            return Err(Error::coded(
+                                "E0507",
+                                *span,
+                                "EOLN requires a text location",
+                            ));
+                        };
+                        let text = text.borrow();
+                        let index = text.index;
+                        let record = text.record.borrow();
+                        let length = match &record.value {
+                            Value::String(value) => value.chars().count() as i128,
+                            _ => 0,
+                        };
+                        Ok(Value::Bool(index == length))
+                    }
+                    crate::builtins::Builtin::Wait => {
+                        let Some(deadline) = self.deadline else {
+                            return Err(Error::exception(
+                                "TIMERFAIL",
+                                *span,
+                                "TIMERFAIL: WAIT requires an active time supervision",
+                            ));
+                        };
+                        let now = Instant::now();
+                        if deadline > now {
+                            std::thread::sleep(deadline - now);
+                        }
+                        Err(Error::exception(
+                            "Z200_TIMEOUT",
+                            *span,
+                            "time supervision expired",
+                        ))
+                    }
+                    crate::builtins::Builtin::Expired => {
+                        if let Some(deadline) = self.deadline {
+                            if Instant::now() >= deadline {
+                                return Err(Error::exception(
+                                    "Z200_TIMEOUT",
+                                    *span,
+                                    "time supervision expired",
+                                ));
+                            }
+                        }
+                        Ok(Value::Undefined)
                     }
                     crate::builtins::Builtin::Terminate => {
                         let Some(Value::Ref(reference)) = values.first() else {
@@ -1066,6 +1148,7 @@ impl<'a> Interpreter<'a> {
                 usage,
                 where_expr,
                 value,
+                modify_failed,
                 ty,
                 span,
             } => self.exec_association(
@@ -1077,6 +1160,7 @@ impl<'a> Interpreter<'a> {
                 usage.as_ref(),
                 where_expr.as_ref(),
                 value.as_ref(),
+                *modify_failed,
                 *ty,
                 *span,
             ),

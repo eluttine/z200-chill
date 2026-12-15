@@ -885,6 +885,7 @@ impl<'a> Generator<'a> {
                         "{} = call ptr @calloc(i64 1, i64 {})",
                         object, size
                     ));
+                    self.check_allocation(&object, "allocation failed");
                     self.initialize_moreta(&object, *id)?;
                     if let Some(args) = constructor_args {
                         if !args.is_empty() {
@@ -911,6 +912,7 @@ impl<'a> Generator<'a> {
                     "{} = call ptr @calloc(i64 1, i64 {})",
                     object, size
                 ));
+                self.check_allocation(&object, "allocation failed");
                 if let Some(value) = value {
                     match target {
                         LlvmType::Ptr | LlvmType::Bits => {
@@ -995,6 +997,7 @@ impl<'a> Generator<'a> {
                 usage,
                 where_expr,
                 value,
+                modify_failed,
                 ..
             } => {
                 use crate::builtins::AssociationOp;
@@ -1186,7 +1189,17 @@ impl<'a> Generator<'a> {
                             target, has_index, index_value, record.repr, low, high
                         ));
                     }
-                    AssociationOp::Modify => {}
+                    AssociationOp::Modify => {
+                        if *modify_failed {
+                            let code = self.string_constant("MODIFYFAIL");
+                            let message =
+                                self.string_constant("association properties cannot be modified");
+                            self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+                            self.inst("unreachable");
+                            let after = self.new_label("modify_after");
+                            self.start_block(&after);
+                        }
+                    }
                 }
                 Ok(Value {
                     repr: "0".to_owned(),

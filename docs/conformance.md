@@ -9,8 +9,9 @@ Normative reference: **ITU-T Z.200 (11/99) / ISO/IEC 9496:2003**.
 implementation and it is not a GNU CHILL compatibility compiler.
 
 The broader, clause-by-clause view against the full recommendation is tracked in
-[z200-conformance.md](z200-conformance.md). That matrix is an engineering tracker,
-not a conformance claim.
+[z200-conformance.md](z200-conformance.md), with the predefined-name and
+exception-name inventory in [z200-predefined.md](z200-predefined.md). These are
+engineering trackers, not a conformance claim.
 
 ## 1. Execution models
 
@@ -47,20 +48,24 @@ are noted where they matter.
   - `TEXT(n)`, `WTEXT(n)`, indexed and `DYNAMIC` surface syntax,
   - arrays, multidimensional arrays, slices, structures, sets, powersets,
   - `REF`, `PTR`, `ROW`, `NULL`, `ACCESS`, `ASSOCIATION`, `EVENT`, `BUFFER`,
-  - `DURATION`, `TIME`, `INSTANCE`,
+  - `DURATION`, `TIME`, `INSTANCE` (including declared `TIME`/`DURATION`
+    locations),
   - module, region, task, and interface moreta modes.
 - Declarations and initialization.
 - Expressions, conversions, comparisons, arithmetic, string and bit-string
   operations, including the `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
   `LENGTH` for strings, text, events, and buffers, layout-based `SIZE`,
   `UPPER`/`LOWER` for integer, float, char, string, array, and indexed text
-  modes, and floating-point math predefined routines.
+  modes, `EOLN`, `WAIT`, `EXPIRED`, `INTTIME`, named and inline mode arguments
+  for `SIZE`/`UPPER`/`LOWER`/`LENGTH`, and floating-point math predefined
+  routines.
 - Assignments, including compound assignment and array/slice/field targets.
 - Control flow: `IF`, `CASE`, `DO WHILE`, `DO FOR`, `DO FOR EVER`, `EXIT`,
   `BEGIN`, labelled actions.
 - Procedures and calls:
   - `IN`, `OUT`, `INOUT`, `LOC`,
   - `RETURNS`, `RESULT`, `RETURN`,
+  - `PRE`/`POST` assertions (`PREFAIL`/`POSTFAIL`),
   - recursion,
   - static exception-flow checks.
 - Modules and packages:

@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.15.0
+
+Release focus: complete predefined names, time supervision, and procedure
+assertions.
+
+### Added
+
+- `EOLN(text)` predefined routine in interpreter and LLVM backend.
+- Named and inline mode arguments for `SIZE`, `UPPER`, `LOWER`, and `LENGTH`.
+- Appendix III predefined-name and exception-name inventory in
+  `docs/z200-predefined.md`; all Appendix III.2 names are now implemented in
+  interpreter and LLVM.
+- `WAIT` and `EXPIRED` time-supervision routines; `TIMERFAIL` for `WAIT` without
+  a supervision.
+- `INTTIME` action decomposing TIME values into Gregorian components.
+- Declared `TIME`/`DURATION` locations in the LLVM backend.
+- Procedure `PRE`/`POST` conditions with `PREFAIL`/`POSTFAIL`.
+- `MODIFY(association, params...)` accepts parameters and raises `MODIFYFAIL`.
+- C backend support for `ABS`, `PRED`, `SUCC`, `NUM`, powerset `CARD`/`MAX`/`MIN`,
+  string `LENGTH`, and floating-point math routines.
+
+### Changed
+
+- Storage failures now raise standard `ALLOCATEFAIL` / `SPACEFAIL`; LLVM
+  `ALLOCATE` checks `calloc` failure.
+
+### Known limitations
+
+- `GOTO` is still not implemented.
+- Association/file model remains simplified.
+- Moreta visibility and scheduler guarantees remain partial.
+- C-backend parity still lacks text/IO, locations, and the full predefined set.
+
 ## 1.14.0
 
 Release focus: Z.200 conformance foundation.

@@ -83,6 +83,7 @@ pub enum ApplyResolution {
         ty: Type,
         value: i128,
     },
+    Mode(Type),
     Method {
         proc_span: Span,
         result: Option<Type>,
@@ -1511,6 +1512,19 @@ impl Checker {
 
         let result_type = setup?;
 
+        for (label, condition) in [("PRE", &proc_def.pre), ("POST", &proc_def.post)] {
+            if let Some(condition) = condition {
+                let ty = self.check_expr(condition)?;
+                if ty != Type::Bool {
+                    return Err(Error::coded(
+                        "E0404",
+                        condition.span(),
+                        format!("{label} condition must be BOOL, found {}", ty.describe()),
+                    ));
+                }
+            }
+        }
+
         self.push_exception_set();
         self.results.push(result_type);
         let body = self.check_actions(&proc_def.actions);
@@ -1742,6 +1756,40 @@ impl Checker {
             result,
             exceptions: Some(exceptions.to_vec()),
         })
+    }
+
+    fn mode_argument(&mut self, arg: &Expr) -> Option<Type> {
+        if let Expr::ModeLiteral { mode, span } = arg {
+            let ty = self.resolve_mode(mode).ok()?;
+            self.types.insert(*span, ty);
+            self.resolutions.insert(*span, ApplyResolution::Mode(ty));
+            return Some(ty);
+        }
+        let Expr::Name { name, span } = arg else {
+            return None;
+        };
+        let mode_ref = ModeRef {
+            name: name.clone(),
+            arrays: Vec::new(),
+            string_length: None,
+            varying: false,
+            access: false,
+            powerset: false,
+            reference: false,
+            row: false,
+            element_reference: false,
+            element_row: false,
+            buffer_element: None,
+            access_indexed: false,
+            access_index: None,
+            range: None,
+            access_wide: false,
+            span: *span,
+        };
+        let ty = self.resolve_mode(&mode_ref).ok()?;
+        self.types.insert(*span, ty);
+        self.resolutions.insert(*span, ApplyResolution::Mode(ty));
+        Some(ty)
     }
 
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
@@ -2607,6 +2655,42 @@ impl Checker {
                 let _ = span;
                 Ok(())
             }
+            Action::IntTime {
+                time,
+                outputs,
+                span,
+            } => {
+                let ty = self.check_expr(time)?;
+                if ty != Type::Time {
+                    return Err(Error::coded(
+                        "E0404",
+                        time.span(),
+                        format!("INTTIME requires a TIME value, found {}", ty.describe()),
+                    ));
+                }
+                if outputs.is_empty() || outputs.len() > 6 {
+                    return Err(Error::coded(
+                        "E0400",
+                        *span,
+                        "INTTIME requires between 1 and 6 output locations",
+                    ));
+                }
+                for output in outputs {
+                    let output_ty = self.location_type(output)?;
+                    if !output_ty.is_int() {
+                        return Err(Error::coded(
+                            "E0404",
+                            output.span(),
+                            format!(
+                                "INTTIME output must be an integer location, found {}",
+                                output_ty.describe()
+                            ),
+                        ));
+                    }
+                    self.types.insert(output.span(), output_ty);
+                }
+                Ok(())
+            }
             Action::Timing {
                 duration,
                 absolute,
@@ -3180,6 +3264,11 @@ impl Checker {
 
     fn check_expr_inner(&mut self, expr: &Expr) -> Result<Type, Error> {
         match expr {
+            Expr::ModeLiteral { span, .. } => Err(Error::coded(
+                "E0407",
+                *span,
+                "a mode name cannot be used as a value",
+            )),
             Expr::Float { .. } => Ok(Type::Float),
             Expr::Integer { value, span, .. } => {
                 let long = IntKind::Long;
@@ -4147,12 +4236,8 @@ impl Checker {
                         ));
                     };
                     association_arg(self, association)?;
-                    if args.len() > 1 {
-                        return Err(Error::coded(
-                            "E0409",
-                            span,
-                            "MODIFY parameters are not implemented yet",
-                        ));
+                    for argument in &args[1..] {
+                        self.check_expr(argument)?;
                     }
                     None
                 }
@@ -4912,7 +4997,11 @@ impl Checker {
                             "LENGTH takes exactly one argument",
                         ));
                     }
-                    let ty = self.check_expr(&args[0])?;
+                    let ty = if let Some(ty) = self.mode_argument(&args[0]) {
+                        ty
+                    } else {
+                        self.check_expr(&args[0])?
+                    };
                     if !(is_string_type(ty)
                         || matches!(
                             ty,
@@ -4959,7 +5048,9 @@ impl Checker {
                             "SIZE takes exactly one argument",
                         ));
                     }
-                    self.check_expr(&args[0])?;
+                    if self.mode_argument(&args[0]).is_none() {
+                        self.check_expr(&args[0])?;
+                    }
                     Some(Type::IntLiteral)
                 }
                 crate::builtins::Builtin::Upper | crate::builtins::Builtin::Lower => {
@@ -4970,7 +5061,11 @@ impl Checker {
                             "UPPER/LOWER take exactly one argument",
                         ));
                     }
-                    let ty = self.check_expr(&args[0])?;
+                    let ty = if let Some(ty) = self.mode_argument(&args[0]) {
+                        ty
+                    } else {
+                        self.check_expr(&args[0])?
+                    };
                     let supported = ty.is_int()
                         || matches!(
                             ty,
@@ -5011,6 +5106,34 @@ impl Checker {
                         _ => Type::IntLiteral,
                     };
                     Some(result)
+                }
+                crate::builtins::Builtin::Eoln => {
+                    if args.len() != 1 {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "EOLN takes exactly one argument",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if !matches!(ty, Type::Text { .. }) {
+                        return Err(Error::coded(
+                            "E0404",
+                            args[0].span(),
+                            format!("EOLN requires a text location, found {}", ty.describe()),
+                        ));
+                    }
+                    Some(Type::Bool)
+                }
+                crate::builtins::Builtin::Wait | crate::builtins::Builtin::Expired => {
+                    if !args.is_empty() {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            "WAIT/EXPIRED take no arguments",
+                        ));
+                    }
+                    None
                 }
                 crate::builtins::Builtin::Terminate => {
                     if args.len() != 1 {

@@ -340,6 +340,44 @@ impl<'a> Interpreter<'a> {
                         entry,
                     });
                 }
+                ir::Stmt::IntTime {
+                    time,
+                    outputs,
+                    span,
+                } => {
+                    let value = self.eval_ir(time)?;
+                    let Value::Time(milliseconds) = value else {
+                        return Err(Error::coded(
+                            "E0507",
+                            time.span(),
+                            "INTTIME requires a TIME value",
+                        ));
+                    };
+                    let total_seconds = i64::try_from(milliseconds.div_euclid(1000))
+                        .map_err(|_| Error::coded("E0502", *span, "time out of range"))?;
+                    let days = total_seconds.div_euclid(86_400);
+                    let seconds = total_seconds.rem_euclid(86_400);
+                    let (year, month, day) = civil_from_days(days);
+                    let components = [
+                        i128::from(year),
+                        i128::from(month),
+                        i128::from(day),
+                        i128::from(seconds / 3_600),
+                        i128::from((seconds % 3_600) / 60),
+                        i128::from(seconds % 60),
+                    ];
+                    let start = components.len() - outputs.len();
+                    for (offset, target) in outputs.iter().enumerate() {
+                        self.assign_target(
+                            target,
+                            Value::Int {
+                                value: components[start + offset],
+                                kind: None,
+                            },
+                            *span,
+                        )?;
+                    }
+                }
                 ir::Stmt::Send {
                     signal,
                     values,
@@ -821,4 +859,17 @@ impl<'a> Interpreter<'a> {
         }
         Ok(Flow::Normal)
     }
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 }.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
 }

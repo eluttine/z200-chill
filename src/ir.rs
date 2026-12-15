@@ -168,6 +168,10 @@ pub enum Expr {
         ty: Option<Type>,
         span: Span,
     },
+    ModeValue {
+        ty: Type,
+        span: Span,
+    },
     TextIo {
         kind: crate::builtins::TextIo,
         target: String,
@@ -257,6 +261,7 @@ pub enum Expr {
         usage: Option<Node>,
         where_expr: Option<Node>,
         value: Option<Node>,
+        modify_failed: bool,
         ty: Option<Type>,
         span: Span,
     },
@@ -291,6 +296,7 @@ impl Expr {
             | Self::Field { span, .. }
             | Self::Index { span, .. }
             | Self::Builtin { span, .. }
+            | Self::ModeValue { span, .. }
             | Self::TextIo { span, .. }
             | Self::TextIndex { span, .. }
             | Self::TextSub { span, .. }
@@ -350,6 +356,7 @@ impl Expr {
             | Self::Association { ty, .. }
             | Self::TextIndex { ty, .. }
             | Self::TextSub { ty, .. } => *ty,
+            Self::ModeValue { ty, .. } => Some(*ty),
             Self::TextIo { .. } => None,
         }
     }
@@ -476,6 +483,11 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    IntTime {
+        time: Node,
+        outputs: Vec<AssignTarget>,
+        span: Span,
+    },
     Return {
         value: Option<Node>,
         span: Span,
@@ -553,6 +565,7 @@ impl Stmt {
             | Self::DelayCase { span, .. }
             | Self::Timing { span, .. }
             | Self::Cycle { span, .. }
+            | Self::IntTime { span, .. }
             | Self::Return { span, .. }
             | Self::Result { span, .. }
             | Self::If { span, .. }
@@ -587,6 +600,7 @@ fn walk_children<V: StmtVisitor>(stmt: &Stmt, visitor: &mut V) {
             walk_stmts(timeout, visitor);
         }
         Stmt::Cycle { body, .. } | Stmt::Do { body, .. } => walk_stmts(body, visitor),
+        Stmt::IntTime { .. } => {}
         Stmt::Begin { actions, .. } | Stmt::Module { actions, .. } => walk_stmts(actions, visitor),
         Stmt::If {
             branches,
@@ -723,6 +737,13 @@ impl BodyTable {
 pub struct Lowered {
     pub exprs: ExprTable,
     pub bodies: BodyTable,
+    pub proc_conditions: HashMap<Span, ProcConditions>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProcConditions {
+    pub pre: Option<Node>,
+    pub post: Option<Node>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -764,6 +785,7 @@ pub fn lower(program: &Program, check: &CheckResult) -> Result<Lowered, Error> {
         check,
         exprs: ExprTable::default(),
         bodies: BodyTable::default(),
+        proc_conditions: HashMap::new(),
     };
 
     for module in &program.modules {
@@ -786,6 +808,7 @@ pub fn lower(program: &Program, check: &CheckResult) -> Result<Lowered, Error> {
     Ok(Lowered {
         exprs: lowerer.exprs,
         bodies: lowerer.bodies,
+        proc_conditions: lowerer.proc_conditions,
     })
 }
 
@@ -793,6 +816,7 @@ struct Lowerer<'a> {
     check: &'a CheckResult,
     exprs: ExprTable,
     bodies: BodyTable,
+    proc_conditions: HashMap<Span, ProcConditions>,
 }
 
 impl Lowerer<'_> {
@@ -839,6 +863,18 @@ impl Lowerer<'_> {
                     self.lower_declarations(&proc_def.declarations)?;
                     let actions = self.lower_actions(&proc_def.actions)?;
                     self.bodies.insert(proc_def.span, actions);
+                    let pre = proc_def
+                        .pre
+                        .as_ref()
+                        .map(|condition| self.lower_expr(condition))
+                        .transpose()?;
+                    let post = proc_def
+                        .post
+                        .as_ref()
+                        .map(|condition| self.lower_expr(condition))
+                        .transpose()?;
+                    self.proc_conditions
+                        .insert(proc_def.span, ProcConditions { pre, post });
                     if let Some(handler) = &proc_def.handler {
                         let handler = self.lower_handler(handler)?;
                         self.bodies.insert_handler(proc_def.span, handler);
@@ -1002,6 +1038,22 @@ impl Lowerer<'_> {
                 timeout: self.lower_actions(timeout)?,
                 span: *span,
             }),
+            Action::IntTime {
+                time,
+                outputs,
+                span,
+            } => {
+                let time = self.lower_expr(time)?;
+                let outputs = outputs
+                    .iter()
+                    .map(|output| self.lower_target(output))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Stmt::IntTime {
+                    time,
+                    outputs,
+                    span: *span,
+                })
+            }
             Action::Cycle {
                 duration,
                 body,
@@ -1411,6 +1463,13 @@ impl Lowerer<'_> {
     fn lower_expr(&mut self, expr: &AstExpr) -> Result<Node, Error> {
         let span = expr.span();
 
+        if matches!(expr, AstExpr::ModeLiteral { .. }) {
+            if let Some(ApplyResolution::Mode(ty)) = self.check.resolutions.get(&span) {
+                return Ok(Rc::new(Expr::ModeValue { ty: *ty, span }));
+            }
+            return Err(Error::new(span, "a mode name cannot be used as a value"));
+        }
+
         if let AstExpr::Apply {
             name,
             args: ast_args,
@@ -1716,9 +1775,16 @@ impl Lowerer<'_> {
                         usage: usage_node,
                         where_expr: where_node,
                         value,
+                        modify_failed: *op == AssociationOp::Modify && !rest.is_empty(),
                         ty,
                         span,
                     })
+                }
+                Some(ApplyResolution::Mode(_)) => {
+                    return Err(Error::new(
+                        span,
+                        "internal: mode resolution attached to a call",
+                    ));
                 }
                 Some(ApplyResolution::Builtin(builtin)) => Rc::new(Expr::Builtin {
                     builtin: *builtin,
@@ -1764,6 +1830,9 @@ impl Lowerer<'_> {
             .ok_or_else(|| Error::new(span, "internal: expression has no checked mode"))?;
 
         let lowered: Node = match expr {
+            AstExpr::ModeLiteral { span, .. } => {
+                return Err(Error::new(*span, "a mode name cannot be used as a value"))
+            }
             AstExpr::Integer { value, base, .. } => Rc::new(Expr::Integer {
                 value: *value,
                 base: *base,
@@ -1936,6 +2005,8 @@ impl Lowerer<'_> {
                         ty: *ty,
                         span,
                     })
+                } else if let Some(ApplyResolution::Mode(ty)) = self.check.resolutions.get(&span) {
+                    Rc::new(Expr::ModeValue { ty: *ty, span })
                 } else {
                     Rc::new(Expr::Name {
                         name: name.clone(),

@@ -51,8 +51,12 @@ silently skipped.
 - [x] Predefined value routines (`ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`,
       `MIN`, `LENGTH`, layout-based `SIZE`, `UPPER`/`LOWER`, math).
 - [x] Compiler directive clauses accepted as trivia.
-- [ ] Remaining Z.200 predefined routines (text/IO, mode-name arguments,
-      unbounded string bounds).
+- [x] `EOLN` predefined routine.
+- [x] Named and inline mode arguments in predefined routines.
+- [x] All Appendix III.2 predefined routines (`INTTIME` completes the list).
+- [x] Procedure `PRE`/`POST` conditions (`PREFAIL`/`POSTFAIL`).
+- [ ] Runtime-parameterized mode arguments and unbounded string bounds.
+- [ ] Remaining exception names (`TAGFAIL`, `THIS_FAIL`).
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and

@@ -8628,6 +8628,41 @@ END M;
 }
 
 #[test]
+fn c_backend_predefined_scalar_routines() {
+    let package = Package::new(
+        "z200c-c-builtins",
+        "cbuiltins",
+        r#"
+M: MODULE
+  DCL i INT INIT := -5;
+  DCL c CHAR INIT := 'A';
+  DCL b BOOL INIT := TRUE;
+  DCL f FLOAT;
+  DCL ints POWERSET INT;
+  DCL s CHARS(10) VARYING INIT := "hello";
+  ints := [1, 3, 2];
+  ASSERT ABS(i) = 5;
+  ASSERT PRED(c) = '@';
+  ASSERT SUCC(c) = 'B';
+  ASSERT NUM(c) = 65;
+  ASSERT NUM(b) = 1;
+  f := SQRT(9.0);
+  ASSERT ABS(f - 3.0) < 0.000001;
+  ASSERT CARD(ints) = 3;
+  ASSERT MAX(ints) = 3;
+  ASSERT MIN(ints) = 1;
+  ASSERT LENGTH(s) = 5;
+  WRITELINE("c builtins ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_backend("c"));
+    let run = package.run_default();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "c builtins ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-scalar");
