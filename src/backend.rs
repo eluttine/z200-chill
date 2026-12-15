@@ -3698,6 +3698,39 @@ impl Generator<'_> {
                     _ => Err("native backend: NUM requires a discrete value".to_owned()),
                 }
             }
+            Builtin::Card | Builtin::Max | Builtin::Min => {
+                let (code, kind) = arg(self, 0)?;
+                let Kind::PowerSet(member) = kind else {
+                    return Err("native backend: CARD/MAX/MIN require a powerset value".to_owned());
+                };
+                if builtin == Builtin::Card {
+                    return Ok((format!("z_ps_card(({code}))"), Kind::Int(IntKind::Int)));
+                }
+                let function = if builtin == Builtin::Max {
+                    "z_ps_max"
+                } else {
+                    "z_ps_min"
+                };
+                let raw = format!("{function}(({code}))");
+                let (expression, result_kind) = match member {
+                    types::PowerSetMember::Int(kind) => (raw, Kind::Int(kind)),
+                    types::PowerSetMember::Bool => (format!("((int)({raw}))"), Kind::Bool),
+                    types::PowerSetMember::Char | types::PowerSetMember::WChar => {
+                        (format!("((int)({raw}))"), Kind::Char)
+                    }
+                };
+                Ok((expression, result_kind))
+            }
+            Builtin::Length => {
+                let (code, kind) = arg(self, 0)?;
+                match kind {
+                    Kind::String => Ok((
+                        format!("((int64_t)strlen(({code})))"),
+                        Kind::Int(IntKind::Int),
+                    )),
+                    _ => Err("native backend: LENGTH currently supports strings only".to_owned()),
+                }
+            }
             Builtin::Math(op) => {
                 let (code, kind) = arg(self, 0)?;
                 if kind != Kind::Float {

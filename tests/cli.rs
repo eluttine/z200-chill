@@ -8638,6 +8638,9 @@ M: MODULE
   DCL c CHAR INIT := 'A';
   DCL b BOOL INIT := TRUE;
   DCL f FLOAT;
+  DCL ints POWERSET INT;
+  DCL s CHARS(10) VARYING INIT := "hello";
+  ints := [1, 3, 2];
   ASSERT ABS(i) = 5;
   ASSERT PRED(c) = '@';
   ASSERT SUCC(c) = 'B';
@@ -8645,6 +8648,10 @@ M: MODULE
   ASSERT NUM(b) = 1;
   f := SQRT(9.0);
   ASSERT ABS(f - 3.0) < 0.000001;
+  ASSERT CARD(ints) = 3;
+  ASSERT MAX(ints) = 3;
+  ASSERT MIN(ints) = 1;
+  ASSERT LENGTH(s) = 5;
   WRITELINE("c builtins ok");
 END M;
 "#,

@@ -231,6 +231,24 @@ int64_t z_mul(int64_t a, int64_t b);
 int64_t z_neg(int64_t a);
 int64_t z_check_int(int64_t value, int64_t low, int64_t high);
 
+static inline int64_t z_ps_card(ZPowerSet value) {
+    return (int64_t)value.len;
+}
+
+static inline int64_t z_ps_min(ZPowerSet value) {
+    if (value.len == 0) {
+        z_fail("EMPTY", "empty powerset");
+    }
+    return value.items[0];
+}
+
+static inline int64_t z_ps_max(ZPowerSet value) {
+    if (value.len == 0) {
+        z_fail("EMPTY", "empty powerset");
+    }
+    return value.items[value.len - 1];
+}
+
 static inline int64_t z_abs_check(int64_t value, int64_t low, int64_t high) {
     if (value == INT64_MIN) {
         z_fail("OVERFLOW", "ABS overflow");
