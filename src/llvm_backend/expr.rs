@@ -997,6 +997,7 @@ impl<'a> Generator<'a> {
                 usage,
                 where_expr,
                 value,
+                modify_failed,
                 ..
             } => {
                 use crate::builtins::AssociationOp;
@@ -1188,7 +1189,17 @@ impl<'a> Generator<'a> {
                             target, has_index, index_value, record.repr, low, high
                         ));
                     }
-                    AssociationOp::Modify => {}
+                    AssociationOp::Modify => {
+                        if *modify_failed {
+                            let code = self.string_constant("MODIFYFAIL");
+                            let message =
+                                self.string_constant("association properties cannot be modified");
+                            self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+                            self.inst("unreachable");
+                            let after = self.new_label("modify_after");
+                            self.start_block(&after);
+                        }
+                    }
                 }
                 Ok(Value {
                     repr: "0".to_owned(),

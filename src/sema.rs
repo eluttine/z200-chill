@@ -4236,12 +4236,8 @@ impl Checker {
                         ));
                     };
                     association_arg(self, association)?;
-                    if args.len() > 1 {
-                        return Err(Error::coded(
-                            "E0409",
-                            span,
-                            "MODIFY parameters are not implemented yet",
-                        ));
+                    for argument in &args[1..] {
+                        self.check_expr(argument)?;
                     }
                     None
                 }

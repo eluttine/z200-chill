@@ -35,7 +35,8 @@ Association and access operations:
 `GETUSAGE`, `INDEXABLE`, `ISASSOCIATED`, `MODIFY`, `READABLE`, `SEQUENCIBLE`,
 `USAGE`, `VARIABLE`, `WRITEABLE`
 
-`MODIFY` accepts no modification parameters yet; see
+`MODIFY` accepts parameter lists and raises `MODIFYFAIL` because the simplified
+association model defines no modifiable properties; see
 [association-file-design.md](association-file-design.md).
 
 I/O transfer and record operations:
@@ -68,14 +69,13 @@ supported subset.
 
 `ALLOCATEFAIL`, `ASSERTFAIL`, `ASSOCIATEFAIL`, `CONNECTFAIL`, `CREATEFAIL`,
 `DELAYFAIL`, `DELETEFAIL`, `EMPTY`, `INVFAIL`, `NOTASSOCIATED`, `NOTCONNECTED`,
-`OVERFLOW`, `POSTFAIL`, `PREFAIL`, `RANGEFAIL`, `READFAIL`, `SENDFAIL`,
-`SPACEFAIL`, `TEXTFAIL`, `TIMERFAIL`, `WRITEFAIL`
+`MODIFYFAIL`, `OVERFLOW`, `POSTFAIL`, `PREFAIL`, `RANGEFAIL`, `READFAIL`,
+`SENDFAIL`, `SPACEFAIL`, `TEXTFAIL`, `TIMERFAIL`, `WRITEFAIL`
 
 ### Missing
 
 | Exception | Area |
 | --- | --- |
-| `MODIFYFAIL` | Association modification |
 | `TAGFAIL` | Tag/value mismatch for variant/dynamic modes |
 | `THIS_FAIL` | `THIS` misuse |
 | `UNDERFLOW` | Arithmetic underflow |

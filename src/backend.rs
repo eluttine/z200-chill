@@ -2857,7 +2857,14 @@ impl Generator<'_> {
                 let (target, _) = self.association_target(&args[0])?;
                 self.line(out, &format!("z_delete_association(&{target});"));
             }
-            AssociationOp::Modify => {}
+            AssociationOp::Modify => {
+                if args.len() > 1 {
+                    self.line(
+                        out,
+                        "z_fail(\"MODIFYFAIL\", \"association properties cannot be modified\");",
+                    );
+                }
+            }
             AssociationOp::Connect => {
                 let (target, kind) = self.transfer_target(&args[0])?;
                 let (association, _) = self.association_target(&args[1])?;

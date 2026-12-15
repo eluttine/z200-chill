@@ -2014,6 +2014,7 @@ impl<'a> Interpreter<'a> {
         usage_node: Option<&ir::Node>,
         where_node: Option<&ir::Node>,
         value: Option<&ir::Node>,
+        modify_failed: bool,
         ty: Option<Type>,
         span: Span,
     ) -> Result<Value, Error> {
@@ -2100,6 +2101,13 @@ impl<'a> Interpreter<'a> {
             }
             AssociationOp::Modify => {
                 let _ = self.association_state(first, span)?;
+                if modify_failed {
+                    return Err(Error::exception(
+                        "MODIFYFAIL",
+                        span,
+                        "MODIFYFAIL: association properties cannot be modified",
+                    ));
+                }
                 Ok(Value::Undefined)
             }
             AssociationOp::Dissociate => {

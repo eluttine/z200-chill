@@ -16,6 +16,7 @@
 - Procedure `PRE`/`POST` conditions with `PREFAIL`/`POSTFAIL`.
 - C backend support for `ABS`, `PRED`, `SUCC`, `NUM`, and floating-point math
   routines.
+- `MODIFY(association, params...)` accepts parameters and raises `MODIFYFAIL`.
 - Declared `TIME`/`DURATION` locations in the LLVM backend.
 
 ## 1.14.0
