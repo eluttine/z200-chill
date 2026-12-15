@@ -432,6 +432,8 @@ pub struct ProcDef {
     pub constructor: bool,
     pub destructor: bool,
     pub reimplement: bool,
+    pub pre: Option<Box<Expr>>,
+    pub post: Option<Box<Expr>>,
     pub declarations: Vec<Declaration>,
     pub actions: Vec<Action>,
     pub handler: Option<Handler>,

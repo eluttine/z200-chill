@@ -140,7 +140,7 @@ subset, not that it is standards-complete.
 | 10.1 | General | ✅ | ✅ | ✅ | ✅ | |
 | 10.2 | Reaches and nesting | 🟡 | ✅ | ✅ | ✅ | Module nesting; deeper reach rules not audited |
 | 10.3 | Begin-end blocks | ✅ | ✅ | ✅ | ✅ | |
-| 10.4 | Procedure specifications and definitions | ✅ | ✅ | ✅ | ✅ | |
+| 10.4 | Procedure specifications and definitions | ✅ | ✅ | ✅ | ✅ | Includes PRE/POST conditions |
 | 10.5 | Process specifications and definitions | ✅ | ✅ | ✅ | ❌ | |
 | 10.6 | Modules | ✅ | ✅ | ✅ | ✅ | `SPEC`/`BODY` |
 | 10.7 | Regions | ✅ | ✅ | ✅ | ❌ | |

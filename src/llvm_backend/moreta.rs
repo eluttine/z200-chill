@@ -231,6 +231,14 @@ impl<'a> Generator<'a> {
                 .insert(param.name.clone(), Local::new(symbol, *ty));
         }
         self.locals(&proc_def.declarations)?;
+        let conditions = self.lowered.proc_conditions.get(&proc_def.span).cloned();
+        if let Some(pre) = conditions
+            .as_ref()
+            .and_then(|conditions| conditions.pre.clone())
+        {
+            self.check_condition(&pre, "PREFAIL", "precondition failed")?;
+        }
+        self.procedure_post = conditions.and_then(|conditions| conditions.post);
         let components = moreta_var_components(id, self.modes);
         let method_lock = if matches!(
             self.modes.get_moreta(id).kind,
@@ -293,9 +301,11 @@ impl<'a> Generator<'a> {
         }
         self.stmts(body.as_slice())?;
         if !self.terminated {
+            self.check_procedure_post()?;
             self.cleanup_run(&cleanup);
             self.br(&self.return_label.clone());
         }
+        self.procedure_post = None;
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
         for (index, (component_name, component_type)) in components.iter().enumerate() {

@@ -16,6 +16,7 @@ This branch accumulates changes before the next release.
 - `WAIT` and `EXPIRED` timing routines, with `TIMERFAIL` when no supervision is
   active.
 - `INTTIME` action and declared `TIME`/`DURATION` locations in LLVM.
+- Procedure `PRE`/`POST` conditions raising `PREFAIL`/`POSTFAIL`.
 
 ## Accumulating
 

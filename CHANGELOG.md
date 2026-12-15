@@ -13,6 +13,7 @@
 - `WAIT` and `EXPIRED` time-supervision routines; `TIMERFAIL` for `WAIT` without
   a supervision.
 - `INTTIME` action decomposing TIME values into Gregorian components.
+- Procedure `PRE`/`POST` conditions with `PREFAIL`/`POSTFAIL`.
 - Declared `TIME`/`DURATION` locations in the LLVM backend.
 
 ## 1.14.0

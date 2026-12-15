@@ -1,4 +1,6 @@
 use crate::ast::*;
+
+type ProcedureConditions = (Option<Box<Expr>>, Option<Box<Expr>>);
 use crate::lexer::{Keyword, SourceId, Span, Token, TokenKind};
 use std::collections::HashMap;
 
@@ -1343,6 +1345,8 @@ impl<'a> Parser<'a> {
                 constructor: false,
                 destructor: false,
                 reimplement: false,
+                pre: None,
+                post: None,
                 declarations,
                 actions,
                 handler,
@@ -1530,6 +1534,7 @@ impl<'a> Parser<'a> {
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
         let (constructor, destructor, reimplement) = self.parse_component_attributes();
+        let (pre, post) = self.parse_proc_conditions()?;
 
         self.expect_semicolon()?;
         let declarations = self.parse_declarations(false, false)?;
@@ -1560,6 +1565,8 @@ impl<'a> Parser<'a> {
             constructor,
             destructor,
             reimplement,
+            pre,
+            post,
             declarations,
             actions,
             handler,
@@ -1598,6 +1605,26 @@ impl<'a> Parser<'a> {
             reimplement,
             span: Span::new(self.source, start.start, end.end),
         })
+    }
+
+    fn parse_proc_conditions(&mut self) -> Result<ProcedureConditions, Error> {
+        let mut pre = None;
+        let mut post = None;
+        loop {
+            let slot = if self.at_keyword(Keyword::Pre) {
+                &mut pre
+            } else if self.at_keyword(Keyword::Post) {
+                &mut post
+            } else {
+                break;
+            };
+            self.advance();
+            self.expect_lparen()?;
+            let condition = self.parse_expr()?;
+            self.expect_rparen()?;
+            *slot = Some(Box::new(condition));
+        }
+        Ok((pre, post))
     }
 
     fn parse_formal_params(&mut self) -> Result<Vec<Param>, Error> {

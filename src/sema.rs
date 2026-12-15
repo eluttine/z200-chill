@@ -1512,6 +1512,19 @@ impl Checker {
 
         let result_type = setup?;
 
+        for (label, condition) in [("PRE", &proc_def.pre), ("POST", &proc_def.post)] {
+            if let Some(condition) = condition {
+                let ty = self.check_expr(condition)?;
+                if ty != Type::Bool {
+                    return Err(Error::coded(
+                        "E0404",
+                        condition.span(),
+                        format!("{label} condition must be BOOL, found {}", ty.describe()),
+                    ));
+                }
+            }
+        }
+
         self.push_exception_set();
         self.results.push(result_type);
         let body = self.check_actions(&proc_def.actions);

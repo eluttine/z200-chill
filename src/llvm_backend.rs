@@ -70,6 +70,7 @@ struct Generator<'a> {
     int_kinds: HashMap<String, crate::types::IntKind>,
     range_bounds: HashMap<String, (i64, i64)>,
     checked_ints: HashSet<(String, i64, i64)>,
+    procedure_post: Option<Node>,
     result_kind: Option<crate::types::IntKind>,
 }
 
@@ -1048,6 +1049,7 @@ pub fn generate(
                     int_kinds: HashMap::new(),
                     range_bounds: HashMap::new(),
                     checked_ints: HashSet::new(),
+                    procedure_post: None,
                     result_kind: None,
                 };
                 let function = generator.procedure(proc_def, module)?;
@@ -1124,6 +1126,7 @@ pub fn generate(
                 int_kinds: HashMap::new(),
                 range_bounds: HashMap::new(),
                 checked_ints: HashSet::new(),
+                procedure_post: None,
                 result_kind: None,
             };
             let function = generator.moreta_method(id, proc_def, name)?;
@@ -1187,6 +1190,7 @@ pub fn generate(
             int_kinds: HashMap::new(),
             range_bounds: HashMap::new(),
             checked_ints: HashSet::new(),
+            procedure_post: None,
             result_kind: None,
         };
         let function = generator.process_function(*module, process, &sig)?;
@@ -1278,6 +1282,7 @@ pub fn generate(
             int_kinds: HashMap::new(),
             range_bounds: HashMap::new(),
             checked_ints: HashSet::new(),
+            procedure_post: None,
             result_kind: None,
         };
         let run = generator.module_run(module)?;
@@ -3552,15 +3557,25 @@ impl<'a> Generator<'a> {
                 .insert(param.name.clone(), Local::new(symbol, *ty));
         }
         self.locals(&proc_def.declarations)?;
+        let conditions = self.lowered.proc_conditions.get(&proc_def.span).cloned();
+        if let Some(pre) = conditions
+            .as_ref()
+            .and_then(|conditions| conditions.pre.clone())
+        {
+            self.check_condition(&pre, "PREFAIL", "precondition failed")?;
+        }
+        self.procedure_post = conditions.and_then(|conditions| conditions.post);
         if proc_def.handler.is_some() {
             self.handled(proc_def.span, body.as_slice())?;
         } else {
             self.stmts(body.as_slice())?;
         }
         if !self.terminated {
+            self.check_procedure_post()?;
             self.cleanup_run(&cleanup);
             self.br(&self.return_label.clone());
         }
+        self.procedure_post = None;
         self.scope_cleanup.clear();
         self.line(&format!("{}:", self.return_label));
         self.restore_entry_handler();
@@ -7858,6 +7873,37 @@ impl<'a> Generator<'a> {
         self.inst("unreachable");
         self.terminated = true;
         self.start_block(&ok);
+    }
+
+    fn check_condition(
+        &mut self,
+        condition: &Node,
+        code: &str,
+        message: &str,
+    ) -> Result<(), String> {
+        let value = self.expr(condition)?;
+        let ok = self.new_label("cond_ok");
+        let fail = self.new_label("cond_fail");
+        self.inst(&format!(
+            "br i1 {}, label %{}, label %{}",
+            value.repr, ok, fail
+        ));
+        self.terminated = true;
+        self.start_block(&fail);
+        let code = self.string_constant(code);
+        let message = self.string_constant(message);
+        self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+        self.inst("unreachable");
+        self.terminated = true;
+        self.start_block(&ok);
+        Ok(())
+    }
+
+    fn check_procedure_post(&mut self) -> Result<(), String> {
+        if let Some(post) = self.procedure_post.clone() {
+            self.check_condition(&post, "POSTFAIL", "postcondition failed")?;
+        }
+        Ok(())
     }
 
     fn cleanup_mark(&mut self) -> String {

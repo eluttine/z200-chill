@@ -68,23 +68,20 @@ supported subset.
 
 `ALLOCATEFAIL`, `ASSERTFAIL`, `ASSOCIATEFAIL`, `CONNECTFAIL`, `CREATEFAIL`,
 `DELAYFAIL`, `DELETEFAIL`, `EMPTY`, `INVFAIL`, `NOTASSOCIATED`, `NOTCONNECTED`,
-`OVERFLOW`, `RANGEFAIL`, `READFAIL`, `SENDFAIL`, `SPACEFAIL`, `TEXTFAIL`,
-`TIMERFAIL`, `WRITEFAIL`
+`OVERFLOW`, `POSTFAIL`, `PREFAIL`, `RANGEFAIL`, `READFAIL`, `SENDFAIL`,
+`SPACEFAIL`, `TEXTFAIL`, `TIMERFAIL`, `WRITEFAIL`
 
 ### Missing
 
 | Exception | Area |
 | --- | --- |
 | `MODIFYFAIL` | Association modification |
-| `POSTFAIL` | Shared-variable post action |
-| `PREFAIL` | Shared-variable pre action |
 | `TAGFAIL` | Tag/value mismatch for variant/dynamic modes |
 | `THIS_FAIL` | `THIS` misuse |
 | `UNDERFLOW` | Arithmetic underflow |
 
-Some of these belong to features not implemented in the subset (shared-variable
-pre/post actions, full timer supervision, variant modes); the rest are missing
-runtime paths. `UNDERFLOW` applies to cross-real-mode conversions, which cannot
+Some of these belong to features not implemented in the subset (variant modes,
+full association modification); the rest are missing runtime paths. `UNDERFLOW` applies to cross-real-mode conversions, which cannot
 occur with the single implementation-defined `FLOAT` mode.
 
 ## Related implementation options (section 13)

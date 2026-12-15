@@ -736,6 +736,13 @@ impl BodyTable {
 pub struct Lowered {
     pub exprs: ExprTable,
     pub bodies: BodyTable,
+    pub proc_conditions: HashMap<Span, ProcConditions>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProcConditions {
+    pub pre: Option<Node>,
+    pub post: Option<Node>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -777,6 +784,7 @@ pub fn lower(program: &Program, check: &CheckResult) -> Result<Lowered, Error> {
         check,
         exprs: ExprTable::default(),
         bodies: BodyTable::default(),
+        proc_conditions: HashMap::new(),
     };
 
     for module in &program.modules {
@@ -799,6 +807,7 @@ pub fn lower(program: &Program, check: &CheckResult) -> Result<Lowered, Error> {
     Ok(Lowered {
         exprs: lowerer.exprs,
         bodies: lowerer.bodies,
+        proc_conditions: lowerer.proc_conditions,
     })
 }
 
@@ -806,6 +815,7 @@ struct Lowerer<'a> {
     check: &'a CheckResult,
     exprs: ExprTable,
     bodies: BodyTable,
+    proc_conditions: HashMap<Span, ProcConditions>,
 }
 
 impl Lowerer<'_> {
@@ -852,6 +862,18 @@ impl Lowerer<'_> {
                     self.lower_declarations(&proc_def.declarations)?;
                     let actions = self.lower_actions(&proc_def.actions)?;
                     self.bodies.insert(proc_def.span, actions);
+                    let pre = proc_def
+                        .pre
+                        .as_ref()
+                        .map(|condition| self.lower_expr(condition))
+                        .transpose()?;
+                    let post = proc_def
+                        .post
+                        .as_ref()
+                        .map(|condition| self.lower_expr(condition))
+                        .transpose()?;
+                    self.proc_conditions
+                        .insert(proc_def.span, ProcConditions { pre, post });
                     if let Some(handler) = &proc_def.handler {
                         let handler = self.lower_handler(handler)?;
                         self.bodies.insert_handler(proc_def.span, handler);

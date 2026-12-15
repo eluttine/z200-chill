@@ -65,6 +65,7 @@ are noted where they matter.
 - Procedures and calls:
   - `IN`, `OUT`, `INOUT`, `LOC`,
   - `RETURNS`, `RESULT`, `RETURN`,
+  - `PRE`/`POST` assertions (`PREFAIL`/`POSTFAIL`),
   - recursion,
   - static exception-flow checks.
 - Modules and packages:

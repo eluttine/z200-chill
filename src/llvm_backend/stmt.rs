@@ -559,6 +559,7 @@ impl<'a> Generator<'a> {
                         }
                     }
                 }
+                self.check_procedure_post()?;
                 if let Some(mark) = self.function_cleanup.clone() {
                     self.cleanup_run(&mark);
                 }
