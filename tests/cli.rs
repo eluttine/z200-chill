@@ -8663,6 +8663,38 @@ END M;
 }
 
 #[test]
+fn c_backend_predefined_size_and_bounds() {
+    let package = Package::new(
+        "z200c-c-size-bounds",
+        "csizes",
+        r#"
+M: MODULE
+  NEWMODE Point = STRUCT (x INT, y INT);
+  DCL values ARRAY (2:5) INT;
+  DCL cell Point;
+  DCL s CHARS(10) VARYING;
+  ASSERT SIZE(INT) = 8;
+  ASSERT SIZE(values) = 32;
+  ASSERT SIZE(cell) = 16;
+  ASSERT SIZE(s) = 8;
+  ASSERT UPPER(values) = 5;
+  ASSERT LOWER(values) = 2;
+  ASSERT UPPER(s) = 10;
+  ASSERT LOWER(s) = 1;
+  ASSERT UPPER(RANGE (2:7)) = 7;
+  ASSERT LOWER(RANGE (2:7)) = 2;
+  ASSERT LENGTH(CHARS(10)) = 10;
+  WRITELINE("c size bounds ok");
+END M;
+"#,
+    );
+    assert_success(&package.compile_backend("c"));
+    let run = package.run_default();
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "c size bounds ok\n");
+}
+
+#[test]
 fn llvm_compiles_scalar_core() {
     skip_without_llvm!();
     let dir = TempDir::new("z200c-llvm-scalar");

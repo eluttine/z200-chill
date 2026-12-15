@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- C backend support for `SIZE`, `UPPER`, `LOWER`, and mode/string `LENGTH`.
+
 ## 1.15.0
 
 Release focus: complete predefined names, time supervision, and procedure
