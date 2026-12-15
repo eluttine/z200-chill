@@ -14,6 +14,8 @@
   a supervision.
 - `INTTIME` action decomposing TIME values into Gregorian components.
 - Procedure `PRE`/`POST` conditions with `PREFAIL`/`POSTFAIL`.
+- C backend support for `ABS`, `PRED`, `SUCC`, `NUM`, and floating-point math
+  routines.
 - Declared `TIME`/`DURATION` locations in the LLVM backend.
 
 ## 1.14.0

@@ -104,7 +104,7 @@ subset, not that it is standards-complete.
 | 6.17 | Delay case action | ✅ | ✅ | ✅ | ❌ | |
 | 6.18 | Send action | ✅ | ✅ | ✅ | ❌ | Signals and buffers |
 | 6.19 | Receive case action | ✅ | ✅ | ✅ | ❌ | `RECEIVE CASE`, `RECEIVE CASE SET` |
-| 6.20 | CHILL built-in routine calls | ✅ | ✅ | ✅ | 🟡 | All Appendix III.2 routines implemented in interpreter/LLVM; see [z200-predefined.md](z200-predefined.md); C backend still partial and association/file attributes remain simplified |
+| 6.20 | CHILL built-in routine calls | ✅ | ✅ | ✅ | 🟡 | All Appendix III.2 routines in interpreter/LLVM; C backend supports scalar value/math routines; association/file attributes remain simplified |
 
 ## 7. Input and output
 

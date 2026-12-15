@@ -230,6 +230,14 @@ int64_t z_sub(int64_t a, int64_t b);
 int64_t z_mul(int64_t a, int64_t b);
 int64_t z_neg(int64_t a);
 int64_t z_check_int(int64_t value, int64_t low, int64_t high);
+
+static inline int64_t z_abs_check(int64_t value, int64_t low, int64_t high) {
+    if (value == INT64_MIN) {
+        z_fail("OVERFLOW", "ABS overflow");
+    }
+    int64_t result = value < 0 ? -value : value;
+    return z_check_int(result, low, high);
+}
 int64_t z_check_range(int64_t value, int64_t low, int64_t high);
 void *z_check_ref(const void *pointer);
 void z_check_bounded_string(const char *value, int64_t length, int wide, int varying);

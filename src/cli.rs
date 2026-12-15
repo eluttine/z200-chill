@@ -225,6 +225,7 @@ fn compile_impl(target: &Path, requested_backend: Option<Backend>) -> Result<Pat
         .arg(&binary)
         .arg(&c_path)
         .arg(&runtime_lib)
+        .arg("-lm")
         .output()
         .map_err(|error| format!("error[E0600]: cannot run C compiler `{compiler}`: {error}"))?;
     if !output.status.success() {

@@ -17,6 +17,7 @@ This branch accumulates changes before the next release.
   active.
 - `INTTIME` action and declared `TIME`/`DURATION` locations in LLVM.
 - Procedure `PRE`/`POST` conditions raising `PREFAIL`/`POSTFAIL`.
+- C backend scalar value and math predefined routines.
 
 ## Accumulating
 
