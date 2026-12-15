@@ -4,7 +4,8 @@
 
 ### Added
 
-- C backend support for `SIZE`, `UPPER`, `LOWER`, and mode/string `LENGTH`.
+- C backend support for `SIZE`, `UPPER`, `LOWER`, `EOLN`, and mode/string
+  `LENGTH`.
 
 ## 1.15.0
 

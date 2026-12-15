@@ -8673,6 +8673,7 @@ M: MODULE
   DCL values ARRAY (2:5) INT;
   DCL cell Point;
   DCL s CHARS(10) VARYING;
+  DCL t TEXT(20) INIT := "abc";
   ASSERT SIZE(INT) = 8;
   ASSERT SIZE(values) = 32;
   ASSERT SIZE(cell) = 16;
@@ -8684,6 +8685,9 @@ M: MODULE
   ASSERT UPPER(RANGE (2:7)) = 7;
   ASSERT LOWER(RANGE (2:7)) = 2;
   ASSERT LENGTH(CHARS(10)) = 10;
+  ASSERT NOT EOLN(t);
+  SETTEXTINDEX(t, 3);
+  ASSERT EOLN(t);
   WRITELINE("c size bounds ok");
 END M;
 "#,

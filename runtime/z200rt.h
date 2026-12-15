@@ -231,6 +231,10 @@ int64_t z_mul(int64_t a, int64_t b);
 int64_t z_neg(int64_t a);
 int64_t z_check_int(int64_t value, int64_t low, int64_t high);
 
+static inline int z_text_eoln(ZText value) {
+    return value.index == (int64_t)value.len;
+}
+
 static inline int64_t z_ps_card(ZPowerSet value) {
     return (int64_t)value.len;
 }

@@ -4043,6 +4043,13 @@ impl Generator<'_> {
                     self.kind_bounds(kind, upper)
                 }
             }
+            Builtin::Eoln => {
+                let (code, kind) = arg(self, 0)?;
+                match kind {
+                    Kind::Text { .. } => Ok((format!("z_text_eoln({code})"), Kind::Bool)),
+                    _ => Err("native backend: EOLN requires a text location".to_owned()),
+                }
+            }
             Builtin::Math(op) => {
                 let (code, kind) = arg(self, 0)?;
                 if kind != Kind::Float {

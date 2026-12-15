@@ -8,8 +8,8 @@ This branch accumulates changes before the next release.
 
 ## Completed
 
-- C backend `SIZE`, `UPPER`, `LOWER`, and mode/string `LENGTH`, using semantic
-  types for layout and bounds.
+- C backend `SIZE`, `UPPER`, `LOWER`, `EOLN`, and mode/string `LENGTH`, using
+  semantic types for layout and bounds.
 - C backend regression for size/bounds routines.
 
 ## Accumulating
