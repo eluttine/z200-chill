@@ -2583,6 +2583,16 @@ impl Generator<'_> {
                         "native backend: `//=` requires a character-string target".to_owned()
                     )
                 }
+                AssignOp::Or
+                | AssignOp::Xor
+                | AssignOp::And
+                | AssignOp::Mod
+                | AssignOp::Rem
+                | AssignOp::Pow => {
+                    return Err(
+                        "native backend: this compound assignment is not supported yet".to_owned(),
+                    )
+                }
             };
             if let Some((low, high)) = range {
                 result = format!("z_check_range({result}, {low}, {high})");
@@ -2639,7 +2649,14 @@ impl Generator<'_> {
                     };
                     self.temporary(&format!("{function}({target_code}, {code})"), target_kind)?
                 }
-                AssignOp::Div | AssignOp::Concat => {
+                AssignOp::Div
+                | AssignOp::Concat
+                | AssignOp::Or
+                | AssignOp::Xor
+                | AssignOp::And
+                | AssignOp::Mod
+                | AssignOp::Rem
+                | AssignOp::Pow => {
                     return Err(
                         "native backend: this powerset compound assignment is not supported"
                             .to_owned(),
@@ -2649,12 +2666,29 @@ impl Generator<'_> {
             self.copy_kind(out, &target_code, &value, target_kind)?;
             return Ok(());
         }
+        if matches!(
+            op,
+            AssignOp::Or
+                | AssignOp::Xor
+                | AssignOp::And
+                | AssignOp::Mod
+                | AssignOp::Rem
+                | AssignOp::Pow
+        ) {
+            return Err("native backend: this compound assignment is not supported yet".to_owned());
+        }
         let operator = match op {
             AssignOp::Assign => "=",
             AssignOp::Add => "+=",
             AssignOp::Sub => "-=",
             AssignOp::Mul => "*=",
             AssignOp::Div => "/=",
+            AssignOp::Or
+            | AssignOp::Xor
+            | AssignOp::And
+            | AssignOp::Mod
+            | AssignOp::Rem
+            | AssignOp::Pow => unreachable!(),
             AssignOp::Concat => {
                 let string_target = match target {
                     Expr::Name { name, .. } => self
@@ -3640,6 +3674,274 @@ impl Generator<'_> {
         Ok((value, Kind::PowerSet(member)))
     }
 
+    fn type_align(&self, ty: Type) -> Option<u64> {
+        match ty {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => Some(8),
+            Type::Float
+            | Type::Duration
+            | Type::Time
+            | Type::Instance
+            | Type::String
+            | Type::BoundedString { .. }
+            | Type::WString
+            | Type::WBoundedString { .. }
+            | Type::Bits
+            | Type::BoundedBits { .. }
+            | Type::Ref(_)
+            | Type::Ptr
+            | Type::Row(_)
+            | Type::Null
+            | Type::Set(_)
+            | Type::Text { .. }
+            | Type::Event { .. }
+            | Type::Buffer { .. }
+            | Type::Association
+            | Type::Access(_)
+            | Type::PowerSet(_)
+            | Type::DynamicArray { .. } => Some(8),
+            Type::Bool => Some(1),
+            Type::Char | Type::WChar => Some(4),
+            Type::Struct(id) => self
+                .struct_layout(self.modes.get(id).fields.iter().map(|field| field.ty))
+                .map(|(_, align)| align),
+            Type::Moreta(id) => self
+                .struct_layout(self.modes.get_moreta(id).components.iter().filter_map(
+                    |component| match component {
+                        crate::modes::MoretaComponent::Var { ty, .. } => Some(*ty),
+                        _ => None,
+                    },
+                ))
+                .map(|(_, align)| align),
+            Type::Array(array) => self.type_align(array.element.ty()),
+            Type::MultiArray(array) => self.type_align(array.element.ty()),
+            Type::ArrayTuple => None,
+        }
+    }
+
+    fn struct_layout(&self, fields: impl Iterator<Item = Type>) -> Option<(u64, u64)> {
+        let mut offset = 0u64;
+        let mut max_align = 1u64;
+        for field in fields {
+            let size = self.type_size(field)?;
+            let align = self.type_align(field)?;
+            offset = offset.div_ceil(align) * align;
+            offset += size;
+            max_align = max_align.max(align);
+        }
+        let total = offset.div_ceil(max_align) * max_align;
+        Some((total, max_align))
+    }
+
+    fn type_size(&self, ty: Type) -> Option<u64> {
+        match ty {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => Some(8),
+            Type::Float | Type::Duration | Type::Time | Type::Instance => Some(8),
+            Type::Bool => Some(1),
+            Type::Char | Type::WChar => Some(4),
+            Type::String
+            | Type::BoundedString { .. }
+            | Type::WString
+            | Type::WBoundedString { .. }
+            | Type::Bits
+            | Type::BoundedBits { .. }
+            | Type::Ref(_)
+            | Type::Ptr
+            | Type::Row(_)
+            | Type::Null
+            | Type::Set(_) => Some(8),
+            Type::Text { .. } => Some(88),
+            Type::Event { .. } => Some(24),
+            Type::Buffer { .. } => Some(48),
+            Type::Association => Some(24),
+            Type::Access(_) => Some(48),
+            Type::PowerSet(_) => Some(16),
+            Type::DynamicArray { .. } => Some(24),
+            Type::Struct(id) => self
+                .struct_layout(self.modes.get(id).fields.iter().map(|field| field.ty))
+                .map(|(size, _)| size),
+            Type::Moreta(id) => self
+                .struct_layout(self.modes.get_moreta(id).components.iter().filter_map(
+                    |component| match component {
+                        crate::modes::MoretaComponent::Var { ty, .. } => Some(*ty),
+                        _ => None,
+                    },
+                ))
+                .map(|(size, _)| size),
+            Type::Array(array) => {
+                let element = self.type_size(array.element.ty())?;
+                let length = u64::try_from(array.high - array.low + 1).ok()?;
+                element.checked_mul(length)
+            }
+            Type::MultiArray(array) => {
+                let element = self.type_size(array.element.ty())?;
+                let length = u64::try_from(array.total_len()).ok()?;
+                element.checked_mul(length)
+            }
+            Type::ArrayTuple => None,
+        }
+    }
+
+    fn scalar_kind_to_type(kind: ScalarKind) -> Option<Type> {
+        Some(match kind {
+            ScalarKind::Int(kind) => Type::Int(kind),
+            ScalarKind::Float => Type::Float,
+            ScalarKind::Bool => Type::Bool,
+            ScalarKind::Char => Type::Char,
+            ScalarKind::String => Type::String,
+            ScalarKind::Struct(id) => Type::Struct(id),
+            ScalarKind::PowerSet(member) => Type::PowerSet(types::PowerSetType { member }),
+            ScalarKind::Association => Type::Association,
+            ScalarKind::Access { indexed, low, high } => Type::Access(types::AccessType {
+                indexed,
+                index: indexed.then_some(types::ArrayDimension { low, high }),
+                wide: false,
+            }),
+            ScalarKind::Text {
+                length,
+                indexed,
+                low,
+                high,
+            } => Type::Text {
+                length,
+                wide: false,
+                indexed,
+                index: indexed.then_some(types::ArrayDimension { low, high }),
+            },
+        })
+    }
+
+    fn kind_size(&self, kind: Kind) -> Option<u64> {
+        match kind {
+            Kind::Int(_) => Some(8),
+            Kind::Float => Some(8),
+            Kind::Bool => Some(1),
+            Kind::Char => Some(4),
+            Kind::String => Some(8),
+            Kind::Array { element, total, .. } => {
+                Some(self.type_size(Self::scalar_kind_to_type(element)?)? * total as u64)
+            }
+            Kind::Ref(_) | Kind::RefArray { .. } => Some(8),
+            Kind::DynamicArray { .. } => Some(24),
+            Kind::Struct(id) => self.type_size(Type::Struct(id)),
+            Kind::PowerSet(_) => Some(16),
+            Kind::Text { .. } => Some(88),
+            Kind::Association => Some(24),
+            Kind::Access { .. } => Some(48),
+            Kind::Null => Some(8),
+        }
+    }
+
+    fn type_bounds(&self, ty: Type, upper: bool) -> Result<(String, Kind), String> {
+        match ty {
+            Type::Int(kind) => {
+                let (low, high) = types::int_bounds(kind, self.profile)
+                    .ok_or_else(|| "native backend: missing integer bounds".to_owned())?;
+                Ok((
+                    (if upper { high } else { low }).to_string(),
+                    Kind::Int(kind),
+                ))
+            }
+            Type::Range { low, high } => Ok((
+                (if upper { high } else { low }).to_string(),
+                Kind::Int(IntKind::Int),
+            )),
+            Type::IntLiteral => {
+                let (low, high) = types::int_bounds(IntKind::Long, self.profile)
+                    .ok_or_else(|| "native backend: missing integer bounds".to_owned())?;
+                Ok((
+                    (if upper { high } else { low }).to_string(),
+                    Kind::Int(IntKind::Long),
+                ))
+            }
+            Type::Float => Ok((
+                format!("{:.17e}", if upper { f64::MAX } else { f64::MIN }),
+                Kind::Float,
+            )),
+            Type::Char => Ok(((if upper { 1_114_111 } else { 0 }).to_string(), Kind::Char)),
+            Type::WChar => Ok(((if upper { 65_535 } else { 0 }).to_string(), Kind::Char)),
+            Type::Bool => Ok(((if upper { 1 } else { 0 }).to_string(), Kind::Bool)),
+            Type::BoundedString { length, .. } | Type::WBoundedString { length, .. } => Ok((
+                (if upper { length as i128 } else { 1 }).to_string(),
+                Kind::Int(IntKind::Int),
+            )),
+            Type::Array(array) => Ok((
+                (if upper { array.high } else { array.low }).to_string(),
+                Kind::Int(IntKind::Int),
+            )),
+            Type::MultiArray(array) => {
+                let dim = array.dimensions()[0];
+                Ok((
+                    (if upper { dim.high } else { dim.low }).to_string(),
+                    Kind::Int(IntKind::Int),
+                ))
+            }
+            Type::Text {
+                indexed: true,
+                index: Some(dim),
+                ..
+            } => Ok((
+                (if upper { dim.high } else { dim.low }).to_string(),
+                Kind::Int(IntKind::Int),
+            )),
+            Type::Access(types::AccessType {
+                indexed: true,
+                index: Some(dim),
+                ..
+            }) => Ok((
+                (if upper { dim.high } else { dim.low }).to_string(),
+                Kind::Int(IntKind::Int),
+            )),
+            other => Err(format!(
+                "native backend: UPPER/LOWER does not support {}",
+                other.describe()
+            )),
+        }
+    }
+
+    fn kind_bounds(&self, kind: Kind, upper: bool) -> Result<(String, Kind), String> {
+        match kind {
+            Kind::Int(kind) => {
+                let (low, high) = types::int_bounds(kind, self.profile)
+                    .ok_or_else(|| "native backend: missing integer bounds".to_owned())?;
+                Ok((
+                    (if upper { high } else { low }).to_string(),
+                    Kind::Int(kind),
+                ))
+            }
+            Kind::Float => Ok((
+                format!("{:.17e}", if upper { f64::MAX } else { f64::MIN }),
+                Kind::Float,
+            )),
+            Kind::Char => Ok(((if upper { 1_114_111 } else { 0 }).to_string(), Kind::Char)),
+            Kind::Bool => Ok(((if upper { 1 } else { 0 }).to_string(), Kind::Bool)),
+            Kind::Array { dims, rank, .. } if rank > 0 => {
+                let dim = dims[0];
+                Ok((
+                    (if upper { dim.high } else { dim.low }).to_string(),
+                    Kind::Int(IntKind::Int),
+                ))
+            }
+            Kind::Text {
+                indexed: true,
+                low,
+                high,
+                ..
+            }
+            | Kind::Access {
+                indexed: true,
+                low,
+                high,
+            } => Ok((
+                (if upper { high } else { low }).to_string(),
+                Kind::Int(IntKind::Int),
+            )),
+            other => Err(format!(
+                "native backend: UPPER/LOWER does not support {:?}",
+                other
+            )),
+        }
+    }
+
     fn emit_builtin_expr(
         &mut self,
         builtin: crate::builtins::Builtin,
@@ -3722,13 +4024,64 @@ impl Generator<'_> {
                 Ok((expression, result_kind))
             }
             Builtin::Length => {
+                if let Some(ApplyResolution::Mode(ty)) = self.check.resolutions.get(&args[0].span())
+                {
+                    return match ty {
+                        Type::BoundedString { length, .. }
+                        | Type::WBoundedString { length, .. } => {
+                            Ok((length.to_string(), Kind::Int(IntKind::Int)))
+                        }
+                        Type::Text { length, .. } => {
+                            Ok((length.to_string(), Kind::Int(IntKind::Int)))
+                        }
+                        Type::Event { length } => {
+                            Ok((length.unwrap_or(0).to_string(), Kind::Int(IntKind::Int)))
+                        }
+                        Type::Buffer { length, .. } => {
+                            Ok((length.unwrap_or(1).to_string(), Kind::Int(IntKind::Int)))
+                        }
+                        other => Err(format!(
+                            "native backend: LENGTH does not support mode {}",
+                            other.describe()
+                        )),
+                    };
+                }
                 let (code, kind) = arg(self, 0)?;
                 match kind {
                     Kind::String => Ok((
                         format!("((int64_t)strlen(({code})))"),
                         Kind::Int(IntKind::Int),
                     )),
-                    _ => Err("native backend: LENGTH currently supports strings only".to_owned()),
+                    Kind::Text { .. } => {
+                        Ok((format!("((int64_t)({code}).len)"), Kind::Int(IntKind::Int)))
+                    }
+                    _ => Err("native backend: LENGTH requires a string or text value".to_owned()),
+                }
+            }
+            Builtin::Size => {
+                let size = if let Some(ty) = self.check.types.get(&args[0].span()).copied() {
+                    self.type_size(ty)
+                } else {
+                    let (_, kind) = arg(self, 0)?;
+                    self.kind_size(kind)
+                }
+                .ok_or_else(|| "native backend: SIZE is not supported for this mode".to_owned())?;
+                Ok((size.to_string(), Kind::Int(IntKind::Int)))
+            }
+            Builtin::Upper | Builtin::Lower => {
+                let upper = builtin == Builtin::Upper;
+                if let Some(ty) = self.check.types.get(&args[0].span()).copied() {
+                    self.type_bounds(ty, upper)
+                } else {
+                    let (_, kind) = arg(self, 0)?;
+                    self.kind_bounds(kind, upper)
+                }
+            }
+            Builtin::Eoln => {
+                let (code, kind) = arg(self, 0)?;
+                match kind {
+                    Kind::Text { .. } => Ok((format!("z_text_eoln({code})"), Kind::Bool)),
+                    _ => Err("native backend: EOLN requires a text location".to_owned()),
                 }
             }
             Builtin::Math(op) => {

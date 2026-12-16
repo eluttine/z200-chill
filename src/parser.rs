@@ -1314,6 +1314,8 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
+        let (_constructor, _destructor, _reimplement) = self.parse_component_attributes();
+        let (pre, post) = self.parse_proc_conditions()?;
         self.expect_semicolon()?;
         let declarations = self.parse_declarations(false, false)?;
         let actions = self.parse_actions_until(&[Keyword::End])?;
@@ -1345,8 +1347,8 @@ impl<'a> Parser<'a> {
                 constructor: false,
                 destructor: false,
                 reimplement: false,
-                pre: None,
-                post: None,
+                pre,
+                post,
                 declarations,
                 actions,
                 handler,
@@ -2271,6 +2273,7 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Keyword(Keyword::Return)) => self.parse_return(),
             Some(TokenKind::Keyword(Keyword::Result)) => self.parse_result(),
             Some(TokenKind::Keyword(Keyword::Exit)) => self.parse_exit(),
+            Some(TokenKind::Keyword(Keyword::Goto)) => self.parse_goto(),
             Some(TokenKind::Keyword(Keyword::Cause)) => self.parse_cause(),
             Some(TokenKind::Keyword(Keyword::If)) => self.parse_if(),
             Some(TokenKind::Keyword(Keyword::Case)) => self.parse_case(),
@@ -2717,6 +2720,17 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_goto(&mut self) -> Result<Action, Error> {
+        let start = self.current_span();
+        self.expect_keyword(Keyword::Goto)?;
+        let (label, _) = self.expect_identifier()?;
+        let end = self.expect_semicolon()?;
+        Ok(Action::Goto {
+            label,
+            span: Span::new(self.source, start.start, end.end),
+        })
+    }
+
     fn parse_exit(&mut self) -> Result<Action, Error> {
         let start = self.current_span();
         self.expect_keyword(Keyword::Exit)?;
@@ -3022,6 +3036,29 @@ impl<'a> Parser<'a> {
     fn parse_expression_action(&mut self) -> Result<Action, Error> {
         let target = self.parse_expr()?;
 
+        if self.at_comma() {
+            let start = target.span().start;
+            let mut targets = vec![target];
+            while self.at_comma() {
+                self.advance();
+                targets.push(self.parse_expr()?);
+            }
+            if self.assignment_operator() != Some(AssignOp::Assign) {
+                return Err(self.error_here_code("E0201", "multiple assignment requires `:=`"));
+            }
+            self.advance();
+            let value = self.parse_expr()?;
+            let span = Span::new(self.source, start, value.span().end);
+            return self.finish_action(
+                Action::AssignMany {
+                    targets,
+                    value,
+                    span,
+                },
+                span,
+            );
+        }
+
         if let Some(op) = self.assignment_operator() {
             let start = target.span().start;
             self.advance();
@@ -3052,6 +3089,12 @@ impl<'a> Parser<'a> {
             TokenKind::StarAssign => Some(AssignOp::Mul),
             TokenKind::SlashAssign => Some(AssignOp::Div),
             TokenKind::ConcatAssign => Some(AssignOp::Concat),
+            TokenKind::OrAssign => Some(AssignOp::Or),
+            TokenKind::XorAssign => Some(AssignOp::Xor),
+            TokenKind::AndAssign => Some(AssignOp::And),
+            TokenKind::ModAssign => Some(AssignOp::Mod),
+            TokenKind::RemAssign => Some(AssignOp::Rem),
+            TokenKind::PowAssign => Some(AssignOp::Pow),
             _ => None,
         }
     }

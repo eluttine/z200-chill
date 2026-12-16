@@ -59,9 +59,12 @@ are noted where they matter.
   modes, `EOLN`, `WAIT`, `EXPIRED`, `INTTIME`, named and inline mode arguments
   for `SIZE`/`UPPER`/`LOWER`/`LENGTH`, and floating-point math predefined
   routines.
-- Assignments, including compound assignment and array/slice/field targets.
+- Assignments, including multiple assignment (`a, b := value`), all standard
+  compound assignment operators (`:=`, `+:=`, `-:=`, `*:=`, `/:=`, `//:=`,
+  `OR:=`, `XOR:=`, `AND:=`, `MOD:=`, `REM:=`, `**:=`), and array/slice/field
+  targets.
 - Control flow: `IF`, `CASE`, `DO WHILE`, `DO FOR`, `DO FOR EVER`, `EXIT`,
-  `BEGIN`, labelled actions.
+  `GOTO` (interpreter and LLVM same-scope), `BEGIN`, labelled actions.
 - Procedures and calls:
   - `IN`, `OUT`, `INOUT`, `LOC`,
   - `RETURNS`, `RESULT`, `RETURN`,
@@ -116,8 +119,13 @@ practical.
 ### C backend
 
 The C backend intentionally implements a **sequential native subset**. It does not
-implement moreta objects or concurrency. It is the explicit portable fallback via
-`--backend=c`; LLVM is the default as of 1.0.
+implement moreta objects, concurrency, or timing supervision, and its predefined-call
+coverage is partial. It is the explicit portable fallback via `--backend=c`; LLVM is
+the default as of 1.0.
+
+As of 1.16 the C backend is frozen as maintenance-only: the supported subset is
+tracked by `tests/native_run_ok.txt` and the `native_run_ok_fixture_gate` test. See
+[backend.md](backend.md) for the freeze policy and revisit plan.
 
 ### LLVM backend
 

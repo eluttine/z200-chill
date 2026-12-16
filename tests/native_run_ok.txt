@@ -1,16 +1,20 @@
-# Interpreters fixtures that must also pass through the native C backend.
+# Interpreter fixtures that must also pass through the native C backend.
 # Keep this list sequential/static. Add fixtures here only after they pass
-# unchanged through `z200c compile`.
+# unchanged through `z200c compile --backend=c`.
+# This list is the frozen C-backend supported subset (see docs/backend.md).
 access_attributes
 access_reference_transfer
 array_slices
 array_slices_dynamic
 arrays
 arrays_of_structures
+association_attributes
 association_indexed
+association_modify_parameters
 associations
 case_multiple_selectors
 case_non_integer
+compiler_directives
 context_visibility
 control_flow_continuation
 exceptions
@@ -28,10 +32,23 @@ multidimensional_literals
 multidimensional_slice_assignment
 multidimensional_slices
 powersets
+predefined_dynamic_mode_arguments
+predefined_eoln
+predefined_length
+predefined_math
+predefined_mode_arguments
+predefined_powerset_builtins
+predefined_size_bounds
+predefined_size_layout
+predefined_upper_lower_bounds
+predefined_value_builtins
+ranges
 references_to_arrays
 references_to_fields_and_elements
 set_modes
 spec_region
+struct_literals
+synonyms
 text_connection
 text_format_io
 text_indexed_access

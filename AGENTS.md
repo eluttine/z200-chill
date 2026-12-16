@@ -20,6 +20,7 @@ Prioritize clarity, deterministic behavior, and small, verifiable changes over c
 3. **Fixed integer widths (`SHORT_INT` / `INT` / `LONG_INT`):** Use `16`, `32`, and `64` bits on Linux, enforcing `width(SHORT_INT) <= width(INT) <= width(LONG_INT)`. Widths are a target/toolchain property, not per-package configuration. These mode names follow Z.200's implementation-defined integer mode convention; `INT` is the only integer mode predefined by the standard.
 4. **Incremental, explicit scope:** Support a well-defined CHILL subset first (modes, declarations, expressions, control flow, procedures, modules) before adding full concurrency, timers, or exotic Z.200 features.
 5. **Isolate runtime & target semantics:** Keep CHILL-specific semantics (processes, signals, timers, exceptions, range/overflow checks) in clean runtime helpers and explicit lowering rules rather than ad-hoc hacks.
+6. **C backend is frozen:** `--backend=c` is a maintenance-only sequential fallback. Do not add new language or predefined-routine features there; keep `tests/native_run_ok.txt` as the explicit supported-subset gate and only extend it intentionally. Interpreter and LLVM are the conformance targets.
 
 ## Coding & Contribution Rules for Agents
 - **Stay scoped to the task:** Do not refactor unrelated modules, rename public CLI/manifest fields, or change formatting across untouched files unless requested.

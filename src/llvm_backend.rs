@@ -71,6 +71,8 @@ struct Generator<'a> {
     range_bounds: HashMap<String, (i64, i64)>,
     checked_ints: HashSet<(String, i64, i64)>,
     procedure_post: Option<Node>,
+    goto_depths: HashMap<String, usize>,
+    goto_depth: usize,
     result_kind: Option<crate::types::IntKind>,
 }
 
@@ -1050,6 +1052,8 @@ pub fn generate(
                     range_bounds: HashMap::new(),
                     checked_ints: HashSet::new(),
                     procedure_post: None,
+                    goto_depths: HashMap::new(),
+                    goto_depth: 0,
                     result_kind: None,
                 };
                 let function = generator.procedure(proc_def, module)?;
@@ -1127,6 +1131,8 @@ pub fn generate(
                 range_bounds: HashMap::new(),
                 checked_ints: HashSet::new(),
                 procedure_post: None,
+                goto_depths: HashMap::new(),
+                goto_depth: 0,
                 result_kind: None,
             };
             let function = generator.moreta_method(id, proc_def, name)?;
@@ -1191,6 +1197,8 @@ pub fn generate(
             range_bounds: HashMap::new(),
             checked_ints: HashSet::new(),
             procedure_post: None,
+            goto_depths: HashMap::new(),
+            goto_depth: 0,
             result_kind: None,
         };
         let function = generator.process_function(*module, process, &sig)?;
@@ -1283,6 +1291,8 @@ pub fn generate(
             range_bounds: HashMap::new(),
             checked_ints: HashSet::new(),
             procedure_post: None,
+            goto_depths: HashMap::new(),
+            goto_depth: 0,
             result_kind: None,
         };
         let run = generator.module_run(module)?;
@@ -3159,6 +3169,7 @@ impl<'a> Generator<'a> {
             )
         })?;
         self.register_imported_globals();
+        self.prepare_goto_labels(body.as_slice())?;
         self.prepare_handlers(module.span, body.as_slice())?;
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
@@ -3386,6 +3397,7 @@ impl<'a> Generator<'a> {
                 .insert(param.name.clone(), Local::new(symbol, *ty));
         }
         self.locals(&process.declarations)?;
+        self.prepare_goto_labels(body.as_slice())?;
         if process.handler.is_some() {
             self.handled(process.span, body.as_slice())?;
         } else {
@@ -3565,6 +3577,7 @@ impl<'a> Generator<'a> {
             self.check_condition(&pre, "PREFAIL", "precondition failed")?;
         }
         self.procedure_post = conditions.and_then(|conditions| conditions.post);
+        self.prepare_goto_labels(body.as_slice())?;
         if proc_def.handler.is_some() {
             self.handled(proc_def.span, body.as_slice())?;
         } else {
@@ -3990,7 +4003,11 @@ impl<'a> Generator<'a> {
     fn stmts_with_pump(&mut self, stmts: &[Stmt]) -> Result<(), String> {
         for (index, stmt) in stmts.iter().enumerate() {
             if self.terminated {
-                break;
+                if matches!(stmt, Stmt::Labelled { .. }) {
+                    self.terminated = false;
+                } else {
+                    continue;
+                }
             }
             if index > 0
                 && !matches!(
@@ -4016,7 +4033,11 @@ impl<'a> Generator<'a> {
         let mut first = true;
         for stmt in stmts {
             if self.terminated {
-                break;
+                if matches!(stmt, Stmt::Labelled { .. }) {
+                    self.terminated = false;
+                } else {
+                    continue;
+                }
             }
             if first {
                 first = false;
@@ -7873,6 +7894,106 @@ impl<'a> Generator<'a> {
         self.inst("unreachable");
         self.terminated = true;
         self.start_block(&ok);
+    }
+
+    fn collect_goto_labels(
+        &self,
+        stmts: &[Stmt],
+        depth: usize,
+        labels: &mut HashMap<String, usize>,
+    ) -> Result<(), String> {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Labelled { label, action, .. } => {
+                    if labels.insert(label.clone(), depth).is_some() {
+                        return Err(format!("llvm backend: duplicate GOTO label `{label}`"));
+                    }
+                    self.collect_goto_labels(
+                        std::slice::from_ref(action.as_ref()),
+                        depth + 1,
+                        labels,
+                    )?;
+                }
+                Stmt::Begin { actions, .. } => {
+                    self.collect_goto_labels(actions, depth + 1, labels)?;
+                }
+                Stmt::Do { body, .. } | Stmt::Cycle { body, .. } => {
+                    self.collect_goto_labels(body, depth + 1, labels)?;
+                }
+                Stmt::Timing { body, timeout, .. } => {
+                    self.collect_goto_labels(body, depth + 1, labels)?;
+                    self.collect_goto_labels(timeout, depth + 1, labels)?;
+                }
+                Stmt::If {
+                    branches,
+                    else_actions,
+                    ..
+                } => {
+                    for branch in branches {
+                        self.collect_goto_labels(&branch.body, depth, labels)?;
+                    }
+                    if let Some(actions) = else_actions {
+                        self.collect_goto_labels(actions, depth, labels)?;
+                    }
+                }
+                Stmt::Case {
+                    alternatives,
+                    else_actions,
+                    ..
+                } => {
+                    for alternative in alternatives {
+                        self.collect_goto_labels(&alternative.body, depth, labels)?;
+                    }
+                    if let Some(actions) = else_actions {
+                        self.collect_goto_labels(actions, depth, labels)?;
+                    }
+                }
+                Stmt::ReceiveCase {
+                    alternatives,
+                    else_actions,
+                    ..
+                } => {
+                    for alternative in alternatives {
+                        self.collect_goto_labels(&alternative.actions, depth, labels)?;
+                    }
+                    if let Some(actions) = else_actions {
+                        self.collect_goto_labels(actions, depth, labels)?;
+                    }
+                }
+                Stmt::DelayCase { alternatives, .. } => {
+                    for alternative in alternatives {
+                        self.collect_goto_labels(&alternative.actions, depth, labels)?;
+                    }
+                }
+                Stmt::Handled { action, .. } => {
+                    self.collect_goto_labels(std::slice::from_ref(action.as_ref()), depth, labels)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare_goto_labels(&mut self, body: &[Stmt]) -> Result<(), String> {
+        let mut labels = HashMap::new();
+        self.collect_goto_labels(body, 0, &mut labels)?;
+        self.goto_depths = labels;
+        self.goto_depth = 0;
+        Ok(())
+    }
+
+    fn goto_block_name(label: &str) -> String {
+        let safe = label
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '_' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>();
+        format!("goto_label_{safe}")
     }
 
     fn check_condition(

@@ -10,6 +10,28 @@ else. `tests/native_run_ok.txt` is the native conformance gate: every listed
 interpreter fixture must compile, run, and report zero live payloads through the C
 backend.
 
+## Support freeze (1.16)
+
+As of 1.16 the C backend is **frozen as a maintenance-only sequential fallback**:
+
+- The supported subset is exactly the fixtures listed in `tests/native_run_ok.txt`
+  (58 fixtures at the freeze point), plus what the compiler accepts within the same
+  documented sequential feature set.
+- The gate is the `native_run_ok_fixture_gate` test, which runs as part of
+  `cargo test --all`. It compiles each listed fixture with `--backend=c`, runs it with
+  `Z200C_RC_STATS=1`, and requires zero live payloads.
+- New language features and predefined routines target the interpreter and LLVM
+  backend. The C backend receives only bug fixes, portability fixes, and compatibility
+  updates forced by shared frontend/runtime changes.
+- Unsupported constructs must continue to fail with an explicit diagnostic instead of
+  falling back silently.
+- The C backend is not a conformance target. The interpreter and LLVM backend are.
+- Revisit at 2.0: if no user depends on `--backend=c`, deprecate one release ahead and
+  remove it in 2.0.
+
+Adding a fixture to `tests/native_run_ok.txt` is a scope change, not routine test
+maintenance; do it only when intentionally expanding the frozen subset.
+
 ## Backend strategy
 
 This project uses a two-tier native strategy:

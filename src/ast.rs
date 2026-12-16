@@ -463,6 +463,11 @@ pub enum Action {
         value: Expr,
         span: Span,
     },
+    AssignMany {
+        targets: Vec<Expr>,
+        value: Expr,
+        span: Span,
+    },
     Assert {
         condition: Expr,
         span: Span,
@@ -547,6 +552,10 @@ pub enum Action {
     },
     Exit {
         label: Option<String>,
+        span: Span,
+    },
+    Goto {
+        label: String,
         span: Span,
     },
     Case {
@@ -649,6 +658,12 @@ pub enum AssignOp {
     Mul,
     Div,
     Concat,
+    Or,
+    Xor,
+    And,
+    Mod,
+    Rem,
+    Pow,
 }
 
 #[derive(Debug, Clone)]
@@ -820,6 +835,7 @@ impl Action {
     pub fn span(&self) -> Span {
         match self {
             Self::Assign { span, .. }
+            | Self::AssignMany { span, .. }
             | Self::Assert { span, .. }
             | Self::Call { span, .. }
             | Self::Start { span, .. }
@@ -837,6 +853,7 @@ impl Action {
             | Self::If { span, .. }
             | Self::Do { span, .. }
             | Self::Exit { span, .. }
+            | Self::Goto { span, .. }
             | Self::Case { span, .. }
             | Self::Labelled { span, .. }
             | Self::Begin { span, .. }

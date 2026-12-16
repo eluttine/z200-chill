@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.16.0
+
+Release focus: **C backend freeze and remaining action syntax**.
+
+### Added
+
+- C backend support for `SIZE`, `UPPER`, `LOWER`, `EOLN`, and mode/string
+  `LENGTH`.
+- Remaining standard compound assignments: `OR:=`, `XOR:=`, `AND:=`, `MOD:=`,
+  `REM:=`, and `**:=` (interpreter and LLVM).
+- `PRE`/`POST` conditions on generic procedure templates.
+- Multiple assignment (`a, b := value`) in interpreter and LLVM.
+- `GOTO label` in interpreter and same-scope LLVM control flow.
+
+### Changed
+
+- C backend scope frozen as a maintenance-only sequential fallback; the supported
+  subset gate in `tests/native_run_ok.txt` is expanded to 58 fixtures and documented
+  in `docs/backend.md`.
+
+### Known limitations
+
+- LLVM `GOTO` across nested cleanup scopes is rejected; multiple-assignment
+  aggregate array/record targets are interpreter-only.
+- Association/file model remains simplified.
+- Moreta visibility and scheduler guarantees remain partial.
+- Runtime-parameterized mode arguments and unbounded string bounds remain
+  unsupported.
+- `TAGFAIL` and `THIS_FAIL` are not yet raised.
+
 ## 1.15.0
 
 Release focus: complete predefined names, time supervision, and procedure

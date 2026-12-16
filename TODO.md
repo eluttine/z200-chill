@@ -54,9 +54,11 @@ silently skipped.
 - [x] `EOLN` predefined routine.
 - [x] Named and inline mode arguments in predefined routines.
 - [x] All Appendix III.2 predefined routines (`INTTIME` completes the list).
+- [x] Freeze C backend supported subset and keep `tests/native_run_ok.txt` gate.
 - [x] Procedure `PRE`/`POST` conditions (`PREFAIL`/`POSTFAIL`).
 - [ ] Runtime-parameterized mode arguments and unbounded string bounds.
 - [ ] Remaining exception names (`TAGFAIL`, `THIS_FAIL`).
+- [ ] LLVM `GOTO` across nested cleanup scopes.
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and

@@ -299,6 +299,7 @@ impl<'a> Generator<'a> {
                 .expect("scope")
                 .insert(component_name.clone(), Local::new(symbol, ty));
         }
+        self.prepare_goto_labels(body.as_slice())?;
         self.stmts(body.as_slice())?;
         if !self.terminated {
             self.check_procedure_post()?;
