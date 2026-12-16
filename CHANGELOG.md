@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.16.0
+
+Release focus: **C backend freeze and remaining action syntax**.
 
 ### Added
 
@@ -17,6 +19,16 @@
 - C backend scope frozen as a maintenance-only sequential fallback; the supported
   subset gate in `tests/native_run_ok.txt` is expanded to 58 fixtures and documented
   in `docs/backend.md`.
+
+### Known limitations
+
+- LLVM `GOTO` across nested cleanup scopes is rejected; multiple-assignment
+  aggregate array/record targets are interpreter-only.
+- Association/file model remains simplified.
+- Moreta visibility and scheduler guarantees remain partial.
+- Runtime-parameterized mode arguments and unbounded string bounds remain
+  unsupported.
+- `TAGFAIL` and `THIS_FAIL` are not yet raised.
 
 ## 1.15.0
 

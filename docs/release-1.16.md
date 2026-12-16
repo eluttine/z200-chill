@@ -1,10 +1,10 @@
 # 1.16 development plan
 
+Status: **complete**. Release checklist: [release-1.16.0.md](release-1.16.0.md).
+
 Branch: `1.16-dev`
 
-Release focus: **C backend parity**.
-
-This branch accumulates changes before the next release.
+Release focus: **C backend freeze and remaining action syntax**.
 
 ## Completed
 
@@ -19,9 +19,11 @@ This branch accumulates changes before the next release.
 - C backend scope freeze documented in `docs/backend.md`; `tests/native_run_ok.txt`
   expanded to 58 fixtures.
 
-## Accumulating
+## Remaining
 
-- C backend text/IO and remaining predefined routines.
-- `GOTO` action.
+- LLVM `GOTO` across nested cleanup scopes.
+- LLVM multiple assignment for aggregate array/record targets.
 - Association/file model completion.
 - Moreta visibility and scheduler guarantees.
+- Runtime-parameterized mode arguments and unbounded string bounds.
+- `TAGFAIL`/`THIS_FAIL` exception paths.
