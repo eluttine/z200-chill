@@ -86,7 +86,7 @@ subset, not that it is standards-complete.
 | Clause | Area | Status | I | L | C | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 6.1 | General | ✅ | ✅ | ✅ | ✅ | |
-| 6.2 | Assignment action | ✅ | ✅ | ✅ | 🟡 | Includes multiple assignment and all closed-dyadic compound assignments in interpreter/LLVM; C backend keeps the frozen subset |
+| 6.2 | Assignment action | 🟡 | ✅ | 🟡 | 🟡 | Multiple assignment works in interpreter and LLVM for scalar/string/text/powerset/access targets; LLVM aggregate array/record targets pending; compound assignments complete in interpreter/LLVM; C backend frozen |
 | 6.3 | If action | ✅ | ✅ | ✅ | ✅ | |
 | 6.4 | Case action | ✅ | ✅ | ✅ | ✅ | Multiple selectors |
 | 6.5 | Do action | ✅ | ✅ | ✅ | ✅ | `DO WHILE`, `DO FOR`, `DO FOR EVER` |
