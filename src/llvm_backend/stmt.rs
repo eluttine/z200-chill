@@ -506,6 +506,68 @@ impl<'a> Generator<'a> {
                     local.symbol
                 ));
             }
+            Stmt::AssignMany {
+                targets,
+                value,
+                ty,
+                span,
+            } => {
+                let value = self.expr(value)?;
+                let target_ty = llvm_type(ty, self.modes)?;
+                for target in targets {
+                    if let ir::AssignTarget::Var(name) = target {
+                        self.mark_defined_name(name);
+                    }
+                    let pointer = self.target_pointer(target)?;
+                    match target_ty {
+                        LlvmType::Ptr => {
+                            self.check_bound(&value, bound_info(ty))?;
+                            self.string_assign(&pointer, &value.repr);
+                        }
+                        LlvmType::Text { length, .. } => {
+                            self.check_bound(&value, bound_info(ty))?;
+                            self.text_assign(&pointer, length, &value)?;
+                        }
+                        LlvmType::PowerSet => {
+                            self.ps_assign(&pointer, &value)?;
+                        }
+                        LlvmType::Association => {
+                            self.assoc_assign(&pointer, &value)?;
+                        }
+                        LlvmType::Access { .. } => {
+                            self.access_assign(&pointer, &value)?;
+                        }
+                        LlvmType::I1
+                        | LlvmType::I32
+                        | LlvmType::I64
+                        | LlvmType::Double
+                        | LlvmType::Range { .. }
+                        | LlvmType::Ref => {
+                            let converted = self.convert(
+                                Value {
+                                    repr: value.repr.clone(),
+                                    ty: value.ty,
+                                },
+                                target_ty,
+                            )?;
+                            let converted = self.check_int_type(ty, converted)?;
+                            self.inst(&format!(
+                                "store {} {}, ptr {}",
+                                target_ty.text(),
+                                converted.repr,
+                                pointer
+                            ));
+                        }
+                        other => {
+                            return Err(format!(
+                                "llvm backend: multiple assignment for {} is not supported yet",
+                                other.text()
+                            ))
+                        }
+                    }
+                }
+                let _ = span;
+            }
             Stmt::Assert { condition, .. } => {
                 let condition = self.expr(condition)?;
                 let ok = self.new_label("assert_ok");

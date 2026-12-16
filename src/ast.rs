@@ -463,6 +463,11 @@ pub enum Action {
         value: Expr,
         span: Span,
     },
+    AssignMany {
+        targets: Vec<Expr>,
+        value: Expr,
+        span: Span,
+    },
     Assert {
         condition: Expr,
         span: Span,
@@ -826,6 +831,7 @@ impl Action {
     pub fn span(&self) -> Span {
         match self {
             Self::Assign { span, .. }
+            | Self::AssignMany { span, .. }
             | Self::Assert { span, .. }
             | Self::Call { span, .. }
             | Self::Start { span, .. }

@@ -45,6 +45,17 @@ impl<'a> Interpreter<'a> {
                     };
                     self.assign_target(target, value, *span)?;
                 }
+                ir::Stmt::AssignMany {
+                    targets,
+                    value,
+                    span,
+                    ..
+                } => {
+                    let value = self.eval_ir(value)?;
+                    for target in targets {
+                        self.assign_target(target, value.clone(), *span)?;
+                    }
+                }
                 ir::Stmt::Assert { condition, span } => {
                     let value = self.eval_ir(condition)?;
                     if !self.as_bool(value, *span)? {

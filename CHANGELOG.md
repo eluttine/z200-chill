@@ -9,6 +9,7 @@
 - Remaining standard compound assignments: `OR:=`, `XOR:=`, `AND:=`, `MOD:=`,
   `REM:=`, and `**:=` (interpreter and LLVM).
 - `PRE`/`POST` conditions on generic procedure templates.
+- Multiple assignment (`a, b := value`) in interpreter and LLVM.
 
 ### Changed
 

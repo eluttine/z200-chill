@@ -13,6 +13,7 @@ This branch accumulates changes before the next release.
 - All standard closed-dyadic compound assignments (`OR:=`, `XOR:=`, `AND:=`,
   `MOD:=`, `REM:=`, `**:=`) in interpreter and LLVM.
 - `PRE`/`POST` conditions on generic procedure templates.
+- Multiple assignment in interpreter and LLVM.
 - C backend regression for size/bounds routines.
 - C backend scope freeze documented in `docs/backend.md`; `tests/native_run_ok.txt`
   expanded to 58 fixtures.

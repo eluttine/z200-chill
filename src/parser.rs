@@ -3024,6 +3024,29 @@ impl<'a> Parser<'a> {
     fn parse_expression_action(&mut self) -> Result<Action, Error> {
         let target = self.parse_expr()?;
 
+        if self.at_comma() {
+            let start = target.span().start;
+            let mut targets = vec![target];
+            while self.at_comma() {
+                self.advance();
+                targets.push(self.parse_expr()?);
+            }
+            if self.assignment_operator() != Some(AssignOp::Assign) {
+                return Err(self.error_here_code("E0201", "multiple assignment requires `:=`"));
+            }
+            self.advance();
+            let value = self.parse_expr()?;
+            let span = Span::new(self.source, start, value.span().end);
+            return self.finish_action(
+                Action::AssignMany {
+                    targets,
+                    value,
+                    span,
+                },
+                span,
+            );
+        }
+
         if let Some(op) = self.assignment_operator() {
             let start = target.span().start;
             self.advance();

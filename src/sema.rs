@@ -2175,6 +2175,36 @@ impl Checker {
 
                 self.check_constant_range(value, target_ty)
             }
+            Action::AssignMany {
+                targets,
+                value,
+                span,
+            } => {
+                let mut target_ty: Option<Type> = None;
+                for target in targets {
+                    let ty = self.location_type(target)?;
+                    self.types.insert(target.span(), ty);
+                    if let Some(first) = target_ty {
+                        if first != ty {
+                            return Err(Error::coded(
+                                "E0404",
+                                target.span(),
+                                format!(
+                                    "multiple assignment targets must have equivalent modes, found {} and {}",
+                                    first.describe(),
+                                    ty.describe()
+                                ),
+                            ));
+                        }
+                    } else {
+                        target_ty = Some(ty);
+                    }
+                }
+                let target_ty = target_ty.expect("non-empty targets");
+                let value_ty = self.check_expr_for_mode(value, target_ty)?;
+                self.ensure_assignable(target_ty, value_ty, *span)?;
+                self.check_constant_range(value, target_ty)
+            }
             Action::Assert { condition, .. } => {
                 self.record_exception("ASSERTFAIL");
                 let ty = self.check_expr(condition)?;

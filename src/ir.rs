@@ -426,6 +426,12 @@ pub enum Stmt {
         value: Node,
         span: Span,
     },
+    AssignMany {
+        targets: Vec<AssignTarget>,
+        value: Node,
+        ty: Type,
+        span: Span,
+    },
     Assert {
         condition: Node,
         span: Span,
@@ -554,6 +560,7 @@ impl Stmt {
     pub fn span(&self) -> Span {
         match self {
             Self::Assign { span, .. }
+            | Self::AssignMany { span, .. }
             | Self::Assert { span, .. }
             | Self::Call { span, .. }
             | Self::Start { span, .. }
@@ -924,6 +931,30 @@ impl Lowerer<'_> {
                 value: self.lower_expr(value)?,
                 span: *span,
             }),
+            Action::AssignMany {
+                targets,
+                value,
+                span,
+            } => {
+                let ty = self
+                    .check
+                    .types
+                    .get(&targets[0].span())
+                    .copied()
+                    .ok_or_else(|| {
+                        Error::new(*span, "internal: multiple assignment target has no mode")
+                    })?;
+                let targets = targets
+                    .iter()
+                    .map(|target| self.lower_target(target))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Stmt::AssignMany {
+                    targets,
+                    value: self.lower_expr(value)?,
+                    ty,
+                    span: *span,
+                })
+            }
             Action::Assert { condition, span } => Ok(Stmt::Assert {
                 condition: self.lower_expr(condition)?,
                 span: *span,

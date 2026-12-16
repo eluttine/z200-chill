@@ -59,9 +59,10 @@ are noted where they matter.
   modes, `EOLN`, `WAIT`, `EXPIRED`, `INTTIME`, named and inline mode arguments
   for `SIZE`/`UPPER`/`LOWER`/`LENGTH`, and floating-point math predefined
   routines.
-- Assignments, including all standard compound assignment operators (`:=`,
-  `+:=`, `-:=`, `*:=`, `/:=`, `//:=`, `OR:=`, `XOR:=`, `AND:=`, `MOD:=`,
-  `REM:=`, `**:=`) and array/slice/field targets.
+- Assignments, including multiple assignment (`a, b := value`), all standard
+  compound assignment operators (`:=`, `+:=`, `-:=`, `*:=`, `/:=`, `//:=`,
+  `OR:=`, `XOR:=`, `AND:=`, `MOD:=`, `REM:=`, `**:=`), and array/slice/field
+  targets.
 - Control flow: `IF`, `CASE`, `DO WHILE`, `DO FOR`, `DO FOR EVER`, `EXIT`,
   `BEGIN`, labelled actions.
 - Procedures and calls:
