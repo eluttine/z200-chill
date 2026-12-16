@@ -64,6 +64,12 @@ pub enum TokenKind {
     StarAssign,
     SlashAssign,
     ConcatAssign,
+    OrAssign,
+    XorAssign,
+    AndAssign,
+    ModAssign,
+    RemAssign,
+    PowAssign,
     Hash,
     Bang,
     Diamond,
@@ -268,6 +274,12 @@ impl fmt::Display for TokenKind {
             Self::StarAssign => f.write_str("`*:=`"),
             Self::SlashAssign => f.write_str("`/:=`"),
             Self::ConcatAssign => f.write_str("`//:=`"),
+            Self::OrAssign => f.write_str("`OR:=`"),
+            Self::XorAssign => f.write_str("`XOR:=`"),
+            Self::AndAssign => f.write_str("`AND:=`"),
+            Self::ModAssign => f.write_str("`MOD:=`"),
+            Self::RemAssign => f.write_str("`REM:=`"),
+            Self::PowAssign => f.write_str("`**:=`"),
             Self::Hash => f.write_str("`#`"),
             Self::Bang => f.write_str("`!`"),
             Self::Diamond => f.write_str("`<>`"),
@@ -409,7 +421,7 @@ impl<'a> Lexer<'a> {
         };
         let start = self.pos;
 
-        let kind = if matches!(ch, 'W' | 'w') && self.peek_second() == Some('\'') {
+        let mut kind = if matches!(ch, 'W' | 'w') && self.peek_second() == Some('\'') {
             self.lex_wide_literal()?
         } else if is_based_prefix(ch) && self.peek_second() == Some('\'') {
             self.lex_based_integer()?
@@ -424,6 +436,22 @@ impl<'a> Lexer<'a> {
         } else {
             self.lex_operator()?
         };
+        if let TokenKind::Keyword(keyword) = &kind {
+            if self.starts_with(":=") {
+                let compound = match keyword {
+                    Keyword::Or => Some(TokenKind::OrAssign),
+                    Keyword::Xor => Some(TokenKind::XorAssign),
+                    Keyword::And => Some(TokenKind::AndAssign),
+                    Keyword::Mod => Some(TokenKind::ModAssign),
+                    Keyword::Rem => Some(TokenKind::RemAssign),
+                    _ => None,
+                };
+                if let Some(token) = compound {
+                    self.pos += 2;
+                    kind = token;
+                }
+            }
+        }
 
         Ok(Some(Token {
             kind,
@@ -746,6 +774,10 @@ impl<'a> Lexer<'a> {
             self.pos += 4;
             return Ok(TokenKind::ConcatAssign);
         }
+        if rest.starts_with("**:=") {
+            self.pos += 4;
+            return Ok(TokenKind::PowAssign);
+        }
         for (text, kind) in [
             ("+:=", TokenKind::PlusAssign),
             ("-:=", TokenKind::MinusAssign),
@@ -976,6 +1008,21 @@ mod tests {
         assert_eq!(
             kinds("w'\"héllo\""),
             vec![TokenKind::WideString("héllo".to_owned())]
+        );
+    }
+
+    #[test]
+    fn compound_keyword_assignments() {
+        assert_eq!(
+            kinds("OR:= XOR:= AND:= MOD:= REM:= **:="),
+            vec![
+                TokenKind::OrAssign,
+                TokenKind::XorAssign,
+                TokenKind::AndAssign,
+                TokenKind::ModAssign,
+                TokenKind::RemAssign,
+                TokenKind::PowAssign,
+            ]
         );
     }
 

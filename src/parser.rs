@@ -3052,6 +3052,12 @@ impl<'a> Parser<'a> {
             TokenKind::StarAssign => Some(AssignOp::Mul),
             TokenKind::SlashAssign => Some(AssignOp::Div),
             TokenKind::ConcatAssign => Some(AssignOp::Concat),
+            TokenKind::OrAssign => Some(AssignOp::Or),
+            TokenKind::XorAssign => Some(AssignOp::Xor),
+            TokenKind::AndAssign => Some(AssignOp::And),
+            TokenKind::ModAssign => Some(AssignOp::Mod),
+            TokenKind::RemAssign => Some(AssignOp::Rem),
+            TokenKind::PowAssign => Some(AssignOp::Pow),
             _ => None,
         }
     }

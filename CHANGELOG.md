@@ -6,6 +6,8 @@
 
 - C backend support for `SIZE`, `UPPER`, `LOWER`, `EOLN`, and mode/string
   `LENGTH`.
+- Remaining standard compound assignments: `OR:=`, `XOR:=`, `AND:=`, `MOD:=`,
+  `REM:=`, and `**:=` (interpreter and LLVM).
 
 ### Changed
 

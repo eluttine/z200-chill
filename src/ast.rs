@@ -649,6 +649,12 @@ pub enum AssignOp {
     Mul,
     Div,
     Concat,
+    Or,
+    Xor,
+    And,
+    Mod,
+    Rem,
+    Pow,
 }
 
 #[derive(Debug, Clone)]

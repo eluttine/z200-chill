@@ -465,6 +465,12 @@ impl<'a> Generator<'a> {
                             crate::ast::AssignOp::Sub => BinaryOp::Sub,
                             crate::ast::AssignOp::Mul => BinaryOp::Mul,
                             crate::ast::AssignOp::Div => BinaryOp::Div,
+                            crate::ast::AssignOp::Or => BinaryOp::Or,
+                            crate::ast::AssignOp::Xor => BinaryOp::Xor,
+                            crate::ast::AssignOp::And => BinaryOp::And,
+                            crate::ast::AssignOp::Mod => BinaryOp::Mod,
+                            crate::ast::AssignOp::Rem => BinaryOp::Rem,
+                            crate::ast::AssignOp::Pow => BinaryOp::Pow,
                             crate::ast::AssignOp::Concat => {
                                 if !is_owned_string(local.ty) {
                                     return Err(

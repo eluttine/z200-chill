@@ -5809,6 +5809,12 @@ fn binary_for_assign(op: AssignOp) -> BinaryOp {
         AssignOp::Mul => BinaryOp::Mul,
         AssignOp::Div => BinaryOp::Div,
         AssignOp::Concat => BinaryOp::Concat,
+        AssignOp::Or => BinaryOp::Or,
+        AssignOp::Xor => BinaryOp::Xor,
+        AssignOp::And => BinaryOp::And,
+        AssignOp::Mod => BinaryOp::Mod,
+        AssignOp::Rem => BinaryOp::Rem,
+        AssignOp::Pow => BinaryOp::Pow,
     }
 }
 

@@ -2583,6 +2583,16 @@ impl Generator<'_> {
                         "native backend: `//=` requires a character-string target".to_owned()
                     )
                 }
+                AssignOp::Or
+                | AssignOp::Xor
+                | AssignOp::And
+                | AssignOp::Mod
+                | AssignOp::Rem
+                | AssignOp::Pow => {
+                    return Err(
+                        "native backend: this compound assignment is not supported yet".to_owned(),
+                    )
+                }
             };
             if let Some((low, high)) = range {
                 result = format!("z_check_range({result}, {low}, {high})");
@@ -2639,7 +2649,14 @@ impl Generator<'_> {
                     };
                     self.temporary(&format!("{function}({target_code}, {code})"), target_kind)?
                 }
-                AssignOp::Div | AssignOp::Concat => {
+                AssignOp::Div
+                | AssignOp::Concat
+                | AssignOp::Or
+                | AssignOp::Xor
+                | AssignOp::And
+                | AssignOp::Mod
+                | AssignOp::Rem
+                | AssignOp::Pow => {
                     return Err(
                         "native backend: this powerset compound assignment is not supported"
                             .to_owned(),
@@ -2649,12 +2666,29 @@ impl Generator<'_> {
             self.copy_kind(out, &target_code, &value, target_kind)?;
             return Ok(());
         }
+        if matches!(
+            op,
+            AssignOp::Or
+                | AssignOp::Xor
+                | AssignOp::And
+                | AssignOp::Mod
+                | AssignOp::Rem
+                | AssignOp::Pow
+        ) {
+            return Err("native backend: this compound assignment is not supported yet".to_owned());
+        }
         let operator = match op {
             AssignOp::Assign => "=",
             AssignOp::Add => "+=",
             AssignOp::Sub => "-=",
             AssignOp::Mul => "*=",
             AssignOp::Div => "/=",
+            AssignOp::Or
+            | AssignOp::Xor
+            | AssignOp::And
+            | AssignOp::Mod
+            | AssignOp::Rem
+            | AssignOp::Pow => unreachable!(),
             AssignOp::Concat => {
                 let string_target = match target {
                     Expr::Name { name, .. } => self
