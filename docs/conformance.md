@@ -64,7 +64,7 @@ are noted where they matter.
   `OR:=`, `XOR:=`, `AND:=`, `MOD:=`, `REM:=`, `**:=`), and array/slice/field
   targets.
 - Control flow: `IF`, `CASE`, `DO WHILE`, `DO FOR`, `DO FOR EVER`, `EXIT`,
-  `BEGIN`, labelled actions.
+  `GOTO` (interpreter and LLVM same-scope), `BEGIN`, labelled actions.
 - Procedures and calls:
   - `IN`, `OUT`, `INOUT`, `LOC`,
   - `RETURNS`, `RESULT`, `RETURN`,

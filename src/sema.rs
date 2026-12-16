@@ -225,6 +225,7 @@ pub fn analyze_with_externals(
         current_package_name: None,
         current_module_name: None,
         labels: Vec::new(),
+        goto_labels: Vec::new(),
         diagnostics: Vec::new(),
         types: HashMap::new(),
         resolutions: HashMap::new(),
@@ -332,6 +333,7 @@ struct Checker {
     current_package_name: Option<String>,
     current_module_name: Option<String>,
     labels: Vec<String>,
+    goto_labels: Vec<HashSet<String>>,
     diagnostics: Vec<Diagnostic>,
     types: HashMap<Span, Type>,
     resolutions: HashMap<Span, ApplyResolution>,
@@ -426,6 +428,12 @@ impl Checker {
         if let Some(name) = &module.name {
             self.labels.push(name.clone());
         }
+        let mut goto_labels = HashSet::new();
+        Self::collect_goto_labels(&module.actions, &mut goto_labels)?;
+        if let Some(handler) = &module.handler {
+            Self::collect_goto_handler_labels(handler, &mut goto_labels)?;
+        }
+        self.goto_labels.push(goto_labels);
         self.push_exception_set();
         let result = self.check_actions(&module.actions);
         let incoming = self.take_exception_set();
@@ -438,6 +446,7 @@ impl Checker {
             self.record_exceptions(escaping);
             Ok(())
         });
+        self.goto_labels.pop();
         if has_module_label {
             self.labels.pop();
         }
@@ -568,6 +577,12 @@ impl Checker {
         self.scopes.push(Scope::default());
         self.module_floor = self.scopes.len() - 1;
 
+        let mut goto_labels = HashSet::new();
+        Self::collect_goto_labels(&module.actions, &mut goto_labels)?;
+        if let Some(handler) = &module.handler {
+            Self::collect_goto_handler_labels(handler, &mut goto_labels)?;
+        }
+        self.goto_labels.push(goto_labels);
         self.push_exception_set();
         let result = (|| {
             self.preload_module_modes(module)?;
@@ -597,6 +612,7 @@ impl Checker {
             self.record_exceptions(escaping);
             Ok(())
         });
+        self.goto_labels.pop();
 
         self.scopes.pop();
         self.module_floor = previous_floor;
@@ -1467,16 +1483,24 @@ impl Checker {
             reject_nested_procs(&process_def.declarations)?;
             self.check_initializers(&process_def.declarations)?;
             self.check_proc_bodies(&process_def.declarations)?;
+            let mut goto_labels = HashSet::new();
+            Self::collect_goto_labels(&process_def.actions, &mut goto_labels)?;
+            if let Some(handler) = &process_def.handler {
+                Self::collect_goto_handler_labels(handler, &mut goto_labels)?;
+            }
+            self.goto_labels.push(goto_labels);
             self.push_exception_set();
             let body = self.check_actions(&process_def.actions);
             let incoming = self.take_exception_set();
-            let _escaped = body.and_then(|()| {
+            let escaped = body.and_then(|()| {
                 if let Some(handler) = &process_def.handler {
                     self.check_handler_flow(handler, incoming)
                 } else {
                     Ok(incoming)
                 }
-            })?;
+            });
+            self.goto_labels.pop();
+            escaped?;
             Ok(())
         })();
         self.scopes.pop();
@@ -1525,6 +1549,12 @@ impl Checker {
             }
         }
 
+        let mut goto_labels = HashSet::new();
+        Self::collect_goto_labels(&proc_def.actions, &mut goto_labels)?;
+        if let Some(handler) = &proc_def.handler {
+            Self::collect_goto_handler_labels(handler, &mut goto_labels)?;
+        }
+        self.goto_labels.push(goto_labels);
         self.push_exception_set();
         self.results.push(result_type);
         let body = self.check_actions(&proc_def.actions);
@@ -1537,6 +1567,7 @@ impl Checker {
             }
         });
         self.results.pop();
+        self.goto_labels.pop();
 
         let escaped = escaped?;
         let declared: HashSet<&str> = proc_def.exceptions.iter().map(String::as_str).collect();
@@ -2153,6 +2184,99 @@ impl Checker {
         first_error.map_or(Ok(()), Err)
     }
 
+    fn collect_goto_labels(actions: &[Action], labels: &mut HashSet<String>) -> Result<(), Error> {
+        for action in actions {
+            match action {
+                Action::Labelled {
+                    label,
+                    action,
+                    span,
+                } => {
+                    if !labels.insert(label.clone()) {
+                        return Err(Error::coded(
+                            "E0402",
+                            *span,
+                            format!("duplicate label `{label}`"),
+                        ));
+                    }
+                    Self::collect_goto_labels(std::slice::from_ref(action.as_ref()), labels)?;
+                }
+                Action::Begin { actions, .. } => {
+                    Self::collect_goto_labels(actions, labels)?;
+                }
+                Action::If {
+                    branches,
+                    else_actions,
+                    ..
+                } => {
+                    for branch in branches {
+                        Self::collect_goto_labels(&branch.body, labels)?;
+                    }
+                    if let Some(actions) = else_actions {
+                        Self::collect_goto_labels(actions, labels)?;
+                    }
+                }
+                Action::Case {
+                    alternatives,
+                    else_actions,
+                    ..
+                } => {
+                    for alternative in alternatives {
+                        Self::collect_goto_labels(&alternative.body, labels)?;
+                    }
+                    if let Some(actions) = else_actions {
+                        Self::collect_goto_labels(actions, labels)?;
+                    }
+                }
+                Action::Do { body, .. } | Action::Cycle { body, .. } => {
+                    Self::collect_goto_labels(body, labels)?;
+                }
+                Action::Timing { body, timeout, .. } => {
+                    Self::collect_goto_labels(body, labels)?;
+                    Self::collect_goto_labels(timeout, labels)?;
+                }
+                Action::DelayCase { alternatives, .. } => {
+                    for alternative in alternatives {
+                        Self::collect_goto_labels(&alternative.actions, labels)?;
+                    }
+                }
+                Action::ReceiveCase {
+                    alternatives,
+                    else_actions,
+                    ..
+                } => {
+                    for alternative in alternatives {
+                        Self::collect_goto_labels(&alternative.actions, labels)?;
+                    }
+                    if let Some(actions) = else_actions {
+                        Self::collect_goto_labels(actions, labels)?;
+                    }
+                }
+                Action::Handled {
+                    action, handler, ..
+                } => {
+                    Self::collect_goto_labels(std::slice::from_ref(action.as_ref()), labels)?;
+                    Self::collect_goto_handler_labels(handler, labels)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_goto_handler_labels(
+        handler: &Handler,
+        labels: &mut HashSet<String>,
+    ) -> Result<(), Error> {
+        for alternative in &handler.alternatives {
+            Self::collect_goto_labels(&alternative.actions, labels)?;
+        }
+        if let Some(actions) = &handler.else_actions {
+            Self::collect_goto_labels(actions, labels)?;
+        }
+        Ok(())
+    }
+
     fn check_action(&mut self, action: &Action) -> Result<(), Error> {
         match action {
             Action::Assign {
@@ -2347,6 +2471,20 @@ impl Checker {
                 Ok(())
             }
             Action::Exit { label: None, .. } => Ok(()),
+            Action::Goto { label, span } => {
+                if !self
+                    .goto_labels
+                    .last()
+                    .is_some_and(|labels| labels.contains(label))
+                {
+                    return Err(Error::coded(
+                        "E0407",
+                        *span,
+                        format!("unknown GOTO label `{label}`"),
+                    ));
+                }
+                Ok(())
+            }
             Action::Case {
                 selectors,
                 alternatives,

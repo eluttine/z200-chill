@@ -517,6 +517,10 @@ pub enum Stmt {
         label: Option<String>,
         span: Span,
     },
+    Goto {
+        label: String,
+        span: Span,
+    },
     Case {
         selectors: Vec<Node>,
         alternatives: Vec<CaseAlternativeIr>,
@@ -578,6 +582,7 @@ impl Stmt {
             | Self::If { span, .. }
             | Self::Do { span, .. }
             | Self::Exit { span, .. }
+            | Self::Goto { span, .. }
             | Self::Case { span, .. }
             | Self::Labelled { span, .. }
             | Self::Begin { span, .. }
@@ -1187,6 +1192,10 @@ impl Lowerer<'_> {
                 })
             }
             Action::Exit { label, span } => Ok(Stmt::Exit {
+                label: label.clone(),
+                span: *span,
+            }),
+            Action::Goto { label, span } => Ok(Stmt::Goto {
                 label: label.clone(),
                 span: *span,
             }),

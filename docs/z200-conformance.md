@@ -93,7 +93,7 @@ subset, not that it is standards-complete.
 | 6.6 | Exit action | ✅ | ✅ | ✅ | ✅ | Labelled exits |
 | 6.7 | Call action | ✅ | ✅ | ✅ | ✅ | |
 | 6.8 | Result and return action | ✅ | ✅ | ✅ | ✅ | |
-| 6.9 | Goto action | ❌ | ❌ | ❌ | ❌ | Keyword exists; action not lowered |
+| 6.9 | Goto action | 🟡 | ✅ | 🟡 | ❌ | Interpreter supports GOTO across nested blocks; LLVM supports same cleanup-scope targets (flat/conditional) and rejects cross-scope jumps; C backend frozen |
 | 6.10 | Assert action | ✅ | ✅ | ✅ | ✅ | |
 | 6.11 | Empty action | ✅ | ✅ | ✅ | ✅ | |
 | 6.12 | Cause action | ✅ | ✅ | ✅ | ✅ | |

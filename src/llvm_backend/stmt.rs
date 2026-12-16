@@ -698,7 +698,11 @@ impl<'a> Generator<'a> {
                 }
                 self.start_block(&end);
             }
-            Stmt::Do { control, body, .. } => self.do_loop(control, body)?,
+            Stmt::Do { control, body, .. } => {
+                self.goto_depth += 1;
+                self.do_loop(control, body)?;
+                self.goto_depth -= 1;
+            }
             Stmt::Case {
                 selectors,
                 alternatives,
@@ -721,11 +725,32 @@ impl<'a> Generator<'a> {
                 self.cleanup_run(&mark);
                 self.br(&target);
             }
+            Stmt::Goto { label, .. } => {
+                let target_depth = self
+                    .goto_depths
+                    .get(label)
+                    .copied()
+                    .ok_or_else(|| format!("llvm backend: unknown GOTO label `{label}`"))?;
+                if target_depth != self.goto_depth {
+                    return Err(format!(
+                        "llvm backend: GOTO `{label}` crosses nested cleanup scopes, which is not supported yet"
+                    ));
+                }
+                let target = Self::goto_block_name(label);
+                self.br(&target);
+            }
             Stmt::Labelled { label, action, .. } => {
+                let goto_label = Self::goto_block_name(label);
+                if !self.terminated {
+                    self.br(&goto_label);
+                }
+                self.start_block(&goto_label);
                 let end = self.new_label("label_end");
                 let mark = self.cleanup_mark();
                 self.labels.push((label.clone(), end.clone(), mark.clone()));
+                self.goto_depth += 1;
                 self.stmt(action)?;
+                self.goto_depth -= 1;
                 if !self.terminated {
                     self.cleanup_run(&mark);
                     self.br(&end);
@@ -739,12 +764,14 @@ impl<'a> Generator<'a> {
                 ..
             } => {
                 let mark = self.cleanup_mark();
+                self.goto_depth += 1;
                 self.scopes.push(HashMap::new());
                 self.locals(declarations)?;
                 self.stmts(actions)?;
                 if !self.terminated {
                     self.cleanup_run(&mark);
                 }
+                self.goto_depth -= 1;
                 self.scopes.pop();
             }
             Stmt::Empty { .. } => {}
@@ -765,7 +792,11 @@ impl<'a> Generator<'a> {
                 body,
                 timeout,
                 span,
-            } => self.timing_stmt(*span, duration, *absolute, body, timeout)?,
+            } => {
+                self.goto_depth += 1;
+                self.timing_stmt(*span, duration, *absolute, body, timeout)?;
+                self.goto_depth -= 1;
+            }
             Stmt::IntTime { time, outputs, .. } => {
                 let value = self.expr(time)?;
                 let value = self.convert(value, LlvmType::I64)?.repr;
@@ -793,7 +824,9 @@ impl<'a> Generator<'a> {
                     self.br(&start);
                 }
                 self.start_block(&start);
+                self.goto_depth += 1;
                 self.stmts(body)?;
+                self.goto_depth -= 1;
                 if !self.terminated {
                     self.inst(&format!("call void @z_sleep_ms(i64 {})", duration));
                     self.cleanup_run(&mark);

@@ -554,6 +554,10 @@ pub enum Action {
         label: Option<String>,
         span: Span,
     },
+    Goto {
+        label: String,
+        span: Span,
+    },
     Case {
         selectors: Vec<Expr>,
         alternatives: Vec<CaseAlternative>,
@@ -849,6 +853,7 @@ impl Action {
             | Self::If { span, .. }
             | Self::Do { span, .. }
             | Self::Exit { span, .. }
+            | Self::Goto { span, .. }
             | Self::Case { span, .. }
             | Self::Labelled { span, .. }
             | Self::Begin { span, .. }

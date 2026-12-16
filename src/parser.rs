@@ -2273,6 +2273,7 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Keyword(Keyword::Return)) => self.parse_return(),
             Some(TokenKind::Keyword(Keyword::Result)) => self.parse_result(),
             Some(TokenKind::Keyword(Keyword::Exit)) => self.parse_exit(),
+            Some(TokenKind::Keyword(Keyword::Goto)) => self.parse_goto(),
             Some(TokenKind::Keyword(Keyword::Cause)) => self.parse_cause(),
             Some(TokenKind::Keyword(Keyword::If)) => self.parse_if(),
             Some(TokenKind::Keyword(Keyword::Case)) => self.parse_case(),
@@ -2715,6 +2716,17 @@ impl<'a> Parser<'a> {
         Ok(Action::IntTime {
             time: Box::new(time),
             outputs,
+            span: Span::new(self.source, start.start, end.end),
+        })
+    }
+
+    fn parse_goto(&mut self) -> Result<Action, Error> {
+        let start = self.current_span();
+        self.expect_keyword(Keyword::Goto)?;
+        let (label, _) = self.expect_identifier()?;
+        let end = self.expect_semicolon()?;
+        Ok(Action::Goto {
+            label,
             span: Span::new(self.source, start.start, end.end),
         })
     }

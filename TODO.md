@@ -58,6 +58,7 @@ silently skipped.
 - [x] Procedure `PRE`/`POST` conditions (`PREFAIL`/`POSTFAIL`).
 - [ ] Runtime-parameterized mode arguments and unbounded string bounds.
 - [ ] Remaining exception names (`TAGFAIL`, `THIS_FAIL`).
+- [ ] LLVM `GOTO` across nested cleanup scopes.
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and

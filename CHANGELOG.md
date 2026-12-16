@@ -10,6 +10,7 @@
   `REM:=`, and `**:=` (interpreter and LLVM).
 - `PRE`/`POST` conditions on generic procedure templates.
 - Multiple assignment (`a, b := value`) in interpreter and LLVM.
+- `GOTO label` in interpreter and same-scope LLVM control flow.
 
 ### Changed
 

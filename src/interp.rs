@@ -1339,6 +1339,7 @@ enum Flow {
     Stop,
     Timeout,
     Exit(Option<String>),
+    Goto(String),
 }
 
 struct Interpreter<'a> {
@@ -1947,6 +1948,11 @@ impl<'a> Interpreter<'a> {
                     ))
                 }
             }
+            Flow::Goto(label) => Err(Error::coded(
+                "E0508",
+                module.span,
+                format!("unknown GOTO label `{label}`"),
+            )),
         }
     }
 
@@ -4070,6 +4076,13 @@ impl<'a> Interpreter<'a> {
                     "E0508",
                     proc_def.span,
                     format!("unknown EXIT label `{name}`"),
+                ))
+            }
+            Flow::Goto(label) => {
+                return Err(Error::coded(
+                    "E0508",
+                    proc_def.span,
+                    format!("unknown GOTO label `{label}`"),
                 ))
             }
         }
@@ -6285,6 +6298,11 @@ impl<'a> Interpreter<'a> {
                     "E0508",
                     def.span,
                     format!("unknown EXIT label `{name}` in process `{}`", def.name),
+                )),
+                Flow::Goto(label) => Err(Error::coded(
+                    "E0508",
+                    def.span,
+                    format!("unknown GOTO label `{label}` in process `{}`", def.name),
                 )),
             }
         })();

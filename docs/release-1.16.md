@@ -14,6 +14,7 @@ This branch accumulates changes before the next release.
   `MOD:=`, `REM:=`, `**:=`) in interpreter and LLVM.
 - `PRE`/`POST` conditions on generic procedure templates.
 - Multiple assignment in interpreter and LLVM.
+- `GOTO` in interpreter and same-cleanup-scope LLVM bodies.
 - C backend regression for size/bounds routines.
 - C backend scope freeze documented in `docs/backend.md`; `tests/native_run_ok.txt`
   expanded to 58 fixtures.
