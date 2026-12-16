@@ -36,6 +36,84 @@ pub struct VariantMode {
     pub tag_fields: Vec<FieldInfo>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct VariantFieldRequirement {
+    pub occurrence: usize,
+    pub alternative: Option<usize>,
+    pub is_else: bool,
+}
+
+impl VariantMode {
+    pub fn field_requirement(&self, field: &str) -> Option<VariantFieldRequirement> {
+        for (occurrence_index, occurrence) in self.occurrences.iter().enumerate() {
+            for (alternative_index, alternative) in occurrence.alternatives.iter().enumerate() {
+                if alternative.fields.iter().any(|info| info.name == field) {
+                    return Some(VariantFieldRequirement {
+                        occurrence: occurrence_index,
+                        alternative: Some(alternative_index),
+                        is_else: false,
+                    });
+                }
+            }
+            if occurrence.else_fields.iter().any(|info| info.name == field) {
+                return Some(VariantFieldRequirement {
+                    occurrence: occurrence_index,
+                    alternative: None,
+                    is_else: true,
+                });
+            }
+        }
+        None
+    }
+
+    pub fn worst_case_fields(&self, modes: &ModeTable) -> Vec<FieldInfo> {
+        let mut selected_types = Vec::new();
+        let mut selected_fields = Vec::new();
+        for item in &self.items {
+            match item {
+                VariantItem::Fixed(info) => {
+                    selected_types.push(info.ty);
+                    selected_fields.push(info.clone());
+                }
+                VariantItem::Variant(index) => {
+                    let occurrence = &self.occurrences[*index];
+                    let mut candidates = occurrence
+                        .alternatives
+                        .iter()
+                        .map(|alternative| alternative.fields.clone())
+                        .collect::<Vec<_>>();
+                    if occurrence.else_present {
+                        candidates.push(occurrence.else_fields.clone());
+                    }
+                    let mut best: Option<(u64, Vec<FieldInfo>)> = None;
+                    for candidate in candidates {
+                        let size = layout_struct_size(
+                            selected_types
+                                .iter()
+                                .copied()
+                                .chain(candidate.iter().map(|field| field.ty)),
+                            modes,
+                        )
+                        .map(|(size, _)| size)
+                        .unwrap_or(0);
+                        if best
+                            .as_ref()
+                            .is_none_or(|(best_size, _)| size >= *best_size)
+                        {
+                            best = Some((size, candidate));
+                        }
+                    }
+                    if let Some((_, fields)) = best {
+                        selected_types.extend(fields.iter().map(|field| field.ty));
+                        selected_fields.extend(fields);
+                    }
+                }
+            }
+        }
+        selected_fields
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StructMode {
     pub name: String,
@@ -349,8 +427,14 @@ pub fn layout_type_size(ty: Type, modes: &ModeTable) -> Option<u64> {
         Type::PowerSet(_) => Some(16),
         Type::DynamicArray { .. } => Some(24),
         Type::Struct(id) => {
-            layout_struct_size(modes.get(id).fields.iter().map(|field| field.ty), modes)
-                .map(|(size, _)| size)
+            let mode = modes.get(id);
+            if let Some(variant) = &mode.variant {
+                let fields = variant.worst_case_fields(modes);
+                layout_struct_size(fields.iter().map(|field| field.ty), modes).map(|(size, _)| size)
+            } else {
+                layout_struct_size(mode.fields.iter().map(|field| field.ty), modes)
+                    .map(|(size, _)| size)
+            }
         }
         Type::Moreta(id) => layout_struct_size(
             modes
@@ -403,8 +487,15 @@ pub fn layout_type_align(ty: Type, modes: &ModeTable) -> Option<u64> {
         | Type::PowerSet(_)
         | Type::DynamicArray { .. } => Some(8),
         Type::Struct(id) => {
-            layout_struct_size(modes.get(id).fields.iter().map(|field| field.ty), modes)
-                .map(|(_, align)| align)
+            let mode = modes.get(id);
+            if let Some(variant) = &mode.variant {
+                let fields = variant.worst_case_fields(modes);
+                layout_struct_size(fields.iter().map(|field| field.ty), modes)
+                    .map(|(_, align)| align)
+            } else {
+                layout_struct_size(mode.fields.iter().map(|field| field.ty), modes)
+                    .map(|(_, align)| align)
+            }
         }
         Type::Moreta(id) => layout_struct_size(
             modes

@@ -58,6 +58,7 @@ silently skipped.
 - [x] Procedure `PRE`/`POST` conditions (`PREFAIL`/`POSTFAIL`).
 - [x] Runtime-parameterized array/string mode arguments.
 - [x] Tagged variant-structure parameterized mode arguments (`SIZE`).
+- [x] Tagged variant field runtime access/assignment (`TAGFAIL`).
 - [ ] Unbounded string bounds.
 - [x] `TAGFAIL` for unmatched parameterized variant structure alternatives.
 - [ ] Remaining exception name (`THIS_FAIL`).

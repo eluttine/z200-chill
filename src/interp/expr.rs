@@ -126,6 +126,125 @@ impl<'a> Interpreter<'a> {
         Ok(selected)
     }
 
+    fn check_variant_field_present(
+        &self,
+        value: &Value,
+        ty: Type,
+        field: &str,
+        span: Span,
+    ) -> Result<(), Error> {
+        let Type::Struct(id) = ty else {
+            return Ok(());
+        };
+        let Some(variant) = self.modes.get(id).variant.as_ref() else {
+            return Ok(());
+        };
+        let Some(requirement) = variant.field_requirement(field) else {
+            return Ok(());
+        };
+        let Value::Struct(fields) = value else {
+            return Ok(());
+        };
+        let occurrence = &variant.occurrences[requirement.occurrence];
+        let mut tag_values = Vec::with_capacity(variant.tag_fields.len());
+        for tag in &variant.tag_fields {
+            let Some((_, tag_value)) = fields.iter().find(|(name, _)| name == &tag.name) else {
+                return Err(Error::exception(
+                    "TAGFAIL",
+                    span,
+                    format!("TAGFAIL: tag field `{}` is missing", tag.name),
+                ));
+            };
+            if matches!(tag_value, Value::Undefined) {
+                return Err(Error::exception(
+                    "TAGFAIL",
+                    span,
+                    format!("TAGFAIL: tag field `{}` is undefined", tag.name),
+                ));
+            }
+            tag_values.push(tag_value);
+        }
+        let mut selected = None;
+        for (index, alternative) in occurrence.alternatives.iter().enumerate() {
+            if alternative.labels.len() != occurrence.tags.len() {
+                continue;
+            }
+            let mut matches = true;
+            for (position, tag_name) in occurrence.tags.iter().enumerate() {
+                let Some(tag_index) = variant
+                    .tag_fields
+                    .iter()
+                    .position(|field| &field.name == tag_name)
+                else {
+                    matches = false;
+                    break;
+                };
+                if !alternative.labels[position]
+                    .iter()
+                    .any(|label| variant_label_matches(*label, tag_values[tag_index]))
+                {
+                    matches = false;
+                    break;
+                }
+            }
+            if matches {
+                selected = Some(index);
+                break;
+            }
+        }
+        let present = if requirement.is_else {
+            occurrence.else_present && selected.is_none()
+        } else {
+            selected == requirement.alternative
+        };
+        if present {
+            Ok(())
+        } else {
+            Err(Error::exception(
+                "TAGFAIL",
+                span,
+                format!("TAGFAIL: variant field `{field}` is not active"),
+            ))
+        }
+    }
+
+    pub(super) fn check_variant_path_present(
+        &self,
+        value: &Value,
+        ty: Type,
+        path: &[String],
+        span: Span,
+    ) -> Result<(), Error> {
+        let mut current_value = value.clone();
+        let mut current_ty = ty;
+        for field in path {
+            self.check_variant_field_present(&current_value, current_ty, field, span)?;
+            let Type::Struct(id) = current_ty else {
+                break;
+            };
+            let Some(info) = self
+                .modes
+                .get(id)
+                .fields
+                .iter()
+                .find(|info| &info.name == field)
+            else {
+                break;
+            };
+            current_ty = info.ty;
+            if let Value::Struct(fields) = &current_value {
+                current_value = fields
+                    .iter()
+                    .find(|(name, _)| name == field)
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or(Value::Undefined);
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn eval_ir(&mut self, expr: &ir::Expr) -> Result<Value, Error> {
         match expr {
             ir::Expr::Integer {
@@ -1665,6 +1784,9 @@ impl<'a> Interpreter<'a> {
                 }
                 let result = (|| {
                     let value = self.eval_ir(base)?;
+                    if let Some(base_ty) = base.ty() {
+                        self.check_variant_field_present(&value, base_ty, field, *span)?;
+                    }
                     read_field(value, field, *span)
                 })();
                 if let Some(object) = object {

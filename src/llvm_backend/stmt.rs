@@ -231,7 +231,6 @@ impl<'a> Generator<'a> {
                             .to_owned(),
                     );
                 }
-                self.mark_field_defined(root, path);
                 let (mut pointer, mut current) = if indices.is_empty() {
                     let location = self.location(root)?;
                     (location.symbol, location.ty)
@@ -252,10 +251,11 @@ impl<'a> Generator<'a> {
                     (pointer, llvm_type(&element, self.modes)?)
                 };
                 for field in path {
-                    let (next, field_ty) = self.field_pointer_from(pointer, current, field)?;
+                    let (next, field_ty) = self.field_pointer_checked(pointer, current, field)?;
                     pointer = next;
                     current = field_ty;
                 }
+                self.mark_field_defined(root, path);
                 let expected = llvm_type(ty, self.modes)?;
                 if current != expected {
                     return Err("llvm backend: field assignment type mismatch".to_owned());

@@ -4622,24 +4622,16 @@ impl<'a> Generator<'a> {
         base: &ir::Expr,
         field: &str,
     ) -> Result<(String, LlvmType), String> {
-        if let Some((root, mut path)) = expr_field_path(base) {
+        let defined_path = expr_field_path(base).map(|(root, mut path)| {
             path.push(field.to_owned());
-            if self
-                .undefined_global_fields
-                .contains(&(root.clone(), path.clone()))
-            {
-                let code = self.string_constant("UNDEFINED");
-                let message = self.string_constant("undefined value");
-                self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
-            }
-            self.check_field_defined(&root, &path);
-        }
-        match base {
+            (root, path)
+        });
+        let (pointer, ty) = match base {
             ir::Expr::Name { name, .. } => {
                 self.check_defined_name(name)?;
                 let location = self.location(name)?;
                 self.check_local_defined(&location.symbol);
-                self.field_pointer_from(location.symbol, location.ty, field)
+                self.field_pointer_checked(location.symbol, location.ty, field)?
             }
             ir::Expr::Field {
                 base,
@@ -4647,7 +4639,7 @@ impl<'a> Generator<'a> {
                 ..
             } => {
                 let (pointer, ty) = self.field_pointer(base, parent)?;
-                self.field_pointer_from(pointer, ty, field)
+                self.field_pointer_checked(pointer, ty, field)?
             }
             ir::Expr::Index {
                 name,
@@ -4664,7 +4656,7 @@ impl<'a> Generator<'a> {
                     }
                 };
                 let ty = llvm_type(&element, self.modes)?;
-                self.field_pointer_from(pointer, ty, field)
+                self.field_pointer_checked(pointer, ty, field)?
             }
             ir::Expr::Deref { base, ty, .. } => {
                 let reference = self.expr(base)?;
@@ -4677,7 +4669,7 @@ impl<'a> Generator<'a> {
                     checked, reference.repr
                 ));
                 let ty = llvm_type(ty, self.modes)?;
-                self.field_pointer_from(checked, ty, field)
+                self.field_pointer_checked(checked, ty, field)?
             }
             ir::Expr::SelfField {
                 component, path, ..
@@ -4699,10 +4691,22 @@ impl<'a> Generator<'a> {
                     pointer = next;
                     ty = next_ty;
                 }
-                self.field_pointer_from(pointer, ty, field)
+                self.field_pointer_checked(pointer, ty, field)?
             }
-            _ => Err("llvm backend: field base is not supported yet".to_owned()),
+            _ => return Err("llvm backend: field base is not supported yet".to_owned()),
+        };
+        if let Some((root, path)) = defined_path {
+            if self
+                .undefined_global_fields
+                .contains(&(root.clone(), path.clone()))
+            {
+                let code = self.string_constant("UNDEFINED");
+                let message = self.string_constant("undefined value");
+                self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+            }
+            self.check_field_defined(&root, &path);
         }
+        Ok((pointer, ty))
     }
 
     fn field_pointer_from(
@@ -6987,6 +6991,153 @@ impl<'a> Generator<'a> {
         })
     }
 
+    fn variant_field_present_condition(
+        &mut self,
+        pointer: &str,
+        ty: LlvmType,
+        field: &str,
+    ) -> Result<Option<String>, String> {
+        let LlvmType::Struct(id) = ty else {
+            return Ok(None);
+        };
+        let mode = self.modes.get(id);
+        let Some(variant) = mode.variant.clone() else {
+            return Ok(None);
+        };
+        let Some(requirement) = variant.field_requirement(field) else {
+            return Ok(None);
+        };
+        let mode_fields = mode.fields.clone();
+        let mut tag_values = Vec::with_capacity(variant.tag_fields.len());
+        for tag in &variant.tag_fields {
+            let Some((index, info)) = mode_fields
+                .iter()
+                .enumerate()
+                .find(|(_, field)| field.name == tag.name)
+            else {
+                return Err(format!("llvm backend: missing tag field `{}`", tag.name));
+            };
+            let field_ty = llvm_type(&info.ty, self.modes)?;
+            let field_ptr = self.temp("variant_tag_ptr");
+            self.inst(&format!(
+                "{} = getelementptr %struct.{}, ptr {}, i32 0, i32 {}",
+                field_ptr, id.0, pointer, index
+            ));
+            let loaded = self.temp("variant_tag_value");
+            self.inst(&format!(
+                "{} = load {}, ptr {}",
+                loaded,
+                field_ty.text(),
+                field_ptr
+            ));
+            let value_ty = match info.ty {
+                Type::Bool => LlvmType::I1,
+                Type::Char | Type::WChar => LlvmType::I32,
+                _ => LlvmType::I64,
+            };
+            tag_values.push(Value {
+                repr: loaded,
+                ty: value_ty,
+            });
+        }
+        let occurrence = &variant.occurrences[requirement.occurrence];
+        let mut alternative_conditions = Vec::new();
+        for alternative in &occurrence.alternatives {
+            let mut groups = Vec::new();
+            if occurrence.tags.len() != alternative.labels.len() {
+                alternative_conditions.push("false".to_owned());
+                continue;
+            }
+            for (position, tag_name) in occurrence.tags.iter().enumerate() {
+                let Some(tag_index) = variant
+                    .tag_fields
+                    .iter()
+                    .position(|tag| &tag.name == tag_name)
+                else {
+                    groups.push("false".to_owned());
+                    continue;
+                };
+                let selector = &tag_values[tag_index];
+                let labels = &alternative.labels[position];
+                let mut conditions = Vec::new();
+                for label in labels {
+                    if let Some(condition) = self.label_condition(label, selector, None)? {
+                        conditions.push(condition);
+                    }
+                }
+                if conditions.is_empty() {
+                    groups.push("false".to_owned());
+                } else {
+                    groups.push(self.or_conditions(conditions));
+                }
+            }
+            if groups.is_empty() {
+                alternative_conditions.push("false".to_owned());
+            } else {
+                alternative_conditions.push(self.and_conditions(groups));
+            }
+        }
+        let any_alternative = if alternative_conditions.is_empty() {
+            "false".to_owned()
+        } else {
+            self.or_conditions(alternative_conditions.clone())
+        };
+        let present = if requirement.is_else {
+            if !occurrence.else_present {
+                "false".to_owned()
+            } else {
+                let negated = self.temp("variant_else");
+                self.inst(&format!("{} = xor i1 {}, true", negated, any_alternative));
+                negated
+            }
+        } else {
+            let index = requirement
+                .alternative
+                .ok_or_else(|| "llvm backend: missing variant alternative".to_owned())?;
+            alternative_conditions
+                .get(index)
+                .cloned()
+                .ok_or_else(|| "llvm backend: variant alternative index out of range".to_owned())?
+        };
+        Ok(Some(present))
+    }
+
+    fn check_variant_field_access(
+        &mut self,
+        pointer: &str,
+        ty: LlvmType,
+        field: &str,
+    ) -> Result<(), String> {
+        let Some(present) = self.variant_field_present_condition(pointer, ty, field)? else {
+            return Ok(());
+        };
+        let ok = self.new_label("variant_field_ok");
+        let fail = self.new_label("variant_field_fail");
+        self.inst(&format!(
+            "br i1 {}, label %{}, label %{}",
+            present, ok, fail
+        ));
+        self.terminated = true;
+        self.start_block(&fail);
+        let code = self.string_constant("TAGFAIL");
+        let message = self.string_constant("variant field is not active");
+        self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+        self.inst("unreachable");
+        self.terminated = true;
+        self.start_block(&ok);
+        Ok(())
+    }
+
+    fn field_pointer_checked(
+        &mut self,
+        pointer: String,
+        ty: LlvmType,
+        field: &str,
+    ) -> Result<(String, LlvmType), String> {
+        self.check_variant_field_access(&pointer, ty, field)?;
+        self.field_pointer_from(pointer, ty, field)
+    }
+
     fn llvm_size_of_type(&mut self, ty: LlvmType) -> Value {
         let pointer = self.temp("size_ptr");
         self.inst(&format!(
@@ -7574,6 +7725,14 @@ impl<'a> Generator<'a> {
                 let ty = arg
                     .ty()
                     .ok_or_else(|| "llvm backend: SIZE argument has no mode".to_owned())?;
+                if matches!(ty, Type::Struct(id) if self.modes.get(id).variant.is_some()) {
+                    let size = crate::modes::layout_type_size(ty, self.modes)
+                        .ok_or_else(|| "llvm backend: cannot size variant structure".to_owned())?;
+                    return Ok(Value {
+                        repr: size.to_string(),
+                        ty: LlvmType::I64,
+                    });
+                }
                 let llvm_ty = llvm_type(&ty, self.modes)?;
                 Ok(self.llvm_size_of_type(llvm_ty))
             }

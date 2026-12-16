@@ -406,32 +406,10 @@ fn finalize_variant_structs(table: &mut ModeTable) -> Result<(), Error> {
                 crate::modes::VariantItem::Fixed(info) => flat.push(info.clone()),
                 crate::modes::VariantItem::Variant(index) => {
                     let occurrence = &variant.occurrences[*index];
-                    let mut candidates = occurrence
-                        .alternatives
-                        .iter()
-                        .map(|alternative| alternative.fields.clone())
-                        .collect::<Vec<_>>();
-                    if occurrence.else_present {
-                        candidates.push(occurrence.else_fields.clone());
+                    for alternative in &occurrence.alternatives {
+                        flat.extend(alternative.fields.iter().cloned());
                     }
-                    let mut best: Option<(u64, Vec<FieldInfo>)> = None;
-                    for candidate in candidates {
-                        let size = crate::modes::layout_struct_size(
-                            candidate.iter().map(|field| field.ty),
-                            table,
-                        )
-                        .map(|(size, _)| size)
-                        .unwrap_or(0);
-                        if best
-                            .as_ref()
-                            .is_none_or(|(best_size, _)| size >= *best_size)
-                        {
-                            best = Some((size, candidate));
-                        }
-                    }
-                    if let Some((_, fields)) = best {
-                        flat.extend(fields);
-                    }
+                    flat.extend(occurrence.else_fields.iter().cloned());
                 }
             }
         }

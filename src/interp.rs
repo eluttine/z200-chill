@@ -4438,9 +4438,7 @@ impl<'a> Interpreter<'a> {
             | Type::Access(_)
             | Type::PowerSet(_)
             | Type::DynamicArray { .. } => Some(8),
-            Type::Struct(id) => self
-                .struct_layout(self.modes.get(id).fields.iter().map(|field| field.ty))
-                .map(|(_, align)| align),
+            Type::Struct(id) => crate::modes::layout_type_align(Type::Struct(id), &self.modes),
             Type::Moreta(id) => self
                 .struct_layout(self.modes.get_moreta(id).components.iter().filter_map(
                     |component| match component {
@@ -4493,9 +4491,7 @@ impl<'a> Interpreter<'a> {
             Type::Access(_) => Some(48),
             Type::PowerSet(_) => Some(16),
             Type::DynamicArray { .. } => Some(24),
-            Type::Struct(id) => self
-                .struct_layout(self.modes.get(id).fields.iter().map(|field| field.ty))
-                .map(|(size, _)| size),
+            Type::Struct(id) => crate::modes::layout_type_size(Type::Struct(id), &self.modes),
             Type::Moreta(id) => self
                 .struct_layout(self.modes.get_moreta(id).components.iter().filter_map(
                     |component| match component {
@@ -5624,9 +5620,15 @@ impl<'a> Interpreter<'a> {
                 path,
                 ..
             } => {
+                let root_ty = self
+                    .find_var_cell(root)
+                    .map(|cell| cell.borrow().ty)
+                    .ok_or_else(|| {
+                        Error::coded("E0505", span, format!("unknown variable `{root}`"))
+                    })?;
                 let value = self.read_var(root, span)?;
-                let value = if indices.is_empty() {
-                    value
+                let (value, base_ty) = if indices.is_empty() {
+                    (value, root_ty)
                 } else {
                     let array = array.ok_or_else(|| {
                         Error::coded("E0500", span, "internal: indexed field has no array mode")
@@ -5638,8 +5640,14 @@ impl<'a> Interpreter<'a> {
                         index_values.push(index);
                     }
                     let offset = array_offset(array, &index_values, span)?;
-                    read_array_at(value, offset, span)?
+                    let element_ty = match array {
+                        Type::Array(array) => array.element.ty(),
+                        Type::MultiArray(array) => array.element.ty(),
+                        _ => root_ty,
+                    };
+                    (read_array_at(value, offset, span)?, element_ty)
                 };
+                self.check_variant_path_present(&value, base_ty, path, span)?;
                 read_path(value, path, span)
             }
             ir::AssignTarget::Index {
@@ -5782,11 +5790,22 @@ impl<'a> Interpreter<'a> {
                     let cell = self.find_var_cell(root).ok_or_else(|| {
                         Error::coded("E0505", span, format!("unknown variable `{root}`"))
                     })?;
+                    let root_ty = cell.borrow().ty;
                     let mut var = cell.borrow_mut();
                     let target = match offset {
                         Some(offset) => array_at_mut(&mut var.value, offset, span)?,
                         None => &mut var.value,
                     };
+                    let base_ty = if offset.is_some() {
+                        match array {
+                            Some(Type::Array(array)) => array.element.ty(),
+                            Some(Type::MultiArray(array)) => array.element.ty(),
+                            _ => root_ty,
+                        }
+                    } else {
+                        root_ty
+                    };
+                    self.check_variant_path_present(&target.clone(), base_ty, path, span)?;
                     assign_path(target, path, value, span)
                 })();
                 if let Some(object) = object {
