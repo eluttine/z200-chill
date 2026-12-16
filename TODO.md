@@ -56,7 +56,8 @@ silently skipped.
 - [x] All Appendix III.2 predefined routines (`INTTIME` completes the list).
 - [x] Freeze C backend supported subset and keep `tests/native_run_ok.txt` gate.
 - [x] Procedure `PRE`/`POST` conditions (`PREFAIL`/`POSTFAIL`).
-- [ ] Runtime-parameterized mode arguments and unbounded string bounds.
+- [x] Runtime-parameterized array/string mode arguments.
+- [ ] Unbounded string bounds.
 - [ ] Remaining exception names (`TAGFAIL`, `THIS_FAIL`).
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.

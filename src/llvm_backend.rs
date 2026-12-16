@@ -6796,6 +6796,62 @@ impl<'a> Generator<'a> {
         }
     }
 
+    fn dynamic_mode_bound(
+        &mut self,
+        origin: Type,
+        bound: &Node,
+        span: crate::lexer::Span,
+    ) -> Result<Value, String> {
+        let raw = self.expr(bound)?;
+        let value = self.convert(raw, LlvmType::I64)?;
+        let (low, high) = match origin {
+            Type::Array(array) => (
+                i64::try_from(array.low).map_err(|_| {
+                    "llvm backend: array mode lower bound does not fit i64".to_owned()
+                })?,
+                i64::try_from(array.high).map_err(|_| {
+                    "llvm backend: array mode upper bound does not fit i64".to_owned()
+                })?,
+            ),
+            Type::BoundedString { length, .. } | Type::WBoundedString { length, .. } => (
+                0,
+                i64::try_from(length)
+                    .map_err(|_| "llvm backend: string mode length does not fit i64".to_owned())?,
+            ),
+            other => {
+                return Err(format!(
+                    "llvm backend: mode `{}` is not parameterizable",
+                    other.describe()
+                ))
+            }
+        };
+        let _ = span;
+        let checked = self.temp("mode_bound");
+        self.inst(&format!(
+            "{} = call i64 @z_check_range(i64 {}, i64 {}, i64 {})",
+            checked, value.repr, low, high
+        ));
+        Ok(Value {
+            repr: checked,
+            ty: LlvmType::I64,
+        })
+    }
+
+    fn llvm_size_of_type(&mut self, ty: LlvmType) -> Value {
+        let pointer = self.temp("size_ptr");
+        self.inst(&format!(
+            "{} = getelementptr [1 x {}], ptr null, i64 1",
+            pointer,
+            ty.text()
+        ));
+        let size = self.temp("size");
+        self.inst(&format!("{} = ptrtoint ptr {} to i64", size, pointer));
+        Value {
+            repr: size,
+            ty: LlvmType::I64,
+        }
+    }
+
     fn builtin(
         &mut self,
         builtin: crate::builtins::Builtin,
@@ -7202,6 +7258,21 @@ impl<'a> Generator<'a> {
                 let arg = args
                     .first()
                     .ok_or_else(|| "llvm backend: LENGTH requires an argument".to_owned())?;
+                if let ir::Expr::ModeArgument {
+                    origin,
+                    bound,
+                    span: arg_span,
+                } = arg.as_ref()
+                {
+                    let checked = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
+                    return match origin {
+                        Type::BoundedString { .. } | Type::WBoundedString { .. } => Ok(checked),
+                        other => Err(format!(
+                            "llvm backend: LENGTH does not support parameterized {}",
+                            other.describe()
+                        )),
+                    };
+                }
                 let arg_ty = arg
                     .ty()
                     .ok_or_else(|| "llvm backend: LENGTH argument has no mode".to_owned())?;
@@ -7296,28 +7367,94 @@ impl<'a> Generator<'a> {
                 })
             }
             Builtin::Size => {
-                let ty = args
+                let arg = args
                     .first()
-                    .and_then(|arg| arg.ty())
+                    .ok_or_else(|| "llvm backend: SIZE requires an argument".to_owned())?;
+                if let ir::Expr::ModeArgument {
+                    origin,
+                    bound,
+                    span: arg_span,
+                } = arg.as_ref()
+                {
+                    let checked = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
+                    let size = match origin {
+                        Type::Array(array) => {
+                            let element_ty = llvm_type(&array.element.ty(), self.modes)?;
+                            let element_size = self.llvm_size_of_type(element_ty).repr;
+                            let low = i64::try_from(array.low).map_err(|_| {
+                                "llvm backend: array mode lower bound does not fit i64".to_owned()
+                            })?;
+                            let offset = self.temp("mode_count_offset");
+                            self.inst(&format!("{} = sub i64 {}, {}", offset, checked.repr, low));
+                            let count = self.temp("mode_count");
+                            self.inst(&format!("{} = add i64 {}, 1", count, offset));
+                            let size = self.temp("mode_array_size");
+                            self.inst(&format!("{} = mul i64 {}, {}", size, count, element_size));
+                            Value {
+                                repr: size,
+                                ty: LlvmType::I64,
+                            }
+                        }
+                        Type::BoundedString { .. } | Type::WBoundedString { .. } => {
+                            let llvm_ty = llvm_type(origin, self.modes)?;
+                            self.llvm_size_of_type(llvm_ty)
+                        }
+                        other => {
+                            return Err(format!(
+                                "llvm backend: SIZE does not support parameterized {}",
+                                other.describe()
+                            ))
+                        }
+                    };
+                    return Ok(size);
+                }
+                let ty = arg
+                    .ty()
                     .ok_or_else(|| "llvm backend: SIZE argument has no mode".to_owned())?;
                 let llvm_ty = llvm_type(&ty, self.modes)?;
-                let pointer = self.temp("size_ptr");
-                self.inst(&format!(
-                    "{} = getelementptr [1 x {}], ptr null, i64 1",
-                    pointer,
-                    llvm_ty.text()
-                ));
-                let size = self.temp("size");
-                self.inst(&format!("{} = ptrtoint ptr {} to i64", size, pointer));
-                Ok(Value {
-                    repr: size,
-                    ty: LlvmType::I64,
-                })
+                Ok(self.llvm_size_of_type(llvm_ty))
             }
             Builtin::Upper | Builtin::Lower => {
-                let ty = args
+                let arg = args
                     .first()
-                    .and_then(|arg| arg.ty())
+                    .ok_or_else(|| "llvm backend: UPPER/LOWER requires an argument".to_owned())?;
+                if let ir::Expr::ModeArgument {
+                    origin,
+                    bound,
+                    span: arg_span,
+                } = arg.as_ref()
+                {
+                    let checked = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
+                    let upper = builtin == Builtin::Upper;
+                    let repr = match origin {
+                        Type::Array(array) => {
+                            if upper {
+                                checked.repr
+                            } else {
+                                array.low.to_string()
+                            }
+                        }
+                        Type::BoundedString { .. } | Type::WBoundedString { .. } => {
+                            if upper {
+                                checked.repr
+                            } else {
+                                "1".to_owned()
+                            }
+                        }
+                        other => {
+                            return Err(format!(
+                                "llvm backend: UPPER/LOWER does not support parameterized {}",
+                                other.describe()
+                            ))
+                        }
+                    };
+                    return Ok(Value {
+                        repr,
+                        ty: LlvmType::I64,
+                    });
+                }
+                let ty = arg
+                    .ty()
                     .ok_or_else(|| "llvm backend: UPPER/LOWER argument has no mode".to_owned())?;
                 let upper = builtin == Builtin::Upper;
                 let (repr, result_ty) = match ty {
@@ -8855,6 +8992,7 @@ fn expression_name(expr: &ir::Expr) -> &'static str {
         ir::Expr::Bits { .. } => "bits",
         ir::Expr::Null { .. } => "NULL",
         ir::Expr::ModeValue { .. } => "mode name",
+        ir::Expr::ModeArgument { .. } => "parameterized mode argument",
         ir::Expr::This { .. } => "THIS",
         ir::Expr::Start { .. } => "START",
         ir::Expr::SelfValue { .. } => "SELF",

@@ -172,6 +172,11 @@ pub enum Expr {
         ty: Type,
         span: Span,
     },
+    ModeArgument {
+        origin: Type,
+        bound: Node,
+        span: Span,
+    },
     TextIo {
         kind: crate::builtins::TextIo,
         target: String,
@@ -297,6 +302,7 @@ impl Expr {
             | Self::Index { span, .. }
             | Self::Builtin { span, .. }
             | Self::ModeValue { span, .. }
+            | Self::ModeArgument { span, .. }
             | Self::TextIo { span, .. }
             | Self::TextIndex { span, .. }
             | Self::TextSub { span, .. }
@@ -357,6 +363,7 @@ impl Expr {
             | Self::TextIndex { ty, .. }
             | Self::TextSub { ty, .. } => *ty,
             Self::ModeValue { ty, .. } => Some(*ty),
+            Self::ModeArgument { origin, .. } => Some(*origin),
             Self::TextIo { .. } => None,
         }
     }
@@ -1523,6 +1530,14 @@ impl Lowerer<'_> {
             let ty = self.check.types.get(&span).copied();
 
             let lowered = match self.check.resolutions.get(&span) {
+                Some(ApplyResolution::ModeArgument(origin)) => Rc::new(Expr::ModeArgument {
+                    origin: *origin,
+                    bound: args
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| Error::new(span, "mode argument has no bound expression"))?,
+                    span,
+                }),
                 Some(ApplyResolution::Conversion(kind)) => {
                     let ty = ty.ok_or_else(|| {
                         Error::new(span, "internal: conversion has no checked mode")

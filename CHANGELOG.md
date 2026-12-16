@@ -4,6 +4,8 @@
 
 ### Added
 
+- Runtime-parameterized array and string mode arguments for `SIZE`, `UPPER`,
+  `LOWER`, and `LENGTH` in interpreter and LLVM, with runtime `RANGEFAIL` checks.
 - LLVM multiple assignment for aggregate array and record targets.
 - LLVM `GOTO` out of nested cleanup scopes: `BEGIN`, labelled actions, loops,
   timing actions, and handled blocks now unwind their cleanup, handlers, and

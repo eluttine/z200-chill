@@ -56,8 +56,9 @@ are noted where they matter.
   operations, including the `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
   `LENGTH` for strings, text, events, and buffers, layout-based `SIZE`,
   `UPPER`/`LOWER` for integer, float, char, string, array, and indexed text
-  modes, `EOLN`, `WAIT`, `EXPIRED`, `INTTIME`, named and inline mode arguments
-  for `SIZE`/`UPPER`/`LOWER`/`LENGTH`, and floating-point math predefined
+  modes, `EOLN`, `WAIT`, `EXPIRED`, `INTTIME`, named, inline, and
+  runtime-parameterized array/string mode arguments for
+  `SIZE`/`UPPER`/`LOWER`/`LENGTH`, and floating-point math predefined
   routines.
 - Assignments, including multiple assignment (`a, b := value`, including
   aggregate array/record targets), all standard compound assignment operators (`:=`, `+:=`, `-:=`, `*:=`, `/:=`, `//:=`,

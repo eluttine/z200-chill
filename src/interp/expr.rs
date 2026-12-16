@@ -1,6 +1,47 @@
 use super::*;
 
 impl<'a> Interpreter<'a> {
+    fn dynamic_mode_bound(
+        &mut self,
+        origin: Type,
+        bound: &ir::Node,
+        span: Span,
+    ) -> Result<i128, Error> {
+        let raw = self.eval_ir(bound)?;
+        let (value, _) = self.expect_int(raw, bound.span())?;
+        match origin {
+            Type::Array(array) => {
+                if value < array.low || value > array.high {
+                    return Err(Error::exception(
+                        "RANGEFAIL",
+                        span,
+                        format!(
+                            "RANGEFAIL: array mode bound {value} is outside {}:{}",
+                            array.low, array.high
+                        ),
+                    ));
+                }
+            }
+            Type::BoundedString { length, .. } | Type::WBoundedString { length, .. } => {
+                if value < 0 || value > length as i128 {
+                    return Err(Error::exception(
+                        "RANGEFAIL",
+                        span,
+                        format!("RANGEFAIL: string mode length {value} is outside 0:{length}"),
+                    ));
+                }
+            }
+            other => {
+                return Err(Error::coded(
+                    "E0507",
+                    span,
+                    format!("mode `{}` is not parameterizable", other.describe()),
+                ))
+            }
+        }
+        Ok(value)
+    }
+
     pub(super) fn eval_ir(&mut self, expr: &ir::Expr) -> Result<Value, Error> {
         match expr {
             ir::Expr::Integer {
@@ -28,6 +69,11 @@ impl<'a> Interpreter<'a> {
                 "E0507",
                 *span,
                 "a mode name cannot be used as a value",
+            )),
+            ir::Expr::ModeArgument { span, .. } => Err(Error::coded(
+                "E0507",
+                *span,
+                "a mode argument cannot be used as a value",
             )),
             ir::Expr::Null { .. } => Ok(Value::Ref(None)),
             ir::Expr::This { span, .. } => {
@@ -376,6 +422,31 @@ impl<'a> Interpreter<'a> {
                                 "LENGTH requires an argument",
                             ));
                         };
+                        if let ir::Expr::ModeArgument {
+                            origin,
+                            bound,
+                            span: arg_span,
+                        } = arg.as_ref()
+                        {
+                            let value = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
+                            let length = match origin {
+                                Type::BoundedString { .. } | Type::WBoundedString { .. } => value,
+                                other => {
+                                    return Err(Error::coded(
+                                        "E0507",
+                                        *span,
+                                        format!(
+                                            "LENGTH does not support parameterized {}",
+                                            other.describe()
+                                        ),
+                                    ))
+                                }
+                            };
+                            return Ok(Value::Int {
+                                value: length,
+                                kind: None,
+                            });
+                        }
                         let ty = arg.ty().ok_or_else(|| {
                             Error::coded("E0500", *span, "LENGTH argument has no mode")
                         })?;
@@ -437,6 +508,64 @@ impl<'a> Interpreter<'a> {
                         let Some(arg) = args.first() else {
                             return Err(Error::coded("E0507", *span, "SIZE requires an argument"));
                         };
+                        if let ir::Expr::ModeArgument {
+                            origin,
+                            bound,
+                            span: arg_span,
+                        } = arg.as_ref()
+                        {
+                            let value = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
+                            let size = match origin {
+                                Type::Array(array) => {
+                                    let element = self.type_size(array.element.ty()).ok_or_else(
+                                        || {
+                                            Error::coded(
+                                                "E0507",
+                                                *span,
+                                                format!(
+                                                    "SIZE does not support parameterized {} elements",
+                                                    array.element.ty().describe()
+                                                ),
+                                            )
+                                        },
+                                    )?;
+                                    let count = value - array.low + 1;
+                                    let count = u64::try_from(count).map_err(|_| {
+                                        Error::exception(
+                                            "RANGEFAIL",
+                                            *arg_span,
+                                            "RANGEFAIL: invalid parameterized array bounds",
+                                        )
+                                    })?;
+                                    element.checked_mul(count).ok_or_else(|| {
+                                        Error::coded("E0502", *span, "SIZE overflow")
+                                    })?
+                                }
+                                Type::BoundedString { .. } | Type::WBoundedString { .. } => {
+                                    self.type_size(*origin).ok_or_else(|| {
+                                        Error::coded(
+                                            "E0507",
+                                            *span,
+                                            format!("SIZE does not support {}", origin.describe()),
+                                        )
+                                    })?
+                                }
+                                other => {
+                                    return Err(Error::coded(
+                                        "E0507",
+                                        *span,
+                                        format!(
+                                            "SIZE does not support parameterized {}",
+                                            other.describe()
+                                        ),
+                                    ))
+                                }
+                            };
+                            return Ok(Value::Int {
+                                value: i128::from(size),
+                                kind: None,
+                            });
+                        }
                         let ty = arg.ty().ok_or_else(|| {
                             Error::coded("E0500", *span, "SIZE argument has no mode")
                         })?;
@@ -460,6 +589,45 @@ impl<'a> Interpreter<'a> {
                                 "UPPER/LOWER require an argument",
                             ));
                         };
+                        if let ir::Expr::ModeArgument {
+                            origin,
+                            bound,
+                            span: arg_span,
+                        } = arg.as_ref()
+                        {
+                            let value = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
+                            let upper = matches!(builtin, crate::builtins::Builtin::Upper);
+                            let result = match origin {
+                                Type::Array(array) => {
+                                    if upper {
+                                        value
+                                    } else {
+                                        array.low
+                                    }
+                                }
+                                Type::BoundedString { .. } | Type::WBoundedString { .. } => {
+                                    if upper {
+                                        value
+                                    } else {
+                                        1
+                                    }
+                                }
+                                other => {
+                                    return Err(Error::coded(
+                                        "E0507",
+                                        *span,
+                                        format!(
+                                            "UPPER/LOWER does not support parameterized {}",
+                                            other.describe()
+                                        ),
+                                    ))
+                                }
+                            };
+                            return Ok(Value::Int {
+                                value: result,
+                                kind: None,
+                            });
+                        }
                         let ty = arg.ty().ok_or_else(|| {
                             Error::coded("E0500", *span, "UPPER/LOWER argument has no mode")
                         })?;

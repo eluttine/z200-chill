@@ -112,6 +112,9 @@ Implemented in `z200c`:
   `EXCEPTIONS` lists enforced and matched between spec and body signatures;
 - source-map diagnostics with stable codes, multi-error checker reporting, a parser
   nesting limit, and fixture-based parser/sema/run tests;
+- runtime-parameterized array and string mode arguments in `SIZE`, `UPPER`,
+  `LOWER`, and `LENGTH`, such as `Vec(n)` and `Str(n)` for named array/string
+  origin modes, with runtime bound checks (`RANGEFAIL`);
 - floating-point `FLOAT`, literals, arithmetic/comparisons, and `%F` output;
 - arrays of structures, array slices, multidimensional arrays, array literals, and
   labelled array tuples;

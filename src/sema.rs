@@ -84,6 +84,7 @@ pub enum ApplyResolution {
         value: i128,
     },
     Mode(Type),
+    ModeArgument(Type),
     Method {
         proc_span: Span,
         result: Option<Type>,
@@ -1789,15 +1790,62 @@ impl Checker {
         })
     }
 
-    fn mode_argument(&mut self, arg: &Expr) -> Option<Type> {
+    fn mode_argument(&mut self, arg: &Expr) -> Result<Option<Type>, Error> {
         if let Expr::ModeLiteral { mode, span } = arg {
-            let ty = self.resolve_mode(mode).ok()?;
+            let Some(ty) = self.resolve_mode(mode).ok() else {
+                return Ok(None);
+            };
             self.types.insert(*span, ty);
             self.resolutions.insert(*span, ApplyResolution::Mode(ty));
-            return Some(ty);
+            return Ok(Some(ty));
+        }
+        if let Expr::Apply { name, args, span } = arg {
+            if args.len() == 1 {
+                let mode_ref = ModeRef {
+                    name: name.clone(),
+                    arrays: Vec::new(),
+                    string_length: None,
+                    varying: false,
+                    access: false,
+                    powerset: false,
+                    reference: false,
+                    row: false,
+                    element_reference: false,
+                    element_row: false,
+                    buffer_element: None,
+                    access_indexed: false,
+                    access_index: None,
+                    range: None,
+                    access_wide: false,
+                    span: *span,
+                };
+                if let Ok(origin) = self.resolve_mode(&mode_ref) {
+                    if matches!(
+                        origin,
+                        Type::Array(_) | Type::BoundedString { .. } | Type::WBoundedString { .. }
+                    ) {
+                        let bound_ty = self.check_expr(&args[0])?;
+                        if !bound_ty.is_int() {
+                            return Err(Error::coded(
+                                "E0404",
+                                args[0].span(),
+                                format!(
+                                    "mode argument bound must be an integer, found {}",
+                                    bound_ty.describe()
+                                ),
+                            ));
+                        }
+                        self.types.insert(*span, origin);
+                        self.resolutions
+                            .insert(*span, ApplyResolution::ModeArgument(origin));
+                        return Ok(Some(origin));
+                    }
+                }
+            }
+            return Ok(None);
         }
         let Expr::Name { name, span } = arg else {
-            return None;
+            return Ok(None);
         };
         let mode_ref = ModeRef {
             name: name.clone(),
@@ -1817,10 +1865,12 @@ impl Checker {
             access_wide: false,
             span: *span,
         };
-        let ty = self.resolve_mode(&mode_ref).ok()?;
+        let Some(ty) = self.resolve_mode(&mode_ref).ok() else {
+            return Ok(None);
+        };
         self.types.insert(*span, ty);
         self.resolutions.insert(*span, ApplyResolution::Mode(ty));
-        Some(ty)
+        Ok(Some(ty))
     }
 
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
@@ -5165,7 +5215,7 @@ impl Checker {
                             "LENGTH takes exactly one argument",
                         ));
                     }
-                    let ty = if let Some(ty) = self.mode_argument(&args[0]) {
+                    let ty = if let Some(ty) = self.mode_argument(&args[0])? {
                         ty
                     } else {
                         self.check_expr(&args[0])?
@@ -5216,7 +5266,7 @@ impl Checker {
                             "SIZE takes exactly one argument",
                         ));
                     }
-                    if self.mode_argument(&args[0]).is_none() {
+                    if self.mode_argument(&args[0])?.is_none() {
                         self.check_expr(&args[0])?;
                     }
                     Some(Type::IntLiteral)
@@ -5229,7 +5279,7 @@ impl Checker {
                             "UPPER/LOWER take exactly one argument",
                         ));
                     }
-                    let ty = if let Some(ty) = self.mode_argument(&args[0]) {
+                    let ty = if let Some(ty) = self.mode_argument(&args[0])? {
                         ty
                     } else {
                         self.check_expr(&args[0])?
