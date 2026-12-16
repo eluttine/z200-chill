@@ -20,6 +20,19 @@ mod types;
 use declarations::*;
 use types::*;
 
+#[derive(Debug, Clone)]
+enum GotoExitOp {
+    Cleanup(String),
+    HandlerLeave(String),
+    DeadlinePop,
+}
+
+#[derive(Debug, Clone)]
+struct GotoScope {
+    key: String,
+    ops: Vec<GotoExitOp>,
+}
+
 struct Generator<'a> {
     check: &'a CheckResult,
     lowered: &'a Lowered,
@@ -71,8 +84,8 @@ struct Generator<'a> {
     range_bounds: HashMap<String, (i64, i64)>,
     checked_ints: HashSet<(String, i64, i64)>,
     procedure_post: Option<Node>,
-    goto_depths: HashMap<String, usize>,
-    goto_depth: usize,
+    goto_labels: HashMap<String, Vec<String>>,
+    goto_scopes: Vec<GotoScope>,
     result_kind: Option<crate::types::IntKind>,
 }
 
@@ -1052,8 +1065,8 @@ pub fn generate(
                     range_bounds: HashMap::new(),
                     checked_ints: HashSet::new(),
                     procedure_post: None,
-                    goto_depths: HashMap::new(),
-                    goto_depth: 0,
+                    goto_labels: HashMap::new(),
+                    goto_scopes: Vec::new(),
                     result_kind: None,
                 };
                 let function = generator.procedure(proc_def, module)?;
@@ -1131,8 +1144,8 @@ pub fn generate(
                 range_bounds: HashMap::new(),
                 checked_ints: HashSet::new(),
                 procedure_post: None,
-                goto_depths: HashMap::new(),
-                goto_depth: 0,
+                goto_labels: HashMap::new(),
+                goto_scopes: Vec::new(),
                 result_kind: None,
             };
             let function = generator.moreta_method(id, proc_def, name)?;
@@ -1197,8 +1210,8 @@ pub fn generate(
             range_bounds: HashMap::new(),
             checked_ints: HashSet::new(),
             procedure_post: None,
-            goto_depths: HashMap::new(),
-            goto_depth: 0,
+            goto_labels: HashMap::new(),
+            goto_scopes: Vec::new(),
             result_kind: None,
         };
         let function = generator.process_function(*module, process, &sig)?;
@@ -1291,8 +1304,8 @@ pub fn generate(
             range_bounds: HashMap::new(),
             checked_ints: HashSet::new(),
             procedure_post: None,
-            goto_depths: HashMap::new(),
-            goto_depth: 0,
+            goto_labels: HashMap::new(),
+            goto_scopes: Vec::new(),
             result_kind: None,
         };
         let run = generator.module_run(module)?;
@@ -3169,7 +3182,7 @@ impl<'a> Generator<'a> {
             )
         })?;
         self.register_imported_globals();
-        self.prepare_goto_labels(body.as_slice())?;
+        self.prepare_goto_labels(body.as_slice(), Vec::new())?;
         self.prepare_handlers(module.span, body.as_slice())?;
         let cleanup = self.cleanup_mark();
         self.function_cleanup = Some(cleanup.clone());
@@ -3296,7 +3309,7 @@ impl<'a> Generator<'a> {
             }
         }
         if module.handler.is_some() {
-            self.handled(module.span, body.as_slice())?;
+            self.handled(module.span, body.as_slice(), false)?;
         } else {
             self.stmts_with_pump(body.as_slice())?;
         }
@@ -3397,9 +3410,9 @@ impl<'a> Generator<'a> {
                 .insert(param.name.clone(), Local::new(symbol, *ty));
         }
         self.locals(&process.declarations)?;
-        self.prepare_goto_labels(body.as_slice())?;
+        self.prepare_goto_labels(body.as_slice(), Vec::new())?;
         if process.handler.is_some() {
-            self.handled(process.span, body.as_slice())?;
+            self.handled(process.span, body.as_slice(), false)?;
         } else {
             self.stmts(body.as_slice())?;
         }
@@ -3577,9 +3590,9 @@ impl<'a> Generator<'a> {
             self.check_condition(&pre, "PREFAIL", "precondition failed")?;
         }
         self.procedure_post = conditions.and_then(|conditions| conditions.post);
-        self.prepare_goto_labels(body.as_slice())?;
+        self.prepare_goto_labels(body.as_slice(), Vec::new())?;
         if proc_def.handler.is_some() {
-            self.handled(proc_def.span, body.as_slice())?;
+            self.handled(proc_def.span, body.as_slice(), false)?;
         } else {
             self.stmts(body.as_slice())?;
         }
@@ -3867,7 +3880,12 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn handled(&mut self, key: crate::lexer::Span, body: &[Stmt]) -> Result<(), String> {
+    fn handled(
+        &mut self,
+        key: crate::lexer::Span,
+        body: &[Stmt],
+        nested: bool,
+    ) -> Result<(), String> {
         let handler = self
             .lowered
             .bodies
@@ -3878,13 +3896,15 @@ impl<'a> Generator<'a> {
             .get(&key)
             .cloned()
             .ok_or_else(|| "llvm backend: missing handler state".to_owned())?;
+        let mut begin_span = None;
         let begin_block = if body.len() == 1 {
             if let Stmt::Begin {
                 declarations,
                 actions,
-                ..
+                span,
             } = &body[0]
             {
+                begin_span = Some(*span);
                 self.scopes.push(HashMap::new());
                 let decl_mark = self.cleanup_mark();
                 self.locals(declarations)?;
@@ -3917,11 +3937,41 @@ impl<'a> Generator<'a> {
         self.terminated = true;
 
         self.start_block(&action);
-        if let Some((actions, _)) = &begin_block {
-            self.stmts(actions)?;
+        let scope = if nested {
+            let mut ops = vec![
+                GotoExitOp::HandlerLeave(state.clone()),
+                GotoExitOp::Cleanup(mark.clone()),
+            ];
+            if let Some((_, decl_mark)) = &begin_block {
+                ops.push(GotoExitOp::Cleanup(decl_mark.clone()));
+            }
+            Some(self.goto_scope(Self::format_goto_key("handled", key, None), ops))
+        } else if let Some(span) = begin_span {
+            let decl_mark = begin_block
+                .as_ref()
+                .map(|(_, mark)| mark.clone())
+                .expect("begin block mark");
+            Some(self.goto_scope(
+                Self::format_goto_key("begin", span, None),
+                vec![GotoExitOp::Cleanup(decl_mark)],
+            ))
         } else {
-            self.stmts(body)?;
-        }
+            None
+        };
+        let result = if let Some(scope) = scope {
+            self.in_goto_scope(scope, |this| {
+                if let Some((actions, _)) = &begin_block {
+                    this.stmts(actions)
+                } else {
+                    this.stmts(body)
+                }
+            })
+        } else if let Some((actions, _)) = &begin_block {
+            self.stmts(actions)
+        } else {
+            self.stmts(body)
+        };
+        result?;
         if !self.terminated {
             self.inst(&format!("call void @z_handler_leave(ptr {})", state));
             self.cleanup_run(&mark);
@@ -3936,14 +3986,18 @@ impl<'a> Generator<'a> {
         let catch_all = handler
             .alternatives
             .iter()
-            .find(|alternative| alternative.exceptions.is_empty());
-        if let Some(alternative) = catch_all {
-            self.stmts(&alternative.actions)?;
+            .position(|alternative| alternative.exceptions.is_empty());
+        if let Some(index) = catch_all {
+            let alternative = &handler.alternatives[index];
+            let key = Self::format_goto_key("handled_alt", key, Some(index));
+            let scope = self.goto_scope(key, Vec::new());
+            let result = self.in_goto_scope(scope, |this| this.stmts(&alternative.actions));
+            result?;
             if !self.terminated {
                 self.br(&end);
             }
         } else {
-            for alternative in &handler.alternatives {
+            for (index, alternative) in handler.alternatives.iter().enumerate() {
                 let mut condition: Option<String> = None;
                 for name in &alternative.exceptions {
                     let name = self.string_constant(name);
@@ -3974,14 +4028,20 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&alternative_label);
-                self.stmts(&alternative.actions)?;
+                let key = Self::format_goto_key("handled_alt", key, Some(index));
+                let scope = self.goto_scope(key, Vec::new());
+                let result = self.in_goto_scope(scope, |this| this.stmts(&alternative.actions));
+                result?;
                 if !self.terminated {
                     self.br(&end);
                 }
                 self.start_block(&next);
             }
             if let Some(actions) = &handler.else_actions {
-                self.stmts(actions)?;
+                let key = Self::format_goto_key("handled_else", key, None);
+                let scope = self.goto_scope(key, Vec::new());
+                let result = self.in_goto_scope(scope, |this| this.stmts(actions));
+                result?;
                 if !self.terminated {
                     self.br(&end);
                 }
@@ -4002,14 +4062,13 @@ impl<'a> Generator<'a> {
 
     fn stmts_with_pump(&mut self, stmts: &[Stmt]) -> Result<(), String> {
         for (index, stmt) in stmts.iter().enumerate() {
-            if self.terminated {
-                if matches!(stmt, Stmt::Labelled { .. }) {
-                    self.terminated = false;
-                } else {
-                    continue;
-                }
+            let labelled = matches!(stmt, Stmt::Labelled { .. });
+            let was_terminated = self.terminated;
+            if was_terminated && !labelled {
+                continue;
             }
-            if index > 0
+            if !was_terminated
+                && index > 0
                 && !matches!(
                     stmt,
                     Stmt::Delay { .. }
@@ -4020,10 +4079,16 @@ impl<'a> Generator<'a> {
             {
                 self.inst("call void @z_runtime_pump_one()");
             }
-            let mark = self.cleanup_mark();
+            let mark = if labelled {
+                None
+            } else {
+                Some(self.cleanup_mark())
+            };
             self.stmt(stmt)?;
             if !self.terminated {
-                self.cleanup_run(&mark);
+                if let Some(mark) = mark {
+                    self.cleanup_run(&mark);
+                }
             }
         }
         Ok(())
@@ -4032,22 +4097,26 @@ impl<'a> Generator<'a> {
     fn stmts(&mut self, stmts: &[Stmt]) -> Result<(), String> {
         let mut first = true;
         for stmt in stmts {
-            if self.terminated {
-                if matches!(stmt, Stmt::Labelled { .. }) {
-                    self.terminated = false;
-                } else {
-                    continue;
-                }
+            let labelled = matches!(stmt, Stmt::Labelled { .. });
+            let was_terminated = self.terminated;
+            if was_terminated && !labelled {
+                continue;
             }
             if first {
                 first = false;
-            } else if self.in_process {
+            } else if !was_terminated && self.in_process {
                 self.inst("call void @z_process_yield()");
             }
-            let mark = self.cleanup_mark();
+            let mark = if labelled {
+                None
+            } else {
+                Some(self.cleanup_mark())
+            };
             self.stmt(stmt)?;
             if !self.terminated {
-                self.cleanup_run(&mark);
+                if let Some(mark) = mark {
+                    self.cleanup_run(&mark);
+                }
             }
         }
         Ok(())
@@ -4099,7 +4168,17 @@ impl<'a> Generator<'a> {
         self.terminated = true;
 
         self.start_block(&action);
-        self.stmts(body)?;
+        let action_key = Self::format_goto_key("timing_body", span, None);
+        let action_scope = self.goto_scope(
+            action_key,
+            vec![
+                GotoExitOp::HandlerLeave(state.clone()),
+                GotoExitOp::DeadlinePop,
+                GotoExitOp::Cleanup(mark.clone()),
+            ],
+        );
+        let result = self.in_goto_scope(action_scope, |this| this.stmts(body));
+        result?;
         if !self.terminated {
             self.inst(&format!("call void @z_handler_leave(ptr {})", state));
             self.inst("call void @z_deadline_pop()");
@@ -4132,8 +4211,14 @@ impl<'a> Generator<'a> {
         self.inst("unreachable");
         self.terminated = true;
         self.start_block(&run_timeout);
-        self.stmts(timeout)?;
+        let timeout_mark = self.cleanup_mark();
+        let timeout_key = Self::format_goto_key("timing_timeout", span, None);
+        let timeout_scope =
+            self.goto_scope(timeout_key, vec![GotoExitOp::Cleanup(timeout_mark.clone())]);
+        let result = self.in_goto_scope(timeout_scope, |this| this.stmts(timeout));
+        result?;
         if !self.terminated {
+            self.cleanup_run(&timeout_mark);
             self.br(&end);
         }
         self.start_block(&end);
@@ -4142,6 +4227,7 @@ impl<'a> Generator<'a> {
 
     fn case_stmt(
         &mut self,
+        span: crate::lexer::Span,
         selectors: &[Node],
         alternatives: &[ir::CaseAlternativeIr],
         else_actions: Option<&[Stmt]>,
@@ -4180,7 +4266,7 @@ impl<'a> Generator<'a> {
         }
 
         let end = self.new_label("case_end");
-        for alternative in alternatives {
+        for (index, alternative) in alternatives.iter().enumerate() {
             let next = self.new_label("case_next");
             let body = self.new_label("case_body");
             let mut groups = Vec::new();
@@ -4210,8 +4296,11 @@ impl<'a> Generator<'a> {
             self.terminated = true;
             self.start_block(&body);
             self.scopes.push(HashMap::new());
-            self.stmts(&alternative.body)?;
+            let key = Self::format_goto_key("case_alt", alternative.span, Some(index));
+            let scope = self.goto_scope(key, Vec::new());
+            let result = self.in_goto_scope(scope, |this| this.stmts(&alternative.body));
             self.scopes.pop();
+            result?;
             if !self.terminated {
                 self.br(&end);
             }
@@ -4219,8 +4308,11 @@ impl<'a> Generator<'a> {
         }
         if let Some(actions) = else_actions {
             self.scopes.push(HashMap::new());
-            self.stmts(actions)?;
+            let key = Self::format_goto_key("case_else", span, None);
+            let scope = self.goto_scope(key, Vec::new());
+            let result = self.in_goto_scope(scope, |this| this.stmts(actions));
             self.scopes.pop();
+            result?;
         }
         if !self.terminated {
             self.br(&end);
@@ -5645,7 +5737,12 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
-    fn do_loop(&mut self, control: &DoControlIr, body: &[Stmt]) -> Result<(), String> {
+    fn do_loop(
+        &mut self,
+        span: crate::lexer::Span,
+        control: &DoControlIr,
+        body: &[Stmt],
+    ) -> Result<(), String> {
         let end = self.new_label("loop_end");
         let loop_mark = self.cleanup_mark();
         self.break_labels.push((end.clone(), loop_mark.clone()));
@@ -5666,8 +5763,11 @@ impl<'a> Generator<'a> {
                 self.terminated = true;
                 self.start_block(&inner);
                 self.scopes.push(HashMap::new());
-                self.stmts(body)?;
+                let key = Self::format_goto_key("do", span, None);
+                let scope = self.goto_scope(key, vec![GotoExitOp::Cleanup(loop_mark.clone())]);
+                let result = self.in_goto_scope(scope, |this| this.stmts(body));
                 self.scopes.pop();
+                result?;
                 if !self.terminated {
                     self.br(&check);
                 }
@@ -5682,8 +5782,11 @@ impl<'a> Generator<'a> {
                     self.inst("call void @z_process_yield()");
                 }
                 self.scopes.push(HashMap::new());
-                self.stmts(body)?;
+                let key = Self::format_goto_key("do", span, None);
+                let scope = self.goto_scope(key, vec![GotoExitOp::Cleanup(loop_mark.clone())]);
+                let result = self.in_goto_scope(scope, |this| this.stmts(body));
                 self.scopes.pop();
+                result?;
                 if !self.terminated {
                     self.br(&inner);
                 }
@@ -5736,8 +5839,11 @@ impl<'a> Generator<'a> {
                     .expect("scope")
                     .insert(counter.clone(), Local::new(symbol.clone(), LlvmType::I64));
                 self.scopes.push(HashMap::new());
-                self.stmts(body)?;
+                let key = Self::format_goto_key("do", span, None);
+                let scope = self.goto_scope(key, vec![GotoExitOp::Cleanup(loop_mark.clone())]);
+                let result = self.in_goto_scope(scope, |this| this.stmts(body));
                 self.scopes.pop();
+                result?;
                 if !self.terminated {
                     let current = self.temp("for_next_current");
                     self.inst(&format!("{} = load i64, ptr {}", current, symbol));
@@ -7896,77 +8002,186 @@ impl<'a> Generator<'a> {
         self.start_block(&ok);
     }
 
+    fn format_goto_key(role: &str, span: crate::lexer::Span, index: Option<usize>) -> String {
+        match index {
+            Some(index) => format!(
+                "{role}:{}:{}:{}:{index}",
+                span.source.0, span.start, span.end
+            ),
+            None => format!("{role}:{}:{}:{}", span.source.0, span.start, span.end),
+        }
+    }
+
     fn collect_goto_labels(
         &self,
         stmts: &[Stmt],
-        depth: usize,
-        labels: &mut HashMap<String, usize>,
+        path: &mut Vec<String>,
+        labels: &mut HashMap<String, Vec<String>>,
     ) -> Result<(), String> {
         for stmt in stmts {
             match stmt {
-                Stmt::Labelled { label, action, .. } => {
-                    if labels.insert(label.clone(), depth).is_some() {
+                Stmt::Labelled {
+                    label,
+                    action,
+                    span,
+                } => {
+                    if labels.insert(label.clone(), path.clone()).is_some() {
                         return Err(format!("llvm backend: duplicate GOTO label `{label}`"));
                     }
-                    self.collect_goto_labels(
+                    path.push(Self::format_goto_key("labelled_body", *span, None));
+                    let result = self.collect_goto_labels(
                         std::slice::from_ref(action.as_ref()),
-                        depth + 1,
+                        path,
                         labels,
-                    )?;
+                    );
+                    path.pop();
+                    result?;
                 }
-                Stmt::Begin { actions, .. } => {
-                    self.collect_goto_labels(actions, depth + 1, labels)?;
+                Stmt::Begin { actions, span, .. } => {
+                    path.push(Self::format_goto_key("begin", *span, None));
+                    let result = self.collect_goto_labels(actions, path, labels);
+                    path.pop();
+                    result?;
                 }
-                Stmt::Do { body, .. } | Stmt::Cycle { body, .. } => {
-                    self.collect_goto_labels(body, depth + 1, labels)?;
+                Stmt::Module { actions, span, .. } => {
+                    path.push(Self::format_goto_key("module", *span, None));
+                    let result = self.collect_goto_labels(actions, path, labels);
+                    path.pop();
+                    result?;
                 }
-                Stmt::Timing { body, timeout, .. } => {
-                    self.collect_goto_labels(body, depth + 1, labels)?;
-                    self.collect_goto_labels(timeout, depth + 1, labels)?;
+                Stmt::Do { body, span, .. } => {
+                    path.push(Self::format_goto_key("do", *span, None));
+                    let result = self.collect_goto_labels(body, path, labels);
+                    path.pop();
+                    result?;
+                }
+                Stmt::Cycle { body, span, .. } => {
+                    path.push(Self::format_goto_key("cycle", *span, None));
+                    let result = self.collect_goto_labels(body, path, labels);
+                    path.pop();
+                    result?;
+                }
+                Stmt::Timing {
+                    body,
+                    timeout,
+                    span,
+                    ..
+                } => {
+                    path.push(Self::format_goto_key("timing_body", *span, None));
+                    let result = self.collect_goto_labels(body, path, labels);
+                    path.pop();
+                    result?;
+                    path.push(Self::format_goto_key("timing_timeout", *span, None));
+                    let result = self.collect_goto_labels(timeout, path, labels);
+                    path.pop();
+                    result?;
                 }
                 Stmt::If {
                     branches,
                     else_actions,
+                    span,
                     ..
                 } => {
-                    for branch in branches {
-                        self.collect_goto_labels(&branch.body, depth, labels)?;
+                    for (index, branch) in branches.iter().enumerate() {
+                        path.push(Self::format_goto_key("if_branch", *span, Some(index)));
+                        let result = self.collect_goto_labels(&branch.body, path, labels);
+                        path.pop();
+                        result?;
                     }
                     if let Some(actions) = else_actions {
-                        self.collect_goto_labels(actions, depth, labels)?;
+                        path.push(Self::format_goto_key("if_else", *span, None));
+                        let result = self.collect_goto_labels(actions, path, labels);
+                        path.pop();
+                        result?;
                     }
                 }
                 Stmt::Case {
                     alternatives,
                     else_actions,
+                    span,
                     ..
                 } => {
-                    for alternative in alternatives {
-                        self.collect_goto_labels(&alternative.body, depth, labels)?;
+                    for (index, alternative) in alternatives.iter().enumerate() {
+                        path.push(Self::format_goto_key(
+                            "case_alt",
+                            alternative.span,
+                            Some(index),
+                        ));
+                        let result = self.collect_goto_labels(&alternative.body, path, labels);
+                        path.pop();
+                        result?;
                     }
                     if let Some(actions) = else_actions {
-                        self.collect_goto_labels(actions, depth, labels)?;
+                        path.push(Self::format_goto_key("case_else", *span, None));
+                        let result = self.collect_goto_labels(actions, path, labels);
+                        path.pop();
+                        result?;
                     }
                 }
                 Stmt::ReceiveCase {
                     alternatives,
                     else_actions,
+                    span,
                     ..
                 } => {
-                    for alternative in alternatives {
-                        self.collect_goto_labels(&alternative.actions, depth, labels)?;
+                    for (index, alternative) in alternatives.iter().enumerate() {
+                        path.push(Self::format_goto_key(
+                            "receive_alt",
+                            alternative.span,
+                            Some(index),
+                        ));
+                        let result = self.collect_goto_labels(&alternative.actions, path, labels);
+                        path.pop();
+                        result?;
                     }
                     if let Some(actions) = else_actions {
-                        self.collect_goto_labels(actions, depth, labels)?;
+                        path.push(Self::format_goto_key("receive_else", *span, None));
+                        let result = self.collect_goto_labels(actions, path, labels);
+                        path.pop();
+                        result?;
                     }
                 }
                 Stmt::DelayCase { alternatives, .. } => {
-                    for alternative in alternatives {
-                        self.collect_goto_labels(&alternative.actions, depth, labels)?;
+                    for (index, alternative) in alternatives.iter().enumerate() {
+                        path.push(Self::format_goto_key(
+                            "delay_alt",
+                            alternative.span,
+                            Some(index),
+                        ));
+                        let result = self.collect_goto_labels(&alternative.actions, path, labels);
+                        path.pop();
+                        result?;
                     }
                 }
-                Stmt::Handled { action, .. } => {
-                    self.collect_goto_labels(std::slice::from_ref(action.as_ref()), depth, labels)?;
+                Stmt::Handled { action, span } => {
+                    let key = handler_key(action, *span);
+                    let handled_key = Self::format_goto_key("handled", key, None);
+                    path.push(handled_key);
+                    let result = match action.as_ref() {
+                        Stmt::Begin { actions, .. } => {
+                            self.collect_goto_labels(actions, path, labels)
+                        }
+                        other => {
+                            self.collect_goto_labels(std::slice::from_ref(other), path, labels)
+                        }
+                    };
+                    path.pop();
+                    result?;
+                    if let Some(handler) = self.lowered.bodies.handler(key) {
+                        for (index, alternative) in handler.alternatives.iter().enumerate() {
+                            path.push(Self::format_goto_key("handled_alt", key, Some(index)));
+                            let result =
+                                self.collect_goto_labels(&alternative.actions, path, labels);
+                            path.pop();
+                            result?;
+                        }
+                        if let Some(actions) = &handler.else_actions {
+                            path.push(Self::format_goto_key("handled_else", key, None));
+                            let result = self.collect_goto_labels(actions, path, labels);
+                            path.pop();
+                            result?;
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -7974,11 +8189,67 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
-    fn prepare_goto_labels(&mut self, body: &[Stmt]) -> Result<(), String> {
+    fn prepare_goto_labels(&mut self, body: &[Stmt], base_path: Vec<String>) -> Result<(), String> {
         let mut labels = HashMap::new();
-        self.collect_goto_labels(body, 0, &mut labels)?;
-        self.goto_depths = labels;
-        self.goto_depth = 0;
+        let mut path = base_path;
+        self.collect_goto_labels(body, &mut path, &mut labels)?;
+        self.goto_labels = labels;
+        self.goto_scopes.clear();
+        Ok(())
+    }
+
+    fn in_goto_scope<F>(&mut self, scope: GotoScope, body: F) -> Result<(), String>
+    where
+        F: FnOnce(&mut Self) -> Result<(), String>,
+    {
+        self.goto_scopes.push(scope);
+        let result = body(self);
+        self.goto_scopes.pop();
+        result
+    }
+
+    fn goto_scope(&self, key: String, ops: Vec<GotoExitOp>) -> GotoScope {
+        GotoScope { key, ops }
+    }
+
+    fn emit_goto_exit(&mut self, op: &GotoExitOp) {
+        match op {
+            GotoExitOp::Cleanup(mark) => self.cleanup_run(mark),
+            GotoExitOp::HandlerLeave(state) => {
+                self.inst(&format!("call void @z_handler_leave(ptr {})", state));
+            }
+            GotoExitOp::DeadlinePop => self.inst("call void @z_deadline_pop()"),
+        }
+    }
+
+    fn goto_branch(&mut self, label: &str) -> Result<(), String> {
+        let target_path = self
+            .goto_labels
+            .get(label)
+            .cloned()
+            .ok_or_else(|| format!("llvm backend: unknown GOTO label `{label}`"))?;
+        let current_len = self.goto_scopes.len();
+        if target_path.len() > current_len
+            || self
+                .goto_scopes
+                .iter()
+                .zip(&target_path)
+                .any(|(scope, key)| &scope.key != key)
+        {
+            return Err(format!(
+                "llvm backend: GOTO `{label}` jumps into a nested or sibling action scope, which is not supported"
+            ));
+        }
+        let exit_ops = self.goto_scopes[target_path.len()..]
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.ops.iter().cloned())
+            .collect::<Vec<_>>();
+        for op in exit_ops {
+            self.emit_goto_exit(&op);
+        }
+        let target = Self::goto_block_name(label);
+        self.br(&target);
         Ok(())
     }
 

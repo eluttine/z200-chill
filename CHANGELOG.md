@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- LLVM multiple assignment for aggregate array and record targets.
+- LLVM `GOTO` out of nested cleanup scopes: `BEGIN`, labelled actions, loops,
+  timing actions, and handled blocks now unwind their cleanup, handlers, and
+  deadlines before branching.
+
+### Fixed
+
+- LLVM statement-list cleanup marks around labelled actions no longer break
+  dominance for jumps into a label.
+
 ## 1.16.0
 
 Release focus: **C backend freeze and remaining action syntax**.

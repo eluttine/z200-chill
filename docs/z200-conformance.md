@@ -86,14 +86,14 @@ subset, not that it is standards-complete.
 | Clause | Area | Status | I | L | C | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 6.1 | General | ✅ | ✅ | ✅ | ✅ | |
-| 6.2 | Assignment action | 🟡 | ✅ | 🟡 | 🟡 | Multiple assignment works in interpreter and LLVM for scalar/string/text/powerset/access targets; LLVM aggregate array/record targets pending; compound assignments complete in interpreter/LLVM; C backend frozen |
+| 6.2 | Assignment action | ✅ | ✅ | ✅ | 🟡 | Multiple assignment works in interpreter and LLVM for scalar, string, text, powerset, access, array, and record targets; compound assignments complete in interpreter/LLVM; C backend frozen |
 | 6.3 | If action | ✅ | ✅ | ✅ | ✅ | |
 | 6.4 | Case action | ✅ | ✅ | ✅ | ✅ | Multiple selectors |
 | 6.5 | Do action | ✅ | ✅ | ✅ | ✅ | `DO WHILE`, `DO FOR`, `DO FOR EVER` |
 | 6.6 | Exit action | ✅ | ✅ | ✅ | ✅ | Labelled exits |
 | 6.7 | Call action | ✅ | ✅ | ✅ | ✅ | |
 | 6.8 | Result and return action | ✅ | ✅ | ✅ | ✅ | |
-| 6.9 | Goto action | 🟡 | ✅ | 🟡 | ❌ | Interpreter supports GOTO across nested blocks; LLVM supports same cleanup-scope targets (flat/conditional) and rejects cross-scope jumps; C backend frozen |
+| 6.9 | Goto action | ✅ | ✅ | ✅ | ❌ | Interpreter and LLVM support GOTO within and out of nested cleanup scopes (including loops, timing actions, and handled blocks); jumps into nested or sibling scopes are rejected; C backend frozen |
 | 6.10 | Assert action | ✅ | ✅ | ✅ | ✅ | |
 | 6.11 | Empty action | ✅ | ✅ | ✅ | ✅ | |
 | 6.12 | Cause action | ✅ | ✅ | ✅ | ✅ | |
