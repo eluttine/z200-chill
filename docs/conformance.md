@@ -116,8 +116,13 @@ practical.
 ### C backend
 
 The C backend intentionally implements a **sequential native subset**. It does not
-implement moreta objects or concurrency. It is the explicit portable fallback via
-`--backend=c`; LLVM is the default as of 1.0.
+implement moreta objects, concurrency, or timing supervision, and its predefined-call
+coverage is partial. It is the explicit portable fallback via `--backend=c`; LLVM is
+the default as of 1.0.
+
+As of 1.16 the C backend is frozen as maintenance-only: the supported subset is
+tracked by `tests/native_run_ok.txt` and the `native_run_ok_fixture_gate` test. See
+[backend.md](backend.md) for the freeze policy and revisit plan.
 
 ### LLVM backend
 

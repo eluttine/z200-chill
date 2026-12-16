@@ -11,6 +11,8 @@ This branch accumulates changes before the next release.
 - C backend `SIZE`, `UPPER`, `LOWER`, `EOLN`, and mode/string `LENGTH`, using
   semantic types for layout and bounds.
 - C backend regression for size/bounds routines.
+- C backend scope freeze documented in `docs/backend.md`; `tests/native_run_ok.txt`
+  expanded to 58 fixtures.
 
 ## Accumulating
 

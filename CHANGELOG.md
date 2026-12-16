@@ -7,6 +7,12 @@
 - C backend support for `SIZE`, `UPPER`, `LOWER`, `EOLN`, and mode/string
   `LENGTH`.
 
+### Changed
+
+- C backend scope frozen as a maintenance-only sequential fallback; the supported
+  subset gate in `tests/native_run_ok.txt` is expanded to 58 fixtures and documented
+  in `docs/backend.md`.
+
 ## 1.15.0
 
 Release focus: complete predefined names, time supervision, and procedure
