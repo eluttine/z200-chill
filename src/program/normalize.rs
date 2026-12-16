@@ -900,6 +900,14 @@ fn substitute_proc_syns(
     syns: &HashMap<&str, &Expr>,
     procs: &HashMap<&str, &str>,
 ) {
+    proc_def.pre = proc_def
+        .pre
+        .as_ref()
+        .map(|condition| Box::new(substitute_expr_syns(condition, syns, procs)));
+    proc_def.post = proc_def
+        .post
+        .as_ref()
+        .map(|condition| Box::new(substitute_expr_syns(condition, syns, procs)));
     substitute_declarations_syns(&mut proc_def.declarations, syns, procs);
     substitute_actions_syns(&mut proc_def.actions, syns, procs);
     if let Some(handler) = &mut proc_def.handler {

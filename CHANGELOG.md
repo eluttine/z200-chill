@@ -8,6 +8,7 @@
   `LENGTH`.
 - Remaining standard compound assignments: `OR:=`, `XOR:=`, `AND:=`, `MOD:=`,
   `REM:=`, and `**:=` (interpreter and LLVM).
+- `PRE`/`POST` conditions on generic procedure templates.
 
 ### Changed
 

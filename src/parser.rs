@@ -1314,6 +1314,8 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
+        let (_constructor, _destructor, _reimplement) = self.parse_component_attributes();
+        let (pre, post) = self.parse_proc_conditions()?;
         self.expect_semicolon()?;
         let declarations = self.parse_declarations(false, false)?;
         let actions = self.parse_actions_until(&[Keyword::End])?;
@@ -1345,8 +1347,8 @@ impl<'a> Parser<'a> {
                 constructor: false,
                 destructor: false,
                 reimplement: false,
-                pre: None,
-                post: None,
+                pre,
+                post,
                 declarations,
                 actions,
                 handler,
