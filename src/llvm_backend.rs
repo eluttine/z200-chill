@@ -6837,6 +6837,156 @@ impl<'a> Generator<'a> {
         })
     }
 
+    fn emit_variant_size_items(
+        &mut self,
+        variant: &crate::modes::VariantMode,
+        item_index: usize,
+        selected: &mut Vec<Type>,
+        tag_values: &[Value],
+        result: &str,
+        end: &str,
+    ) -> Result<(), String> {
+        let mut index = item_index;
+        while index < variant.items.len() {
+            match &variant.items[index] {
+                crate::modes::VariantItem::Fixed(info) => {
+                    selected.push(info.ty);
+                    index += 1;
+                }
+                crate::modes::VariantItem::Variant(occurrence_index) => {
+                    let occurrence = &variant.occurrences[*occurrence_index];
+                    let mut alt_index = 0;
+                    while alt_index < occurrence.alternatives.len() {
+                        let alternative = &occurrence.alternatives[alt_index];
+                        let mut groups = Vec::new();
+                        for (position, tag_name) in occurrence.tags.iter().enumerate() {
+                            let Some(tag_index) = variant
+                                .tag_fields
+                                .iter()
+                                .position(|field| &field.name == tag_name)
+                            else {
+                                return Err(format!(
+                                    "llvm backend: unknown variant tag `{tag_name}`"
+                                ));
+                            };
+                            let selector = &tag_values[tag_index];
+                            let labels = alternative.labels.get(position).ok_or_else(|| {
+                                "llvm backend: variant alternative has too few label lists"
+                                    .to_owned()
+                            })?;
+                            let mut conditions = Vec::new();
+                            for label in labels {
+                                if let Some(condition) =
+                                    self.label_condition(label, selector, None)?
+                                {
+                                    conditions.push(condition);
+                                }
+                            }
+                            if conditions.is_empty() {
+                                groups.push("false".to_owned());
+                            } else {
+                                groups.push(self.or_conditions(conditions));
+                            }
+                        }
+                        let condition = if groups.is_empty() {
+                            "false".to_owned()
+                        } else {
+                            self.and_conditions(groups)
+                        };
+                        let body = self.new_label("variant_size_alt");
+                        let next = self.new_label("variant_size_next");
+                        self.inst(&format!(
+                            "br i1 {}, label %{}, label %{}",
+                            condition, body, next
+                        ));
+                        self.terminated = true;
+                        self.start_block(&body);
+                        let mut branch_selected = selected.clone();
+                        branch_selected.extend(alternative.fields.iter().map(|field| field.ty));
+                        self.emit_variant_size_items(
+                            variant,
+                            index + 1,
+                            &mut branch_selected,
+                            tag_values,
+                            result,
+                            end,
+                        )?;
+                        self.start_block(&next);
+                        alt_index += 1;
+                    }
+                    if occurrence.else_present {
+                        let mut branch_selected = selected.clone();
+                        branch_selected.extend(occurrence.else_fields.iter().map(|field| field.ty));
+                        return self.emit_variant_size_items(
+                            variant,
+                            index + 1,
+                            &mut branch_selected,
+                            tag_values,
+                            result,
+                            end,
+                        );
+                    }
+                    let code = self.string_constant("TAGFAIL");
+                    let message = self.string_constant("no variant alternative matches");
+                    self.inst(&format!("call void @z_fail(ptr {}, ptr {})", code, message));
+                    self.inst("unreachable");
+                    self.terminated = true;
+                    return Ok(());
+                }
+            }
+        }
+        let (size, _) = crate::modes::layout_struct_size(selected.iter().copied(), self.modes)
+            .ok_or_else(|| "llvm backend: cannot compute variant structure layout".to_owned())?;
+        self.inst(&format!("store i64 {size}, ptr {result}"));
+        self.br(end);
+        Ok(())
+    }
+
+    fn dynamic_variant_struct_size(
+        &mut self,
+        id: crate::types::ModeId,
+        bounds: &[Node],
+        _span: crate::lexer::Span,
+    ) -> Result<Value, String> {
+        let variant = self
+            .modes
+            .get(id)
+            .variant
+            .clone()
+            .ok_or_else(|| "llvm backend: missing variant mode".to_owned())?;
+        if variant.tag_fields.len() != bounds.len() {
+            return Err(format!(
+                "llvm backend: variant structure mode expects {} tag value(s), found {}",
+                variant.tag_fields.len(),
+                bounds.len()
+            ));
+        }
+        let mut tag_values = Vec::with_capacity(bounds.len());
+        for (bound, tag) in bounds.iter().zip(&variant.tag_fields) {
+            let value = self.expr(bound)?;
+            let target_ty = match tag.ty {
+                Type::Bool => LlvmType::I1,
+                Type::Char | Type::WChar => LlvmType::I32,
+                _ => LlvmType::I64,
+            };
+            let value = self.convert(value, target_ty)?;
+            let value = self.check_int_type(&tag.ty, value)?;
+            tag_values.push(value);
+        }
+        let result = self.temp("variant_size");
+        self.inst(&format!("{} = alloca i64", result));
+        let end = self.new_label("variant_size_end");
+        let mut selected = Vec::new();
+        self.emit_variant_size_items(&variant, 0, &mut selected, &tag_values, &result, &end)?;
+        self.start_block(&end);
+        let size = self.temp("variant_size_value");
+        self.inst(&format!("{} = load i64, ptr {}", size, result));
+        Ok(Value {
+            repr: size,
+            ty: LlvmType::I64,
+        })
+    }
+
     fn llvm_size_of_type(&mut self, ty: LlvmType) -> Value {
         let pointer = self.temp("size_ptr");
         self.inst(&format!(
@@ -7260,10 +7410,13 @@ impl<'a> Generator<'a> {
                     .ok_or_else(|| "llvm backend: LENGTH requires an argument".to_owned())?;
                 if let ir::Expr::ModeArgument {
                     origin,
-                    bound,
+                    bounds,
                     span: arg_span,
                 } = arg.as_ref()
                 {
+                    let bound = bounds
+                        .first()
+                        .ok_or_else(|| "llvm backend: mode argument has no bound".to_owned())?;
                     let checked = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                     return match origin {
                         Type::BoundedString { .. } | Type::WBoundedString { .. } => Ok(checked),
@@ -7372,13 +7525,16 @@ impl<'a> Generator<'a> {
                     .ok_or_else(|| "llvm backend: SIZE requires an argument".to_owned())?;
                 if let ir::Expr::ModeArgument {
                     origin,
-                    bound,
+                    bounds,
                     span: arg_span,
                 } = arg.as_ref()
                 {
-                    let checked = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                     let size = match origin {
                         Type::Array(array) => {
+                            let bound = bounds.first().ok_or_else(|| {
+                                "llvm backend: mode argument has no bound".to_owned()
+                            })?;
+                            let checked = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                             let element_ty = llvm_type(&array.element.ty(), self.modes)?;
                             let element_size = self.llvm_size_of_type(element_ty).repr;
                             let low = i64::try_from(array.low).map_err(|_| {
@@ -7396,8 +7552,15 @@ impl<'a> Generator<'a> {
                             }
                         }
                         Type::BoundedString { .. } | Type::WBoundedString { .. } => {
+                            let bound = bounds.first().ok_or_else(|| {
+                                "llvm backend: mode argument has no bound".to_owned()
+                            })?;
+                            let _ = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                             let llvm_ty = llvm_type(origin, self.modes)?;
                             self.llvm_size_of_type(llvm_ty)
+                        }
+                        Type::Struct(id) => {
+                            self.dynamic_variant_struct_size(*id, bounds, *arg_span)?
                         }
                         other => {
                             return Err(format!(
@@ -7420,10 +7583,13 @@ impl<'a> Generator<'a> {
                     .ok_or_else(|| "llvm backend: UPPER/LOWER requires an argument".to_owned())?;
                 if let ir::Expr::ModeArgument {
                     origin,
-                    bound,
+                    bounds,
                     span: arg_span,
                 } = arg.as_ref()
                 {
+                    let bound = bounds
+                        .first()
+                        .ok_or_else(|| "llvm backend: mode argument has no bound".to_owned())?;
                     let checked = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                     let upper = builtin == Builtin::Upper;
                     let repr = match origin {

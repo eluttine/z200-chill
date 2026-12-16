@@ -876,21 +876,95 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_field_def(&mut self) -> Result<FieldDef, Error> {
+        let (field_name, field_span) = self.expect_identifier()?;
+        let mode = self.parse_mode_ref()?;
+        let end = mode.span.end;
+        Ok(FieldDef {
+            name: field_name,
+            mode,
+            span: Span::new(self.source, field_span.start, end),
+        })
+    }
+
+    fn parse_variant_field_list(&mut self) -> Result<Vec<FieldDef>, Error> {
+        let mut fields = Vec::new();
+        while matches!(self.kind(), Some(TokenKind::Identifier(_))) {
+            fields.push(self.parse_field_def()?);
+            if self.at_comma() {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(fields)
+    }
+
+    fn parse_variant_field_def(&mut self) -> Result<crate::ast::VariantFieldDef, Error> {
+        let start = self.current_span();
+        self.expect_keyword(Keyword::Case)?;
+        let mut tags = Vec::new();
+        if !self.at_keyword(Keyword::Of) {
+            loop {
+                let (tag, _) = self.expect_identifier()?;
+                tags.push(tag);
+                if self.at_comma() {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_keyword(Keyword::Of)?;
+        let mut alternatives = Vec::new();
+        while self.at_lparen() {
+            let alt_start = self.current_span();
+            let mut labels = vec![self.parse_case_labels()?];
+            while self.at_comma() && self.kind_at(1) == Some(&TokenKind::LParen) {
+                self.advance();
+                labels.push(self.parse_case_labels()?);
+            }
+            self.expect_colon()?;
+            let fields = self.parse_variant_field_list()?;
+            alternatives.push(crate::ast::VariantFieldAlternative {
+                labels,
+                fields,
+                span: Span::new(self.source, alt_start.start, self.current_span().start),
+            });
+        }
+        let mut else_fields = Vec::new();
+        let mut else_present = false;
+        if self.at_keyword(Keyword::Else) {
+            else_present = true;
+            self.advance();
+            else_fields = self.parse_variant_field_list()?;
+        }
+        let end = self.expect_keyword(Keyword::Esac)?;
+        Ok(crate::ast::VariantFieldDef {
+            tags,
+            alternatives,
+            else_fields,
+            else_present,
+            span: Span::new(self.source, start.start, end.end),
+        })
+    }
+
     fn parse_mode_body(&mut self, name: &str) -> Result<ModeDefinitionBody, Error> {
         let body = if self.at_keyword(Keyword::Struct) {
             self.advance();
             self.expect_lparen()?;
-            let mut fields = Vec::new();
+            let mut items = Vec::new();
+            let mut has_variant = false;
             if !self.at_rparen() {
                 loop {
-                    let (field_name, field_span) = self.expect_identifier()?;
-                    let mode = self.parse_mode_ref()?;
-                    let end = mode.span.end;
-                    fields.push(FieldDef {
-                        name: field_name,
-                        mode,
-                        span: Span::new(self.source, field_span.start, end),
-                    });
+                    if self.at_keyword(Keyword::Case) {
+                        has_variant = true;
+                        items.push(crate::ast::StructItem::Variant(
+                            self.parse_variant_field_def()?,
+                        ));
+                    } else {
+                        items.push(crate::ast::StructItem::Fixed(self.parse_field_def()?));
+                    }
                     if self.at_comma() {
                         self.advance();
                     } else {
@@ -899,7 +973,18 @@ impl<'a> Parser<'a> {
                 }
             }
             self.expect_rparen()?;
-            ModeDefinitionBody::Struct(fields)
+            if has_variant {
+                ModeDefinitionBody::VariantStruct(items)
+            } else {
+                let fields = items
+                    .into_iter()
+                    .map(|item| match item {
+                        crate::ast::StructItem::Fixed(field) => field,
+                        crate::ast::StructItem::Variant(_) => unreachable!(),
+                    })
+                    .collect();
+                ModeDefinitionBody::Struct(fields)
+            }
         } else if self.at_keyword(Keyword::Set) {
             self.advance();
             self.expect_lparen()?;

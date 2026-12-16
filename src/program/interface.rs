@@ -194,6 +194,7 @@ pub fn add_external_modes(
                         package_name: mode.package_name.clone(),
                         module_name: mode.module_name.clone(),
                         fields: Vec::new(),
+                        variant: None,
                         forbidden: HashSet::new(),
                     });
                     definitions.push(mode);

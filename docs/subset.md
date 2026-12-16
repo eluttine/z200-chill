@@ -115,6 +115,9 @@ Implemented in `z200c`:
 - runtime-parameterized array and string mode arguments in `SIZE`, `UPPER`,
   `LOWER`, and `LENGTH`, such as `Vec(n)` and `Str(n)` for named array/string
   origin modes, with runtime bound checks (`RANGEFAIL`);
+- tagged variant structure modes (`STRUCT(... CASE tag OF ... ESAC)`) with
+  worst-case layout and parameterized `SIZE(Variant(tag))` mode arguments,
+  including `TAGFAIL` when no alternative matches;
 - floating-point `FLOAT`, literals, arithmetic/comparisons, and `%F` output;
 - arrays of structures, array slices, multidimensional arrays, array literals, and
   labelled array tuples;

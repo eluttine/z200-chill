@@ -174,7 +174,7 @@ pub enum Expr {
     },
     ModeArgument {
         origin: Type,
-        bound: Node,
+        bounds: Vec<Node>,
         span: Span,
     },
     TextIo {
@@ -1532,10 +1532,7 @@ impl Lowerer<'_> {
             let lowered = match self.check.resolutions.get(&span) {
                 Some(ApplyResolution::ModeArgument(origin)) => Rc::new(Expr::ModeArgument {
                     origin: *origin,
-                    bound: args
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| Error::new(span, "mode argument has no bound expression"))?,
+                    bounds: args,
                     span,
                 }),
                 Some(ApplyResolution::Conversion(kind)) => {

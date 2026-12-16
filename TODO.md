@@ -57,8 +57,10 @@ silently skipped.
 - [x] Freeze C backend supported subset and keep `tests/native_run_ok.txt` gate.
 - [x] Procedure `PRE`/`POST` conditions (`PREFAIL`/`POSTFAIL`).
 - [x] Runtime-parameterized array/string mode arguments.
+- [x] Tagged variant-structure parameterized mode arguments (`SIZE`).
 - [ ] Unbounded string bounds.
-- [ ] Remaining exception names (`TAGFAIL`, `THIS_FAIL`).
+- [x] `TAGFAIL` for unmatched parameterized variant structure alternatives.
+- [ ] Remaining exception name (`THIS_FAIL`).
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and

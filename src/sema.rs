@@ -1800,47 +1800,97 @@ impl Checker {
             return Ok(Some(ty));
         }
         if let Expr::Apply { name, args, span } = arg {
-            if args.len() == 1 {
-                let mode_ref = ModeRef {
-                    name: name.clone(),
-                    arrays: Vec::new(),
-                    string_length: None,
-                    varying: false,
-                    access: false,
-                    powerset: false,
-                    reference: false,
-                    row: false,
-                    element_reference: false,
-                    element_row: false,
-                    buffer_element: None,
-                    access_indexed: false,
-                    access_index: None,
-                    range: None,
-                    access_wide: false,
-                    span: *span,
+            let mode_ref = ModeRef {
+                name: name.clone(),
+                arrays: Vec::new(),
+                string_length: None,
+                varying: false,
+                access: false,
+                powerset: false,
+                reference: false,
+                row: false,
+                element_reference: false,
+                element_row: false,
+                buffer_element: None,
+                access_indexed: false,
+                access_index: None,
+                range: None,
+                access_wide: false,
+                span: *span,
+            };
+            let Ok(origin) = self.resolve_mode(&mode_ref) else {
+                return Ok(None);
+            };
+            if matches!(
+                origin,
+                Type::Array(_) | Type::BoundedString { .. } | Type::WBoundedString { .. }
+            ) {
+                if args.len() != 1 {
+                    return Err(Error::coded(
+                        "E0400",
+                        *span,
+                        "parameterized array/string mode argument requires one bound expression",
+                    ));
+                }
+                let bound_ty = self.check_expr(&args[0])?;
+                if !bound_ty.is_int() {
+                    return Err(Error::coded(
+                        "E0404",
+                        args[0].span(),
+                        format!(
+                            "mode argument bound must be an integer, found {}",
+                            bound_ty.describe()
+                        ),
+                    ));
+                }
+                self.types.insert(*span, origin);
+                self.resolutions
+                    .insert(*span, ApplyResolution::ModeArgument(origin));
+                return Ok(Some(origin));
+            }
+            if let Type::Struct(id) = origin {
+                let Some(variant) = self.modes.get(id).variant.clone() else {
+                    return Ok(None);
                 };
-                if let Ok(origin) = self.resolve_mode(&mode_ref) {
-                    if matches!(
-                        origin,
-                        Type::Array(_) | Type::BoundedString { .. } | Type::WBoundedString { .. }
-                    ) {
-                        let bound_ty = self.check_expr(&args[0])?;
-                        if !bound_ty.is_int() {
-                            return Err(Error::coded(
-                                "E0404",
-                                args[0].span(),
-                                format!(
-                                    "mode argument bound must be an integer, found {}",
-                                    bound_ty.describe()
-                                ),
-                            ));
+                if variant.tag_fields.is_empty() {
+                    return Err(Error::coded(
+                        "E0404",
+                        *span,
+                        "tag-less parameterized structure modes are not supported yet",
+                    ));
+                }
+                if args.len() != variant.tag_fields.len() {
+                    return Err(Error::coded(
+                        "E0400",
+                        *span,
+                        format!(
+                            "variant structure mode argument expects {} tag value(s), found {}",
+                            variant.tag_fields.len(),
+                            args.len()
+                        ),
+                    ));
+                }
+                for (arg, tag) in args.iter().zip(&variant.tag_fields) {
+                    let arg_ty = self.check_expr(arg)?;
+                    self.ensure_assignable(tag.ty, arg_ty, arg.span())?;
+                    if let Some((low, high)) = tag_range(tag.ty) {
+                        if let Some(value) = constant_int(arg) {
+                            if value < low || value > high {
+                                return Err(Error::coded(
+                                    "E0404",
+                                    arg.span(),
+                                    format!(
+                                        "mode argument tag value {value} is outside {low}:{high}"
+                                    ),
+                                ));
+                            }
                         }
-                        self.types.insert(*span, origin);
-                        self.resolutions
-                            .insert(*span, ApplyResolution::ModeArgument(origin));
-                        return Ok(Some(origin));
                     }
                 }
+                self.types.insert(*span, origin);
+                self.resolutions
+                    .insert(*span, ApplyResolution::ModeArgument(origin));
+                return Ok(Some(origin));
             }
             return Ok(None);
         }
@@ -6066,6 +6116,16 @@ fn is_wide_string_type(ty: Type) -> bool {
         ty,
         Type::WString | Type::WBoundedString { .. } | Type::Text { wide: true, .. }
     )
+}
+
+fn tag_range(ty: Type) -> Option<(i128, i128)> {
+    match ty {
+        Type::Range { low, high } => Some((low, high)),
+        Type::Bool => Some((0, 1)),
+        Type::Char => Some((0, 255)),
+        Type::WChar => Some((0, 65_535)),
+        _ => None,
+    }
 }
 
 fn is_string_type(ty: Type) -> bool {

@@ -42,6 +42,90 @@ impl<'a> Interpreter<'a> {
         Ok(value)
     }
 
+    fn variant_selected_types(
+        &mut self,
+        id: crate::types::ModeId,
+        bounds: &[ir::Node],
+        span: Span,
+    ) -> Result<Vec<Type>, Error> {
+        let variant = self
+            .modes
+            .get(id)
+            .variant
+            .clone()
+            .ok_or_else(|| Error::coded("E0500", span, "internal: missing variant mode"))?;
+        if variant.tag_fields.len() != bounds.len() {
+            return Err(Error::coded(
+                "E0404",
+                span,
+                format!(
+                    "variant structure mode expects {} tag value(s), found {}",
+                    variant.tag_fields.len(),
+                    bounds.len()
+                ),
+            ));
+        }
+        let mut tag_values = Vec::with_capacity(bounds.len());
+        for (bound, tag) in bounds.iter().zip(&variant.tag_fields) {
+            let value = self.eval_ir(bound)?;
+            let value = self.convert(value, tag.ty, bound.span())?;
+            tag_values.push(value);
+        }
+        let mut selected = Vec::new();
+        for item in &variant.items {
+            match item {
+                crate::modes::VariantItem::Fixed(info) => selected.push(info.ty),
+                crate::modes::VariantItem::Variant(index) => {
+                    let occurrence = &variant.occurrences[*index];
+                    let mut chosen = None;
+                    for alternative in &occurrence.alternatives {
+                        if alternative.labels.len() != occurrence.tags.len() {
+                            continue;
+                        }
+                        let mut matches = true;
+                        for (position, tag_name) in occurrence.tags.iter().enumerate() {
+                            let Some(tag_index) = variant
+                                .tag_fields
+                                .iter()
+                                .position(|field| &field.name == tag_name)
+                            else {
+                                matches = false;
+                                break;
+                            };
+                            let value = &tag_values[tag_index];
+                            if !alternative.labels[position]
+                                .iter()
+                                .any(|label| variant_label_matches(*label, value))
+                            {
+                                matches = false;
+                                break;
+                            }
+                        }
+                        if matches {
+                            chosen = Some(&alternative.fields);
+                            break;
+                        }
+                    }
+                    if chosen.is_none() && occurrence.else_present {
+                        chosen = Some(&occurrence.else_fields);
+                    }
+                    let Some(fields) = chosen else {
+                        return Err(Error::exception(
+                            "TAGFAIL",
+                            span,
+                            format!(
+                                "TAGFAIL: no variant alternative matches in `{}`",
+                                self.modes.get(id).name
+                            ),
+                        ));
+                    };
+                    selected.extend(fields.iter().map(|field| field.ty));
+                }
+            }
+        }
+        Ok(selected)
+    }
+
     pub(super) fn eval_ir(&mut self, expr: &ir::Expr) -> Result<Value, Error> {
         match expr {
             ir::Expr::Integer {
@@ -424,10 +508,13 @@ impl<'a> Interpreter<'a> {
                         };
                         if let ir::Expr::ModeArgument {
                             origin,
-                            bound,
+                            bounds,
                             span: arg_span,
                         } = arg.as_ref()
                         {
+                            let bound = bounds.first().ok_or_else(|| {
+                                Error::coded("E0507", *arg_span, "mode argument has no bound")
+                            })?;
                             let value = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                             let length = match origin {
                                 Type::BoundedString { .. } | Type::WBoundedString { .. } => value,
@@ -510,13 +597,21 @@ impl<'a> Interpreter<'a> {
                         };
                         if let ir::Expr::ModeArgument {
                             origin,
-                            bound,
+                            bounds,
                             span: arg_span,
                         } = arg.as_ref()
                         {
-                            let value = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                             let size = match origin {
                                 Type::Array(array) => {
+                                    let bound = bounds.first().ok_or_else(|| {
+                                        Error::coded(
+                                            "E0507",
+                                            *arg_span,
+                                            "mode argument has no bound",
+                                        )
+                                    })?;
+                                    let value =
+                                        self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                                     let element = self.type_size(array.element.ty()).ok_or_else(
                                         || {
                                             Error::coded(
@@ -542,6 +637,14 @@ impl<'a> Interpreter<'a> {
                                     })?
                                 }
                                 Type::BoundedString { .. } | Type::WBoundedString { .. } => {
+                                    let bound = bounds.first().ok_or_else(|| {
+                                        Error::coded(
+                                            "E0507",
+                                            *arg_span,
+                                            "mode argument has no bound",
+                                        )
+                                    })?;
+                                    let _ = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                                     self.type_size(*origin).ok_or_else(|| {
                                         Error::coded(
                                             "E0507",
@@ -549,6 +652,19 @@ impl<'a> Interpreter<'a> {
                                             format!("SIZE does not support {}", origin.describe()),
                                         )
                                     })?
+                                }
+                                Type::Struct(id) => {
+                                    let fields =
+                                        self.variant_selected_types(*id, bounds, *arg_span)?;
+                                    self.struct_layout(fields.into_iter())
+                                        .map(|(size, _)| size)
+                                        .ok_or_else(|| {
+                                            Error::coded(
+                                                "E0507",
+                                                *span,
+                                                "SIZE does not support this variant structure",
+                                            )
+                                        })?
                                 }
                                 other => {
                                     return Err(Error::coded(
@@ -591,10 +707,13 @@ impl<'a> Interpreter<'a> {
                         };
                         if let ir::Expr::ModeArgument {
                             origin,
-                            bound,
+                            bounds,
                             span: arg_span,
                         } = arg.as_ref()
                         {
+                            let bound = bounds.first().ok_or_else(|| {
+                                Error::coded("E0507", *arg_span, "mode argument has no bound")
+                            })?;
                             let value = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                             let upper = matches!(builtin, crate::builtins::Builtin::Upper);
                             let result = match origin {
@@ -1585,5 +1704,12 @@ impl<'a> Interpreter<'a> {
                 }
             },
         }
+    }
+}
+
+fn variant_label_matches(label: crate::ast::CaseLabel, value: &Value) -> bool {
+    match label {
+        crate::ast::CaseLabel::Any | crate::ast::CaseLabel::Else => true,
+        other => explicit_label_matches(other, value),
     }
 }

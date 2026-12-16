@@ -222,6 +222,7 @@ pub enum MoretaKind {
 #[derive(Debug, Clone)]
 pub enum ModeDefinitionBody {
     Struct(Vec<FieldDef>),
+    VariantStruct(Vec<StructItem>),
     Set(Vec<SetElement>),
     Moreta {
         kind: MoretaKind,
@@ -261,6 +262,28 @@ pub struct SetElement {
 pub struct FieldDef {
     pub name: String,
     pub mode: ModeRef,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum StructItem {
+    Fixed(FieldDef),
+    Variant(VariantFieldDef),
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantFieldDef {
+    pub tags: Vec<String>,
+    pub alternatives: Vec<VariantFieldAlternative>,
+    pub else_fields: Vec<FieldDef>,
+    pub else_present: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantFieldAlternative {
+    pub labels: Vec<Vec<CaseLabel>>,
+    pub fields: Vec<FieldDef>,
     pub span: Span,
 }
 

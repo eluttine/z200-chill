@@ -8,6 +8,35 @@ pub struct FieldInfo {
 }
 
 #[derive(Debug, Clone)]
+pub struct VariantAlternativeInfo {
+    pub labels: Vec<Vec<crate::ast::CaseLabel>>,
+    pub fields: Vec<FieldInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantFieldInfo {
+    pub tags: Vec<String>,
+    pub alternatives: Vec<VariantAlternativeInfo>,
+    pub else_fields: Vec<FieldInfo>,
+    pub else_present: bool,
+}
+
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
+pub enum VariantItem {
+    Fixed(FieldInfo),
+    Variant(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantMode {
+    pub items: Vec<VariantItem>,
+    pub occurrences: Vec<VariantFieldInfo>,
+    /// Tag fields in fixed-field definition order.
+    pub tag_fields: Vec<FieldInfo>,
+}
+
+#[derive(Debug, Clone)]
 pub struct StructMode {
     pub name: String,
     /// Qualified `Mode!Component` path for nested modes.
@@ -18,6 +47,7 @@ pub struct StructMode {
     pub package_name: Option<String>,
     pub module_name: Option<String>,
     pub fields: Vec<FieldInfo>,
+    pub variant: Option<VariantMode>,
     /// Fields that may only be selected inside the defining module.
     pub forbidden: HashSet<String>,
 }
@@ -292,4 +322,121 @@ impl ModeTable {
             .enumerate()
             .find(|(_, field)| field.name == name)
     }
+}
+
+pub fn layout_type_size(ty: Type, modes: &ModeTable) -> Option<u64> {
+    match ty {
+        Type::Int(_) | Type::IntLiteral | Type::Range { .. } => Some(8),
+        Type::Float | Type::Duration | Type::Time | Type::Instance => Some(8),
+        Type::Bool => Some(1),
+        Type::Char | Type::WChar => Some(4),
+        Type::String
+        | Type::BoundedString { .. }
+        | Type::WString
+        | Type::WBoundedString { .. }
+        | Type::Bits
+        | Type::BoundedBits { .. }
+        | Type::Ref(_)
+        | Type::Ptr
+        | Type::Row(_)
+        | Type::Null
+        | Type::Set(_) => Some(8),
+        Type::Text { .. } => Some(88),
+        Type::Event { .. } => Some(24),
+        Type::Buffer { .. } => Some(48),
+        Type::Association => Some(24),
+        Type::Access(_) => Some(48),
+        Type::PowerSet(_) => Some(16),
+        Type::DynamicArray { .. } => Some(24),
+        Type::Struct(id) => {
+            layout_struct_size(modes.get(id).fields.iter().map(|field| field.ty), modes)
+                .map(|(size, _)| size)
+        }
+        Type::Moreta(id) => layout_struct_size(
+            modes
+                .get_moreta(id)
+                .components
+                .iter()
+                .filter_map(|component| match component {
+                    MoretaComponent::Var { ty, .. } => Some(*ty),
+                    _ => None,
+                }),
+            modes,
+        )
+        .map(|(size, _)| size),
+        Type::Array(array) => {
+            let element = layout_type_size(array.element.ty(), modes)?;
+            let length = u64::try_from(array.high - array.low + 1).ok()?;
+            element.checked_mul(length)
+        }
+        Type::MultiArray(array) => {
+            let element = layout_type_size(array.element.ty(), modes)?;
+            let length = u64::try_from(array.total_len()).ok()?;
+            element.checked_mul(length)
+        }
+        Type::ArrayTuple => None,
+    }
+}
+
+pub fn layout_type_align(ty: Type, modes: &ModeTable) -> Option<u64> {
+    match ty {
+        Type::Int(_) | Type::IntLiteral | Type::Range { .. } => Some(8),
+        Type::Float | Type::Duration | Type::Time | Type::Instance => Some(8),
+        Type::Bool => Some(1),
+        Type::Char | Type::WChar => Some(4),
+        Type::String
+        | Type::BoundedString { .. }
+        | Type::WString
+        | Type::WBoundedString { .. }
+        | Type::Bits
+        | Type::BoundedBits { .. }
+        | Type::Ref(_)
+        | Type::Ptr
+        | Type::Row(_)
+        | Type::Null
+        | Type::Set(_)
+        | Type::Text { .. }
+        | Type::Event { .. }
+        | Type::Buffer { .. }
+        | Type::Association
+        | Type::Access(_)
+        | Type::PowerSet(_)
+        | Type::DynamicArray { .. } => Some(8),
+        Type::Struct(id) => {
+            layout_struct_size(modes.get(id).fields.iter().map(|field| field.ty), modes)
+                .map(|(_, align)| align)
+        }
+        Type::Moreta(id) => layout_struct_size(
+            modes
+                .get_moreta(id)
+                .components
+                .iter()
+                .filter_map(|component| match component {
+                    MoretaComponent::Var { ty, .. } => Some(*ty),
+                    _ => None,
+                }),
+            modes,
+        )
+        .map(|(_, align)| align),
+        Type::Array(array) => layout_type_align(array.element.ty(), modes),
+        Type::MultiArray(array) => layout_type_align(array.element.ty(), modes),
+        Type::ArrayTuple => None,
+    }
+}
+
+pub fn layout_struct_size(
+    fields: impl Iterator<Item = Type>,
+    modes: &ModeTable,
+) -> Option<(u64, u64)> {
+    let mut offset = 0u64;
+    let mut max_align = 1u64;
+    for field in fields {
+        let size = layout_type_size(field, modes)?;
+        let align = layout_type_align(field, modes)?;
+        offset = offset.div_ceil(align) * align;
+        offset += size;
+        max_align = max_align.max(align);
+    }
+    let total = offset.div_ceil(max_align) * max_align;
+    Some((total, max_align))
 }

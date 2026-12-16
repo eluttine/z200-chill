@@ -8,6 +8,8 @@ Release focus: **LLVM action completeness**.
 
 - Runtime-parameterized array and string mode arguments in `SIZE`, `UPPER`,
   `LOWER`, and `LENGTH`, with runtime bound validation.
+- Tagged variant structure modes and parameterized `SIZE` mode arguments,
+  including runtime `TAGFAIL` for unmatched alternatives.
 - LLVM multiple assignment for aggregate array and record targets.
 - LLVM `GOTO` across nested cleanup scopes, including cleanup/handler/deadline
   unwinding for loops, timing actions, handled blocks, and labelled actions.

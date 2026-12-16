@@ -70,19 +70,17 @@ supported subset.
 `ALLOCATEFAIL`, `ASSERTFAIL`, `ASSOCIATEFAIL`, `CONNECTFAIL`, `CREATEFAIL`,
 `DELAYFAIL`, `DELETEFAIL`, `EMPTY`, `INVFAIL`, `NOTASSOCIATED`, `NOTCONNECTED`,
 `MODIFYFAIL`, `OVERFLOW`, `POSTFAIL`, `PREFAIL`, `RANGEFAIL`, `READFAIL`,
-`SENDFAIL`, `SPACEFAIL`, `TEXTFAIL`, `TIMERFAIL`, `WRITEFAIL`
+`SENDFAIL`, `SPACEFAIL`, `TAGFAIL`, `TEXTFAIL`, `TIMERFAIL`, `WRITEFAIL`
 
 ### Missing
 
 | Exception | Area |
 | --- | --- |
-| `TAGFAIL` | Tag/value mismatch for variant/dynamic modes |
 | `THIS_FAIL` | `THIS` misuse |
 | `UNDERFLOW` | Arithmetic underflow |
 
-Some of these belong to features not implemented in the subset (variant modes,
-full association modification); the rest are missing runtime paths. `UNDERFLOW` applies to cross-real-mode conversions, which cannot
-occur with the single implementation-defined `FLOAT` mode.
+`UNDERFLOW` applies to cross-real-mode conversions, which cannot occur with
+the single implementation-defined `FLOAT` mode.
 
 ## Related implementation options (section 13)
 

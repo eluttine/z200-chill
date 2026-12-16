@@ -311,6 +311,25 @@ fn substitute_mode_definition_body(
                 substitute_mode(&mut field.mode, substitutions)?;
             }
         }
+        ModeDefinitionBody::VariantStruct(items) => {
+            for item in items {
+                match item {
+                    crate::ast::StructItem::Fixed(field) => {
+                        substitute_mode(&mut field.mode, substitutions)?;
+                    }
+                    crate::ast::StructItem::Variant(variant) => {
+                        for alternative in &mut variant.alternatives {
+                            for field in &mut alternative.fields {
+                                substitute_mode(&mut field.mode, substitutions)?;
+                            }
+                        }
+                        for field in &mut variant.else_fields {
+                            substitute_mode(&mut field.mode, substitutions)?;
+                        }
+                    }
+                }
+            }
+        }
         ModeDefinitionBody::Set(_) => {}
         ModeDefinitionBody::Moreta {
             declarations,
@@ -1039,6 +1058,25 @@ fn substitute_declaration_modes(
                 crate::ast::ModeDefinitionBody::Struct(fields) => {
                     for field in fields {
                         substitute_mode(&mut field.mode, substitutions)?;
+                    }
+                }
+                crate::ast::ModeDefinitionBody::VariantStruct(items) => {
+                    for item in items {
+                        match item {
+                            crate::ast::StructItem::Fixed(field) => {
+                                substitute_mode(&mut field.mode, substitutions)?;
+                            }
+                            crate::ast::StructItem::Variant(variant) => {
+                                for alternative in &mut variant.alternatives {
+                                    for field in &mut alternative.fields {
+                                        substitute_mode(&mut field.mode, substitutions)?;
+                                    }
+                                }
+                                for field in &mut variant.else_fields {
+                                    substitute_mode(&mut field.mode, substitutions)?;
+                                }
+                            }
+                        }
                     }
                 }
                 crate::ast::ModeDefinitionBody::Alias(mode) => {

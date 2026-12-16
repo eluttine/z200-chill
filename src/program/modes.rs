@@ -128,6 +128,7 @@ pub(super) fn build_modes(program: &Program) -> Result<ModeBuildResult, Error> {
         }
         top_maps[index] = local;
     }
+    finalize_variant_structs(&mut table)?;
     detect_structure_cycles(&table)?;
 
     Ok((table, top_maps, span_maps, moreta_sources, global))
@@ -296,7 +297,11 @@ fn predeclare_struct_modes(
         let Declaration::Mode(mode_def) = declaration else {
             continue;
         };
-        if !matches!(mode_def.body, crate::ast::ModeDefinitionBody::Struct(_)) {
+        if !matches!(
+            mode_def.body,
+            crate::ast::ModeDefinitionBody::Struct(_)
+                | crate::ast::ModeDefinitionBody::VariantStruct(_)
+        ) {
             continue;
         }
         let id = ModeId(table.modes.len());
@@ -309,6 +314,7 @@ fn predeclare_struct_modes(
             package_name: top_package_name.clone(),
             module_name: module_name.clone(),
             fields: Vec::new(),
+            variant: None,
             forbidden: std::collections::HashSet::new(),
         });
         predeclared.insert(mode_def.name.clone(), id);
@@ -367,6 +373,73 @@ fn detect_structure_cycles(table: &ModeTable) -> Result<(), Error> {
     Ok(())
 }
 
+fn resolve_struct_field_defs(
+    fields: &[crate::ast::FieldDef],
+    resolution: &HashMap<String, Type>,
+    names: &mut HashSet<String>,
+) -> Result<Vec<FieldInfo>, Error> {
+    let mut infos = Vec::with_capacity(fields.len());
+    for field in fields {
+        if !names.insert(field.name.clone()) {
+            return Err(Error::new(
+                field.span,
+                format!("duplicate field `{}`", field.name),
+            ));
+        }
+        let ty = resolve_mode_with(&field.mode, resolution)?;
+        infos.push(FieldInfo {
+            name: field.name.clone(),
+            ty,
+        });
+    }
+    Ok(infos)
+}
+
+fn finalize_variant_structs(table: &mut ModeTable) -> Result<(), Error> {
+    for id in 0..table.modes.len() {
+        let Some(variant) = table.modes[id].variant.clone() else {
+            continue;
+        };
+        let mut flat = Vec::new();
+        for item in &variant.items {
+            match item {
+                crate::modes::VariantItem::Fixed(info) => flat.push(info.clone()),
+                crate::modes::VariantItem::Variant(index) => {
+                    let occurrence = &variant.occurrences[*index];
+                    let mut candidates = occurrence
+                        .alternatives
+                        .iter()
+                        .map(|alternative| alternative.fields.clone())
+                        .collect::<Vec<_>>();
+                    if occurrence.else_present {
+                        candidates.push(occurrence.else_fields.clone());
+                    }
+                    let mut best: Option<(u64, Vec<FieldInfo>)> = None;
+                    for candidate in candidates {
+                        let size = crate::modes::layout_struct_size(
+                            candidate.iter().map(|field| field.ty),
+                            table,
+                        )
+                        .map(|(size, _)| size)
+                        .unwrap_or(0);
+                        if best
+                            .as_ref()
+                            .is_none_or(|(best_size, _)| size >= *best_size)
+                        {
+                            best = Some((size, candidate));
+                        }
+                    }
+                    if let Some((_, fields)) = best {
+                        flat.extend(fields);
+                    }
+                }
+            }
+        }
+        table.modes[id].fields = flat;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_mode_definition(
     mode_def: &crate::ast::ModeDefinition,
@@ -398,6 +471,7 @@ fn build_mode_definition(
                     package_name: top_package_name.clone(),
                     module_name: module_name.clone(),
                     fields: Vec::new(),
+                    variant: None,
                     forbidden: std::collections::HashSet::new(),
                 });
                 id
@@ -421,6 +495,120 @@ fn build_mode_definition(
                 });
             }
             table.modes[id.0].fields = field_infos;
+            Type::Struct(id)
+        }
+        crate::ast::ModeDefinitionBody::VariantStruct(items) => {
+            let id = if mode_path.is_none() {
+                predeclared.get(&mode_def.name).copied()
+            } else {
+                None
+            }
+            .unwrap_or_else(|| {
+                let id = ModeId(table.modes.len());
+                table.modes.push(StructMode {
+                    name: mode_def.name.clone(),
+                    path: mode_path.clone(),
+                    span: Some(mode_def.span),
+                    package: top_package,
+                    module: top,
+                    package_name: top_package_name.clone(),
+                    module_name: module_name.clone(),
+                    fields: Vec::new(),
+                    variant: None,
+                    forbidden: std::collections::HashSet::new(),
+                });
+                id
+            });
+            let ty = Type::Struct(id);
+            resolution.insert(mode_def.name.clone(), ty);
+
+            let mut names = HashSet::new();
+            let mut fixed_seen: HashMap<String, FieldInfo> = HashMap::new();
+            let mut variant_items = Vec::new();
+            let mut occurrences = Vec::new();
+            let mut tag_names = HashSet::new();
+            for item in items {
+                match item {
+                    crate::ast::StructItem::Fixed(field) => {
+                        let mut infos = resolve_struct_field_defs(
+                            std::slice::from_ref(field),
+                            resolution,
+                            &mut names,
+                        )?;
+                        let info = infos.pop().expect("fixed field info");
+                        fixed_seen.insert(info.name.clone(), info.clone());
+                        variant_items.push(crate::modes::VariantItem::Fixed(info));
+                    }
+                    crate::ast::StructItem::Variant(variant) => {
+                        for tag in &variant.tags {
+                            let Some(tag_field) = fixed_seen.get(tag) else {
+                                return Err(Error::new(
+                                    variant.span,
+                                    format!(
+                                        "variant tag `{tag}` must be a fixed field defined before the CASE field"
+                                    ),
+                                ));
+                            };
+                            if !(tag_field.ty.is_int()
+                                || matches!(tag_field.ty, Type::Bool | Type::Char | Type::WChar))
+                            {
+                                return Err(Error::new(
+                                    variant.span,
+                                    format!("variant tag `{tag}` must have a discrete mode"),
+                                ));
+                            }
+                            tag_names.insert(tag.clone());
+                        }
+                        let mut alternatives = Vec::new();
+                        for alternative in &variant.alternatives {
+                            if !variant.tags.is_empty()
+                                && alternative.labels.len() != variant.tags.len()
+                            {
+                                return Err(Error::new(
+                                    alternative.span,
+                                    "variant alternative must provide one case label list per tag",
+                                ));
+                            }
+                            let fields = resolve_struct_field_defs(
+                                &alternative.fields,
+                                resolution,
+                                &mut names,
+                            )?;
+                            alternatives.push(crate::modes::VariantAlternativeInfo {
+                                labels: alternative.labels.clone(),
+                                fields,
+                            });
+                        }
+                        let else_fields = resolve_struct_field_defs(
+                            &variant.else_fields,
+                            resolution,
+                            &mut names,
+                        )?;
+                        let index = occurrences.len();
+                        occurrences.push(crate::modes::VariantFieldInfo {
+                            tags: variant.tags.clone(),
+                            alternatives,
+                            else_fields,
+                            else_present: variant.else_present,
+                        });
+                        variant_items.push(crate::modes::VariantItem::Variant(index));
+                    }
+                }
+            }
+            let tag_fields = variant_items
+                .iter()
+                .filter_map(|item| match item {
+                    crate::modes::VariantItem::Fixed(info) if tag_names.contains(&info.name) => {
+                        Some(info.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            table.modes[id.0].variant = Some(crate::modes::VariantMode {
+                items: variant_items,
+                occurrences,
+                tag_fields,
+            });
             Type::Struct(id)
         }
         crate::ast::ModeDefinitionBody::Set(elements) => {
