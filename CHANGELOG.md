@@ -5,7 +5,8 @@
 ### Added
 
 - Runtime-parameterized array and string mode arguments for `SIZE`, `UPPER`,
-  `LOWER`, and `LENGTH` in interpreter and LLVM, with runtime `RANGEFAIL` checks.
+  `LOWER`, and `LENGTH` in interpreter and LLVM, with runtime `RANGEFAIL`
+  checks, including unbounded `CHARS`/`WCHARS`/`BOOLS` string-mode origins.
 - Tagged and tag-less variant structure modes and parameterized structure mode
   arguments for `SIZE`, with worst-case static layout, runtime `TAGFAIL` when
   no alternative matches, and tag-checked runtime variant field

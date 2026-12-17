@@ -31,6 +31,24 @@ impl<'a> Interpreter<'a> {
                     ));
                 }
             }
+            Type::BoundedBits { length, .. } => {
+                if value < 0 || value > length as i128 {
+                    return Err(Error::exception(
+                        "RANGEFAIL",
+                        span,
+                        format!("RANGEFAIL: string mode length {value} is outside 0:{length}"),
+                    ));
+                }
+            }
+            Type::String | Type::WString | Type::Bits => {
+                if value < 0 {
+                    return Err(Error::exception(
+                        "RANGEFAIL",
+                        span,
+                        format!("RANGEFAIL: string mode length {value} is negative"),
+                    ));
+                }
+            }
             other => {
                 return Err(Error::coded(
                     "E0507",
@@ -679,7 +697,12 @@ impl<'a> Interpreter<'a> {
                             })?;
                             let value = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                             let length = match origin {
-                                Type::BoundedString { .. } | Type::WBoundedString { .. } => value,
+                                Type::String
+                                | Type::WString
+                                | Type::Bits
+                                | Type::BoundedString { .. }
+                                | Type::WBoundedString { .. }
+                                | Type::BoundedBits { .. } => value,
                                 other => {
                                     return Err(Error::coded(
                                         "E0507",
@@ -710,6 +733,7 @@ impl<'a> Interpreter<'a> {
                                 length as i128
                             }
                             Type::Text { length, .. } if is_mode => length as i128,
+                            Type::BoundedBits { length, .. } if is_mode => length as i128,
                             _ if is_mode => {
                                 return Err(Error::coded(
                                     "E0507",
@@ -719,14 +743,17 @@ impl<'a> Interpreter<'a> {
                             }
                             _ => {
                                 let value = self.eval_ir(arg)?;
-                                let Value::String(value) = value else {
-                                    return Err(Error::coded(
-                                        "E0507",
-                                        *span,
-                                        "LENGTH requires a string or text value",
-                                    ));
-                                };
-                                value.chars().count() as i128
+                                match value {
+                                    Value::String(value) => value.chars().count() as i128,
+                                    Value::Bits(value) => value.chars().count() as i128,
+                                    _ => {
+                                        return Err(Error::coded(
+                                            "E0507",
+                                            *span,
+                                            "LENGTH requires a string or text value",
+                                        ))
+                                    }
+                                }
                             }
                         };
                         Ok(Value::Int { value, kind: None })
@@ -798,7 +825,12 @@ impl<'a> Interpreter<'a> {
                                         Error::coded("E0502", *span, "SIZE overflow")
                                     })?
                                 }
-                                Type::BoundedString { .. } | Type::WBoundedString { .. } => {
+                                Type::String
+                                | Type::WString
+                                | Type::Bits
+                                | Type::BoundedString { .. }
+                                | Type::WBoundedString { .. }
+                                | Type::BoundedBits { .. } => {
                                     let bound = bounds.first().ok_or_else(|| {
                                         Error::coded(
                                             "E0507",
@@ -886,7 +918,12 @@ impl<'a> Interpreter<'a> {
                                         array.low
                                     }
                                 }
-                                Type::BoundedString { .. } | Type::WBoundedString { .. } => {
+                                Type::String
+                                | Type::WString
+                                | Type::Bits
+                                | Type::BoundedString { .. }
+                                | Type::WBoundedString { .. }
+                                | Type::BoundedBits { .. } => {
                                     if upper {
                                         value
                                     } else {
@@ -943,7 +980,8 @@ impl<'a> Interpreter<'a> {
                             Type::Char => Value::Char(if upper { '\u{10FFFF}' } else { '\0' }),
                             Type::WChar => Value::Char(if upper { '\u{FFFF}' } else { '\0' }),
                             Type::BoundedString { length, .. }
-                            | Type::WBoundedString { length, .. } => Value::Int {
+                            | Type::WBoundedString { length, .. }
+                            | Type::BoundedBits { length, .. } => Value::Int {
                                 value: if upper { length as i128 } else { 1 },
                                 kind: None,
                             },

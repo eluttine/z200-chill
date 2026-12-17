@@ -57,10 +57,10 @@ silently skipped.
 - [x] Freeze C backend supported subset and keep `tests/native_run_ok.txt` gate.
 - [x] Procedure `PRE`/`POST` conditions (`PREFAIL`/`POSTFAIL`).
 - [x] Runtime-parameterized array/string mode arguments.
+- [x] Unbounded string mode bounds.
 - [x] Tagged variant-structure parameterized mode arguments (`SIZE`).
 - [x] Tagged variant field runtime access/assignment (`TAGFAIL`).
 - [x] Tag-less parameterized structure modes (`SIZE`).
-- [ ] Unbounded string bounds.
 - [x] `TAGFAIL` for unmatched parameterized variant structure alternatives.
 - [ ] Remaining exception name (`THIS_FAIL`).
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.

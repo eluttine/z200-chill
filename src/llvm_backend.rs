@@ -6834,6 +6834,13 @@ impl<'a> Generator<'a> {
                 i64::try_from(length)
                     .map_err(|_| "llvm backend: string mode length does not fit i64".to_owned())?,
             ),
+            Type::BoundedBits { length, .. } => (
+                0,
+                i64::try_from(length).map_err(|_| {
+                    "llvm backend: bit string mode length does not fit i64".to_owned()
+                })?,
+            ),
+            Type::String | Type::WString | Type::Bits => (0, i64::MAX),
             other => {
                 return Err(format!(
                     "llvm backend: mode `{}` is not parameterizable",
@@ -7640,7 +7647,12 @@ impl<'a> Generator<'a> {
                         .ok_or_else(|| "llvm backend: mode argument has no bound".to_owned())?;
                     let checked = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
                     return match origin {
-                        Type::BoundedString { .. } | Type::WBoundedString { .. } => Ok(checked),
+                        Type::String
+                        | Type::WString
+                        | Type::Bits
+                        | Type::BoundedString { .. }
+                        | Type::WBoundedString { .. }
+                        | Type::BoundedBits { .. } => Ok(checked),
                         other => Err(format!(
                             "llvm backend: LENGTH does not support parameterized {}",
                             other.describe()
@@ -7664,7 +7676,9 @@ impl<'a> Generator<'a> {
                             ty: LlvmType::I64,
                         });
                     }
-                    Type::BoundedString { length, .. } | Type::WBoundedString { length, .. }
+                    Type::BoundedString { length, .. }
+                    | Type::WBoundedString { length, .. }
+                    | Type::BoundedBits { length, .. }
                         if is_mode =>
                     {
                         return Ok(Value {
@@ -7772,7 +7786,12 @@ impl<'a> Generator<'a> {
                                 ty: LlvmType::I64,
                             }
                         }
-                        Type::BoundedString { .. } | Type::WBoundedString { .. } => {
+                        Type::String
+                        | Type::WString
+                        | Type::Bits
+                        | Type::BoundedString { .. }
+                        | Type::WBoundedString { .. }
+                        | Type::BoundedBits { .. } => {
                             let bound = bounds.first().ok_or_else(|| {
                                 "llvm backend: mode argument has no bound".to_owned()
                             })?;
@@ -7829,7 +7848,12 @@ impl<'a> Generator<'a> {
                                 array.low.to_string()
                             }
                         }
-                        Type::BoundedString { .. } | Type::WBoundedString { .. } => {
+                        Type::String
+                        | Type::WString
+                        | Type::Bits
+                        | Type::BoundedString { .. }
+                        | Type::WBoundedString { .. }
+                        | Type::BoundedBits { .. } => {
                             if upper {
                                 checked.repr
                             } else {
@@ -7880,7 +7904,9 @@ impl<'a> Generator<'a> {
                         LlvmType::I32,
                     ),
                     Type::WChar => ((if upper { 65_535 } else { 0 }).to_string(), LlvmType::I32),
-                    Type::BoundedString { length, .. } | Type::WBoundedString { length, .. } => {
+                    Type::BoundedString { length, .. }
+                    | Type::WBoundedString { length, .. }
+                    | Type::BoundedBits { length, .. } => {
                         ((if upper { length } else { 1 }).to_string(), LlvmType::I64)
                     }
                     Type::Array(array) => (

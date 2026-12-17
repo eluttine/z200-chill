@@ -1823,7 +1823,13 @@ impl Checker {
             };
             if matches!(
                 origin,
-                Type::Array(_) | Type::BoundedString { .. } | Type::WBoundedString { .. }
+                Type::Array(_)
+                    | Type::String
+                    | Type::WString
+                    | Type::Bits
+                    | Type::BoundedString { .. }
+                    | Type::WBoundedString { .. }
+                    | Type::BoundedBits { .. }
             ) {
                 if args.len() != 1 {
                     return Err(Error::coded(
@@ -5346,6 +5352,7 @@ impl Checker {
                         self.check_expr(&args[0])?
                     };
                     if !(is_string_type(ty)
+                        || is_bits_type(ty)
                         || matches!(
                             ty,
                             Type::Text { .. } | Type::Event { .. } | Type::Buffer { .. }
@@ -5415,8 +5422,12 @@ impl Checker {
                             Type::Float
                                 | Type::Char
                                 | Type::WChar
+                                | Type::String
+                                | Type::WString
                                 | Type::BoundedString { .. }
                                 | Type::WBoundedString { .. }
+                                | Type::Bits
+                                | Type::BoundedBits { .. }
                                 | Type::Array(_)
                                 | Type::MultiArray(_)
                         )

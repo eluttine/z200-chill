@@ -104,7 +104,7 @@ subset, not that it is standards-complete.
 | 6.17 | Delay case action | ✅ | ✅ | ✅ | ❌ | |
 | 6.18 | Send action | ✅ | ✅ | ✅ | ❌ | Signals and buffers |
 | 6.19 | Receive case action | ✅ | ✅ | ✅ | ❌ | `RECEIVE CASE`, `RECEIVE CASE SET` |
-| 6.20 | CHILL built-in routine calls | ✅ | ✅ | ✅ | 🟡 | All Appendix III.2 routines in interpreter/LLVM; runtime-parameterized array/string mode arguments supported for SIZE/UPPER/LOWER/LENGTH; tagged variant-structure mode arguments supported for SIZE; C backend supports scalar value/math, powerset CARD/MAX/MIN, SIZE/UPPER/LOWER, EOLN, and string/mode LENGTH; association/file attributes remain simplified |
+| 6.20 | CHILL built-in routine calls | ✅ | ✅ | ✅ | 🟡 | All Appendix III.2 routines in interpreter/LLVM; runtime-parameterized array/string mode arguments (including unbounded `CHARS`/`WCHARS`/`BOOLS` origins) supported for SIZE/UPPER/LOWER/LENGTH; tagged and tag-less variant-structure mode arguments supported for SIZE; C backend supports scalar value/math, powerset CARD/MAX/MIN, SIZE/UPPER/LOWER, EOLN, and string/mode LENGTH; association/file attributes remain simplified |
 
 ## 7. Input and output
 

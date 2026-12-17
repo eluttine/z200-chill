@@ -114,7 +114,8 @@ Implemented in `z200c`:
   nesting limit, and fixture-based parser/sema/run tests;
 - runtime-parameterized array and string mode arguments in `SIZE`, `UPPER`,
   `LOWER`, and `LENGTH`, such as `Vec(n)` and `Str(n)` for named array/string
-  origin modes, with runtime bound checks (`RANGEFAIL`);
+  origin modes, including unbounded `CHARS`/`WCHARS`/`BOOLS` origins with
+  non-negative runtime bound checks (`RANGEFAIL`);
 - tagged and tag-less variant structure modes
   (`STRUCT(... CASE ... OF ... ESAC)`) with worst-case layout, parameterized
   `SIZE(Variant(...))` mode arguments, and runtime tag-checked variant field

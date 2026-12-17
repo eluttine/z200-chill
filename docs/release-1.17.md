@@ -7,7 +7,8 @@ Release focus: **LLVM action completeness**.
 ## Completed
 
 - Runtime-parameterized array and string mode arguments in `SIZE`, `UPPER`,
-  `LOWER`, and `LENGTH`, with runtime bound validation.
+  `LOWER`, and `LENGTH`, with runtime bound validation, including unbounded
+  `CHARS`/`WCHARS`/`BOOLS` origins.
 - Tagged and tag-less variant structure modes and parameterized `SIZE` mode
   arguments, including runtime `TAGFAIL` for unmatched alternatives and
   tag-checked variant field access/assignment for tagged variants.
@@ -19,7 +20,6 @@ Release focus: **LLVM action completeness**.
 
 ## Accumulating
 
-- Unbounded string bounds.
 - Association/file model completion.
 - Moreta visibility and scheduler guarantees.
 - `TAGFAIL`/`THIS_FAIL` exception paths.

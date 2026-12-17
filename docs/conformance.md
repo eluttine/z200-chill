@@ -58,10 +58,10 @@ are noted where they matter.
   `UPPER`/`LOWER` for integer, float, char, string, array, and indexed text
   modes, `EOLN`, `WAIT`, `EXPIRED`, `INTTIME`, named, inline, and
   runtime-parameterized array/string mode arguments for
-  `SIZE`/`UPPER`/`LOWER`/`LENGTH`, tagged variant-structure mode arguments for
-  `SIZE`, tagged variant field runtime access/assignment (`TAGFAIL`), and
-  tag-less parameterized structure mode arguments, and floating-point math
-  predefined routines.
+  `SIZE`/`UPPER`/`LOWER`/`LENGTH`, including unbounded `CHARS`/`WCHARS`/`BOOLS`
+  origins, tagged variant-structure mode arguments for `SIZE`, tagged variant
+  field runtime access/assignment (`TAGFAIL`), and tag-less parameterized
+  structure mode arguments, and floating-point math predefined routines.
 - Assignments, including multiple assignment (`a, b := value`, including
   aggregate array/record targets), all standard compound assignment operators (`:=`, `+:=`, `-:=`, `*:=`, `/:=`, `//:=`,
   `OR:=`, `XOR:=`, `AND:=`, `MOD:=`, `REM:=`, `**:=`), and array/slice/field
