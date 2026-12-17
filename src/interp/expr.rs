@@ -54,23 +54,37 @@ impl<'a> Interpreter<'a> {
             .variant
             .clone()
             .ok_or_else(|| Error::coded("E0500", span, "internal: missing variant mode"))?;
-        if variant.tag_fields.len() != bounds.len() {
+        let tagless = variant.tag_fields.is_empty();
+        let expected_count = variant.parameter_count().ok_or_else(|| {
+            Error::coded(
+                "E0404",
+                span,
+                "variant structure mode is not parameterizable",
+            )
+        })?;
+        if expected_count != bounds.len() {
             return Err(Error::coded(
                 "E0404",
                 span,
                 format!(
-                    "variant structure mode expects {} tag value(s), found {}",
-                    variant.tag_fields.len(),
+                    "variant structure mode expects {expected_count} value(s), found {}",
                     bounds.len()
                 ),
             ));
         }
         let mut tag_values = Vec::with_capacity(bounds.len());
-        for (bound, tag) in bounds.iter().zip(&variant.tag_fields) {
-            let value = self.eval_ir(bound)?;
-            let value = self.convert(value, tag.ty, bound.span())?;
-            tag_values.push(value);
+        if tagless {
+            for bound in bounds {
+                tag_values.push(self.eval_ir(bound)?);
+            }
+        } else {
+            for (bound, tag) in bounds.iter().zip(&variant.tag_fields) {
+                let value = self.eval_ir(bound)?;
+                let value = self.convert(value, tag.ty, bound.span())?;
+                tag_values.push(value);
+            }
         }
+        let mut cursor = 0usize;
         let mut selected = Vec::new();
         for item in &variant.items {
             match item {
@@ -78,32 +92,58 @@ impl<'a> Interpreter<'a> {
                 crate::modes::VariantItem::Variant(index) => {
                     let occurrence = &variant.occurrences[*index];
                     let mut chosen = None;
-                    for alternative in &occurrence.alternatives {
-                        if alternative.labels.len() != occurrence.tags.len() {
-                            continue;
-                        }
-                        let mut matches = true;
-                        for (position, tag_name) in occurrence.tags.iter().enumerate() {
-                            let Some(tag_index) = variant
-                                .tag_fields
-                                .iter()
-                                .position(|field| &field.name == tag_name)
-                            else {
-                                matches = false;
-                                break;
-                            };
-                            let value = &tag_values[tag_index];
-                            if !alternative.labels[position]
-                                .iter()
-                                .any(|label| variant_label_matches(*label, value))
-                            {
-                                matches = false;
+                    if occurrence.tags.is_empty() {
+                        let count = occurrence
+                            .alternatives
+                            .first()
+                            .map(|alternative| alternative.labels.len())
+                            .unwrap_or(0);
+                        let values = &tag_values[cursor..cursor + count];
+                        cursor += count;
+                        for alternative in &occurrence.alternatives {
+                            if alternative.labels.len() != count {
+                                continue;
+                            }
+                            let matches = alternative.labels.iter().zip(values.iter()).all(
+                                |(labels, value)| {
+                                    labels
+                                        .iter()
+                                        .any(|label| variant_label_matches(*label, value))
+                                },
+                            );
+                            if matches {
+                                chosen = Some(&alternative.fields);
                                 break;
                             }
                         }
-                        if matches {
-                            chosen = Some(&alternative.fields);
-                            break;
+                    } else {
+                        for alternative in &occurrence.alternatives {
+                            if alternative.labels.len() != occurrence.tags.len() {
+                                continue;
+                            }
+                            let mut matches = true;
+                            for (position, tag_name) in occurrence.tags.iter().enumerate() {
+                                let Some(tag_index) = variant
+                                    .tag_fields
+                                    .iter()
+                                    .position(|field| &field.name == tag_name)
+                                else {
+                                    matches = false;
+                                    break;
+                                };
+                                let value = &tag_values[tag_index];
+                                if !alternative.labels[position]
+                                    .iter()
+                                    .any(|label| variant_label_matches(*label, value))
+                                {
+                                    matches = false;
+                                    break;
+                                }
+                            }
+                            if matches {
+                                chosen = Some(&alternative.fields);
+                                break;
+                            }
                         }
                     }
                     if chosen.is_none() && occurrence.else_present {
@@ -146,6 +186,9 @@ impl<'a> Interpreter<'a> {
             return Ok(());
         };
         let occurrence = &variant.occurrences[requirement.occurrence];
+        if occurrence.tags.is_empty() {
+            return Ok(());
+        }
         let mut tag_values = Vec::with_capacity(variant.tag_fields.len());
         for tag in &variant.tag_fields {
             let Some((_, tag_value)) = fields.iter().find(|(name, _)| name == &tag.name) else {

@@ -44,6 +44,37 @@ pub struct VariantFieldRequirement {
 }
 
 impl VariantMode {
+    pub fn tagless_class_count(&self) -> Option<usize> {
+        if !self.tag_fields.is_empty() || self.occurrences.is_empty() {
+            return None;
+        }
+        let mut total = 0;
+        for occurrence in &self.occurrences {
+            let first = occurrence.alternatives.first()?;
+            let count = first.labels.len();
+            if count == 0 {
+                return None;
+            }
+            if occurrence
+                .alternatives
+                .iter()
+                .any(|alternative| alternative.labels.len() != count)
+            {
+                return None;
+            }
+            total += count;
+        }
+        Some(total)
+    }
+
+    pub fn parameter_count(&self) -> Option<usize> {
+        if self.tag_fields.is_empty() {
+            self.tagless_class_count()
+        } else {
+            Some(self.tag_fields.len())
+        }
+    }
+
     pub fn field_requirement(&self, field: &str) -> Option<VariantFieldRequirement> {
         for (occurrence_index, occurrence) in self.occurrences.iter().enumerate() {
             for (alternative_index, alternative) in occurrence.alternatives.iter().enumerate() {

@@ -62,7 +62,7 @@ subset, not that it is standards-complete.
 | 3.10 | Synchronization modes | ✅ | ✅ | ✅ | ❌ | `EVENT`, `BUFFER`, signals |
 | 3.11 | Input-output modes | 🟡 | ✅ | ✅ | 🟡 | `TEXT`, `ACCESS`, `ASSOCIATION` simplified |
 | 3.12 | Timing modes | ✅ | ✅ | ✅ | ✅ | `TIME`, `DURATION` |
-| 3.13 | Composite modes | 🟡 | 🟡 | 🟡 | 🟡 | Arrays, multidimensional arrays, fixed structures, and slices supported; tagged variant structure modes support worst-case layout, parameterized `SIZE` mode arguments, and tag-checked field read/write with `TAGFAIL`; tagless parameterized structures and full variant tuples remain limited |
+| 3.13 | Composite modes | 🟡 | 🟡 | 🟡 | 🟡 | Arrays, multidimensional arrays, fixed structures, and slices supported; tagged and tag-less variant structure modes support worst-case layout and parameterized `SIZE` mode arguments, with tag-checked field read/write (`TAGFAIL`) for tagged variants; full variant tuples remain limited |
 | 3.14 | Dynamic modes | 🟡 | ✅ | ✅ | ✅ | `DYNAMIC` surface accepted; runtime-parameterized array/string and tagged variant-structure mode arguments supported in predefined routines; dynamic mode locations remain simplified |
 | 3.15 | Moreta modes | 🟡 | ✅ | ✅ | ❌ | Module/region/task/interface subset |
 

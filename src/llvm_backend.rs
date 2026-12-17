@@ -4321,6 +4321,18 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
+    fn variant_label_condition(
+        &mut self,
+        label: &crate::ast::CaseLabel,
+        selector: &Value,
+    ) -> Result<Option<String>, String> {
+        if matches!(label, crate::ast::CaseLabel::Else) {
+            Ok(Some("true".to_owned()))
+        } else {
+            self.label_condition(label, selector, None)
+        }
+    }
+
     fn label_condition(
         &mut self,
         label: &crate::ast::CaseLabel,
@@ -6841,12 +6853,14 @@ impl<'a> Generator<'a> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_variant_size_items(
         &mut self,
         variant: &crate::modes::VariantMode,
         item_index: usize,
         selected: &mut Vec<Type>,
         tag_values: &[Value],
+        parameter_cursor: usize,
         result: &str,
         end: &str,
     ) -> Result<(), String> {
@@ -6859,37 +6873,80 @@ impl<'a> Generator<'a> {
                 }
                 crate::modes::VariantItem::Variant(occurrence_index) => {
                     let occurrence = &variant.occurrences[*occurrence_index];
+                    let tagless = occurrence.tags.is_empty();
+                    let class_count = if tagless {
+                        occurrence
+                            .alternatives
+                            .first()
+                            .map(|alternative| alternative.labels.len())
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let next_cursor = if tagless {
+                        parameter_cursor + class_count
+                    } else {
+                        parameter_cursor
+                    };
                     let mut alt_index = 0;
                     while alt_index < occurrence.alternatives.len() {
                         let alternative = &occurrence.alternatives[alt_index];
                         let mut groups = Vec::new();
-                        for (position, tag_name) in occurrence.tags.iter().enumerate() {
-                            let Some(tag_index) = variant
-                                .tag_fields
-                                .iter()
-                                .position(|field| &field.name == tag_name)
-                            else {
-                                return Err(format!(
-                                    "llvm backend: unknown variant tag `{tag_name}`"
-                                ));
-                            };
-                            let selector = &tag_values[tag_index];
-                            let labels = alternative.labels.get(position).ok_or_else(|| {
-                                "llvm backend: variant alternative has too few label lists"
-                                    .to_owned()
-                            })?;
-                            let mut conditions = Vec::new();
-                            for label in labels {
-                                if let Some(condition) =
-                                    self.label_condition(label, selector, None)?
-                                {
-                                    conditions.push(condition);
+                        if tagless {
+                            for position in 0..class_count {
+                                let selector = tag_values
+                                    .get(parameter_cursor + position)
+                                    .ok_or_else(|| {
+                                        "llvm backend: missing tag-less mode argument value"
+                                            .to_owned()
+                                    })?;
+                                let labels = alternative.labels.get(position).ok_or_else(|| {
+                                    "llvm backend: variant alternative has too few label lists"
+                                        .to_owned()
+                                })?;
+                                let mut conditions = Vec::new();
+                                for label in labels {
+                                    if let Some(condition) =
+                                        self.variant_label_condition(label, selector)?
+                                    {
+                                        conditions.push(condition);
+                                    }
+                                }
+                                if conditions.is_empty() {
+                                    groups.push("false".to_owned());
+                                } else {
+                                    groups.push(self.or_conditions(conditions));
                                 }
                             }
-                            if conditions.is_empty() {
-                                groups.push("false".to_owned());
-                            } else {
-                                groups.push(self.or_conditions(conditions));
+                        } else {
+                            for (position, tag_name) in occurrence.tags.iter().enumerate() {
+                                let Some(tag_index) = variant
+                                    .tag_fields
+                                    .iter()
+                                    .position(|field| &field.name == tag_name)
+                                else {
+                                    return Err(format!(
+                                        "llvm backend: unknown variant tag `{tag_name}`"
+                                    ));
+                                };
+                                let selector = &tag_values[tag_index];
+                                let labels = alternative.labels.get(position).ok_or_else(|| {
+                                    "llvm backend: variant alternative has too few label lists"
+                                        .to_owned()
+                                })?;
+                                let mut conditions = Vec::new();
+                                for label in labels {
+                                    if let Some(condition) =
+                                        self.variant_label_condition(label, selector)?
+                                    {
+                                        conditions.push(condition);
+                                    }
+                                }
+                                if conditions.is_empty() {
+                                    groups.push("false".to_owned());
+                                } else {
+                                    groups.push(self.or_conditions(conditions));
+                                }
                             }
                         }
                         let condition = if groups.is_empty() {
@@ -6912,6 +6969,7 @@ impl<'a> Generator<'a> {
                             index + 1,
                             &mut branch_selected,
                             tag_values,
+                            next_cursor,
                             result,
                             end,
                         )?;
@@ -6926,6 +6984,7 @@ impl<'a> Generator<'a> {
                             index + 1,
                             &mut branch_selected,
                             tag_values,
+                            next_cursor,
                             result,
                             end,
                         );
@@ -6958,30 +7017,38 @@ impl<'a> Generator<'a> {
             .variant
             .clone()
             .ok_or_else(|| "llvm backend: missing variant mode".to_owned())?;
-        if variant.tag_fields.len() != bounds.len() {
+        let expected_count = variant.parameter_count().ok_or_else(|| {
+            "llvm backend: variant structure mode is not parameterizable".to_owned()
+        })?;
+        if expected_count != bounds.len() {
             return Err(format!(
-                "llvm backend: variant structure mode expects {} tag value(s), found {}",
-                variant.tag_fields.len(),
+                "llvm backend: variant structure mode expects {expected_count} value(s), found {}",
                 bounds.len()
             ));
         }
         let mut tag_values = Vec::with_capacity(bounds.len());
-        for (bound, tag) in bounds.iter().zip(&variant.tag_fields) {
-            let value = self.expr(bound)?;
-            let target_ty = match tag.ty {
-                Type::Bool => LlvmType::I1,
-                Type::Char | Type::WChar => LlvmType::I32,
-                _ => LlvmType::I64,
-            };
-            let value = self.convert(value, target_ty)?;
-            let value = self.check_int_type(&tag.ty, value)?;
-            tag_values.push(value);
+        if variant.tag_fields.is_empty() {
+            for bound in bounds {
+                tag_values.push(self.expr(bound)?);
+            }
+        } else {
+            for (bound, tag) in bounds.iter().zip(&variant.tag_fields) {
+                let value = self.expr(bound)?;
+                let target_ty = match tag.ty {
+                    Type::Bool => LlvmType::I1,
+                    Type::Char | Type::WChar => LlvmType::I32,
+                    _ => LlvmType::I64,
+                };
+                let value = self.convert(value, target_ty)?;
+                let value = self.check_int_type(&tag.ty, value)?;
+                tag_values.push(value);
+            }
         }
         let result = self.temp("variant_size");
         self.inst(&format!("{} = alloca i64", result));
         let end = self.new_label("variant_size_end");
         let mut selected = Vec::new();
-        self.emit_variant_size_items(&variant, 0, &mut selected, &tag_values, &result, &end)?;
+        self.emit_variant_size_items(&variant, 0, &mut selected, &tag_values, 0, &result, &end)?;
         self.start_block(&end);
         let size = self.temp("variant_size_value");
         self.inst(&format!("{} = load i64, ptr {}", size, result));
@@ -7041,6 +7108,9 @@ impl<'a> Generator<'a> {
             });
         }
         let occurrence = &variant.occurrences[requirement.occurrence];
+        if occurrence.tags.is_empty() {
+            return Ok(None);
+        }
         let mut alternative_conditions = Vec::new();
         for alternative in &occurrence.alternatives {
             let mut groups = Vec::new();
@@ -7061,7 +7131,7 @@ impl<'a> Generator<'a> {
                 let labels = &alternative.labels[position];
                 let mut conditions = Vec::new();
                 for label in labels {
-                    if let Some(condition) = self.label_condition(label, selector, None)? {
+                    if let Some(condition) = self.variant_label_condition(label, selector)? {
                         conditions.push(condition);
                     }
                 }

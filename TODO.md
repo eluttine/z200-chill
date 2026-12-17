@@ -59,6 +59,7 @@ silently skipped.
 - [x] Runtime-parameterized array/string mode arguments.
 - [x] Tagged variant-structure parameterized mode arguments (`SIZE`).
 - [x] Tagged variant field runtime access/assignment (`TAGFAIL`).
+- [x] Tag-less parameterized structure modes (`SIZE`).
 - [ ] Unbounded string bounds.
 - [x] `TAGFAIL` for unmatched parameterized variant structure alternatives.
 - [ ] Remaining exception name (`THIS_FAIL`).

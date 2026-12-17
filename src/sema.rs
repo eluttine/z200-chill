@@ -1853,36 +1853,111 @@ impl Checker {
                     return Ok(None);
                 };
                 if variant.tag_fields.is_empty() {
-                    return Err(Error::coded(
-                        "E0404",
-                        *span,
-                        "tag-less parameterized structure modes are not supported yet",
-                    ));
-                }
-                if args.len() != variant.tag_fields.len() {
-                    return Err(Error::coded(
-                        "E0400",
-                        *span,
-                        format!(
-                            "variant structure mode argument expects {} tag value(s), found {}",
-                            variant.tag_fields.len(),
-                            args.len()
-                        ),
-                    ));
-                }
-                for (arg, tag) in args.iter().zip(&variant.tag_fields) {
-                    let arg_ty = self.check_expr(arg)?;
-                    self.ensure_assignable(tag.ty, arg_ty, arg.span())?;
-                    if let Some((low, high)) = tag_range(tag.ty) {
-                        if let Some(value) = constant_int(arg) {
-                            if value < low || value > high {
-                                return Err(Error::coded(
-                                    "E0404",
-                                    arg.span(),
-                                    format!(
-                                        "mode argument tag value {value} is outside {low}:{high}"
-                                    ),
-                                ));
+                    let Some(expected_count) = variant.tagless_class_count() else {
+                        return Err(Error::coded(
+                            "E0404",
+                            *span,
+                            "tag-less variant structure mode is not parameterizable",
+                        ));
+                    };
+                    if args.len() != expected_count {
+                        return Err(Error::coded(
+                            "E0400",
+                            *span,
+                            format!(
+                                "tag-less variant structure mode argument expects {} value(s), found {}",
+                                expected_count,
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let mut slot_kinds = Vec::with_capacity(expected_count);
+                    for occurrence in &variant.occurrences {
+                        let count = occurrence
+                            .alternatives
+                            .first()
+                            .map(|alternative| alternative.labels.len())
+                            .unwrap_or(0);
+                        for position in 0..count {
+                            let mut kind: Option<u8> = None;
+                            for alternative in &occurrence.alternatives {
+                                for label in &alternative.labels[position] {
+                                    let label_kind = match label {
+                                        crate::ast::CaseLabel::Bool(_) => Some(0u8),
+                                        crate::ast::CaseLabel::Char(_)
+                                        | crate::ast::CaseLabel::CharRange { .. } => Some(1),
+                                        crate::ast::CaseLabel::Value(_)
+                                        | crate::ast::CaseLabel::Range { .. } => Some(2),
+                                        crate::ast::CaseLabel::Any
+                                        | crate::ast::CaseLabel::Else => None,
+                                    };
+                                    if let Some(label_kind) = label_kind {
+                                        match kind {
+                                            None => kind = Some(label_kind),
+                                            Some(existing) if existing == label_kind => {}
+                                            Some(_) => {
+                                                return Err(Error::coded(
+                                                    "E0404",
+                                                    *span,
+                                                    "tag-less variant alternative labels have incompatible modes",
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            slot_kinds.push(kind);
+                        }
+                    }
+                    for (arg, kind) in args.iter().zip(slot_kinds) {
+                        let arg_ty = self.check_expr(arg)?;
+                        let compatible = match kind {
+                            Some(0) => arg_ty == Type::Bool,
+                            Some(1) => arg_ty == Type::Char || arg_ty == Type::WChar,
+                            Some(2) => arg_ty.is_int(),
+                            None => {
+                                arg_ty.is_int()
+                                    || matches!(arg_ty, Type::Bool | Type::Char | Type::WChar)
+                            }
+                            _ => false,
+                        };
+                        if !compatible {
+                            return Err(Error::coded(
+                                "E0404",
+                                arg.span(),
+                                format!(
+                                    "mode argument value of mode {} is incompatible with its case label class",
+                                    arg_ty.describe()
+                                ),
+                            ));
+                        }
+                    }
+                } else {
+                    if args.len() != variant.tag_fields.len() {
+                        return Err(Error::coded(
+                            "E0400",
+                            *span,
+                            format!(
+                                "variant structure mode argument expects {} tag value(s), found {}",
+                                variant.tag_fields.len(),
+                                args.len()
+                            ),
+                        ));
+                    }
+                    for (arg, tag) in args.iter().zip(&variant.tag_fields) {
+                        let arg_ty = self.check_expr(arg)?;
+                        self.ensure_assignable(tag.ty, arg_ty, arg.span())?;
+                        if let Some((low, high)) = tag_range(tag.ty) {
+                            if let Some(value) = constant_int(arg) {
+                                if value < low || value > high {
+                                    return Err(Error::coded(
+                                        "E0404",
+                                        arg.span(),
+                                        format!(
+                                            "mode argument tag value {value} is outside {low}:{high}"
+                                        ),
+                                    ));
+                                }
                             }
                         }
                     }
