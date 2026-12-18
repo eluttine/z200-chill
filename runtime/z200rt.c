@@ -2300,7 +2300,14 @@ void z_association_assign(ZAssociation *target, ZAssociation value) {
     z_string_assign(&target->path, value.path);
     target->associated = value.associated;
     target->existing = value.existing;
+    target->readable = value.readable;
+    target->writeable = value.writeable;
     target->indexable = value.indexable;
+    target->sequencible = value.sequencible;
+    target->variable = value.variable;
+    target->connection_token = value.connection_token;
+    target->next_token = value.next_token;
+    target->position = value.position;
 }
 
 void z_association_assign_slot(ZAssociation *target, const ZAssociation *value) {
@@ -2316,7 +2323,14 @@ void z_association_drop(ZAssociation *value) {
     value->path = NULL;
     value->associated = 0;
     value->existing = 0;
+    value->readable = 0;
+    value->writeable = 0;
     value->indexable = 0;
+    value->sequencible = 0;
+    value->variable = 0;
+    value->connection_token = 0;
+    value->next_token = 0;
+    value->position = 0;
 }
 
 void z_access_assign(ZAccess *target, ZAccess value) {
@@ -2327,6 +2341,7 @@ void z_access_assign(ZAccess *target, ZAccess value) {
     target->position = value.position;
     target->out_of_file = value.out_of_file;
     target->association = value.association;
+    target->connection_token = value.connection_token;
 }
 
 void z_access_assign_slot(ZAccess *target, const ZAccess *value) {
@@ -2346,6 +2361,7 @@ void z_access_drop(ZAccess *value) {
     value->position = 0;
     value->out_of_file = 0;
     value->association = NULL;
+    value->connection_token = 0;
 }
 
 static int z_file_exists(const char *path) {
@@ -2465,6 +2481,22 @@ static void z_file_write_line(const char *path, int64_t position, const char *re
     z_lines_free(&lines);
 }
 
+static void z_file_truncate_lines(const char *path, size_t keep) {
+    ZLines lines = z_lines_load(path, 1);
+    if (lines.count <= keep) {
+        z_lines_free(&lines);
+        return;
+    }
+    FILE *file = fopen(path, "wb");
+    if (file == NULL) { z_lines_free(&lines); z_fail("CONNECTFAIL", "cannot truncate file"); }
+    for (size_t index = 0; index < keep; index++) {
+        fputs(lines.items[index], file);
+        fputc('\n', file);
+    }
+    fclose(file);
+    z_lines_free(&lines);
+}
+
 void z_associate(ZAssociation *association, const char *path) {
     if (association->associated) {
         z_fail("ASSOCIATEFAIL", "association already exists");
@@ -2472,7 +2504,14 @@ void z_associate(ZAssociation *association, const char *path) {
     z_string_assign(&association->path, path);
     association->associated = 1;
     association->existing = z_file_exists(path);
-    association->indexable = 0;
+    association->readable = association->existing && access(path, R_OK) == 0;
+    association->writeable = association->existing && access(path, W_OK) == 0;
+    association->indexable = 1;
+    association->sequencible = 1;
+    association->variable = 1;
+    association->connection_token = 0;
+    association->next_token = 1;
+    association->position = 0;
 }
 
 void z_create_association(ZAssociation *association) {
@@ -2486,6 +2525,11 @@ void z_create_association(ZAssociation *association) {
     if (file == NULL) { z_fail("CREATEFAIL", "cannot create file"); }
     fclose(file);
     association->existing = 1;
+    association->readable = 1;
+    association->writeable = 1;
+    association->indexable = 1;
+    association->sequencible = 1;
+    association->variable = 1;
 }
 
 void z_delete_association(ZAssociation *association) {
@@ -2499,6 +2543,8 @@ void z_delete_association(ZAssociation *association) {
         z_fail("DELETEFAIL", "cannot delete file");
     }
     association->existing = 0;
+    association->readable = 0;
+    association->writeable = 0;
 }
 
 void z_dissociate(ZAssociation *association) {
@@ -2509,11 +2555,23 @@ void z_dissociate(ZAssociation *association) {
     association->path = NULL;
     association->associated = 0;
     association->existing = 0;
+    association->readable = 0;
+    association->writeable = 0;
     association->indexable = 0;
+    association->sequencible = 0;
+    association->variable = 0;
+    association->connection_token = 0;
+    association->position = 0;
+}
+
+static int z_access_connected(const ZAccess *access) {
+    if (!access->connected || access->association == NULL) { return 0; }
+    if (!access->association->associated) { return 0; }
+    return access->association->connection_token == access->connection_token;
 }
 
 ZAssociation *z_get_association(ZAccess *access) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         return NULL;
     }
     return access->association;
@@ -2525,14 +2583,14 @@ int z_association_is_associated(const ZAssociation *association) {
 
 /* --- Associations and access locations -------------------------------- */
 int64_t z_access_usage(const ZAccess *access) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         z_fail("NOTCONNECTED", "access location is not connected");
     }
     return access->usage;
 }
 
 int z_access_out_of_file(const ZAccess *access) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         z_fail("NOTCONNECTED", "access location is not connected");
     }
     return access->out_of_file;
@@ -2544,16 +2602,108 @@ int z_association_attribute(const ZAssociation *association, int attribute) {
     }
     switch (attribute) {
         case 0: return association->existing;
-        case 1: return association->existing && access(association->path, R_OK) == 0;
-        case 2: return association->existing && access(association->path, W_OK) == 0;
+        case 1: return association->readable;
+        case 2: return association->writeable;
         case 3: return association->indexable;
-        case 4: return 1;
-        case 5: return 0;
+        case 4: return association->sequencible;
+        case 5: return association->variable;
         default: return 0;
     }
 }
 
-void z_connect_access(
+static int z_modify_text_equal(const char *left, const char *right) {
+    while (*left != '\0' && *right != '\0') {
+        char a = *left++;
+        char b = *right++;
+        if (a >= 'a' && a <= 'z') { a = (char)(a - 'a' + 'A'); }
+        if (b >= 'a' && b <= 'z') { b = (char)(b - 'a' + 'A'); }
+        if (a != b) { return 0; }
+    }
+    return *left == '\0' && *right == '\0';
+}
+
+void z_modify_association_usage(ZAssociation *association, int64_t usage) {
+    if (!association->associated) {
+        z_fail("NOTASSOCIATED", "empty association");
+    }
+    switch (usage) {
+        case 0:
+            association->readable = 1;
+            association->writeable = 0;
+            break;
+        case 1:
+            association->readable = 0;
+            association->writeable = 1;
+            break;
+        case 2:
+            association->readable = 1;
+            association->writeable = 1;
+            break;
+        default:
+            z_fail("MODIFYFAIL", "association properties cannot be modified");
+    }
+}
+
+void z_modify_association_chars(ZAssociation *association, const char *command) {
+    if (!association->associated) {
+        z_fail("NOTASSOCIATED", "empty association");
+    }
+    char buffer[128];
+    size_t length = strlen(command);
+    while (length > 0 && (command[0] == ' ' || command[0] == '\t')) {
+        command++;
+        length--;
+    }
+    while (length > 0 && (command[length - 1] == ' ' || command[length - 1] == '\t')) {
+        length--;
+    }
+    if (length >= sizeof(buffer)) {
+        z_fail("MODIFYFAIL", "association properties cannot be modified");
+    }
+    memcpy(buffer, command, length);
+    buffer[length] = '\0';
+    int setting = 1;
+    char *name = buffer;
+    char *equals = strchr(buffer, '=');
+    if (equals != NULL) {
+        *equals = '\0';
+        const char *value = equals + 1;
+        while (*value == ' ' || *value == '\t') { value++; }
+        if (z_modify_text_equal(value, "TRUE")) {
+            setting = 1;
+        } else if (z_modify_text_equal(value, "FALSE")) {
+            setting = 0;
+        } else {
+            z_fail("MODIFYFAIL", "association properties cannot be modified");
+        }
+    } else if (length >= 4
+        && (name[0] == 'N' || name[0] == 'n')
+        && (name[1] == 'O' || name[1] == 'o')
+        && (name[2] == 'T' || name[2] == 't')
+        && name[3] == ' ') {
+        name += 4;
+        setting = 0;
+    }
+    while (*name == ' ' || *name == '\t') { name++; }
+    if (z_modify_text_equal(name, "READABLE") || z_modify_text_equal(name, "READONLY")) {
+        association->readable = setting;
+    } else if (z_modify_text_equal(name, "WRITEABLE") || z_modify_text_equal(name, "WRITEONLY")) {
+        association->writeable = setting;
+    } else if (z_modify_text_equal(name, "READWRITE")) {
+        association->readable = setting;
+        association->writeable = setting;
+    } else if (z_modify_text_equal(name, "INDEXABLE")) {
+        association->indexable = setting;
+    } else if (z_modify_text_equal(name, "SEQUENCIBLE")) {
+        association->sequencible = setting;
+    } else if (z_modify_text_equal(name, "VARIABLE")) {
+        association->variable = setting;
+    } else {
+        z_fail("MODIFYFAIL", "association properties cannot be modified");
+    }
+}
+
+void z_connect_access_ex(
     ZAccess *access,
     ZAssociation *association,
     int usage,
@@ -2562,7 +2712,8 @@ void z_connect_access(
     int has_index,
     int64_t index,
     int64_t low,
-    int64_t high
+    int64_t high,
+    int explicit_usage
 ) {
     if (!association->associated) {
         z_fail("NOTASSOCIATED", "empty association");
@@ -2570,15 +2721,29 @@ void z_connect_access(
     if (!association->existing) {
         z_fail("CONNECTFAIL", "association has no existing file");
     }
+    if ((usage == 0 && !association->readable)
+        || (usage == 1 && !association->writeable)
+        || (usage == 2 && (!association->readable || !association->writeable))) {
+        z_fail("CONNECTFAIL", "association attributes do not allow this connection");
+    }
+    if (indexed && !association->indexable) {
+        z_fail("CONNECTFAIL", "association is not indexable");
+    }
+    if (!indexed && !association->sequencible) {
+        z_fail("CONNECTFAIL", "association is not sequencible");
+    }
+    if (!indexed && explicit_usage && usage == 2) {
+        z_fail("CONNECTFAIL", "sequential access cannot be READWRITE");
+    }
     size_t count = z_file_line_count(association->path);
     int64_t base;
     if (where == 0) {
         base = 0;
     } else if (where == 1) {
-        if (!access->connected) {
+        if (association->connection_token == 0) {
             z_fail("CONNECTFAIL", "SAME requires an existing connection");
         }
-        base = access->position;
+        base = association->position;
     } else if (where == 2) {
         base = (int64_t)count;
     } else {
@@ -2592,6 +2757,14 @@ void z_connect_access(
         }
         position = base + index - low;
     }
+    if (!indexed && usage == 1) {
+        z_file_truncate_lines(association->path, position > 0 ? (size_t)position : 0);
+    }
+    association->next_token++;
+    if (association->next_token == 0) { association->next_token = 1; }
+    association->connection_token = association->next_token;
+    association->position = position;
+    association->indexable = association->indexable || indexed;
     z_string_assign(&access->path, association->path);
     access->connected = 1;
     access->usage = usage;
@@ -2599,18 +2772,39 @@ void z_connect_access(
     access->position = position;
     access->out_of_file = 0;
     access->association = association;
-    association->indexable = indexed;
+    access->connection_token = association->connection_token;
+}
+
+void z_connect_access(
+    ZAccess *access,
+    ZAssociation *association,
+    int usage,
+    int where,
+    int indexed,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high
+) {
+    z_connect_access_ex(
+        access, association, usage, where, indexed, has_index, index, low, high, 0
+    );
 }
 
 void z_disconnect_access(ZAccess *access) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         z_fail("NOTCONNECTED", "access location is not connected");
+    }
+    if (access->association->connection_token == access->connection_token) {
+        access->association->connection_token = 0;
+        access->association->position = access->position;
     }
     z_string_drop(access->path);
     access->path = NULL;
     access->connected = 0;
     access->out_of_file = 0;
     access->association = NULL;
+    access->connection_token = 0;
 }
 
 const char *z_read_record(
@@ -2620,7 +2814,7 @@ const char *z_read_record(
     int64_t low,
     int64_t high
 ) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         z_fail("NOTCONNECTED", "access location is not connected");
     }
     if (access->usage == 1) {
@@ -2645,6 +2839,9 @@ const char *z_read_record(
     }
     access->position = position + 1;
     access->out_of_file = 0;
+    if (access->association->connection_token == access->connection_token) {
+        access->association->position = access->position;
+    }
     return record;
 }
 
@@ -2656,7 +2853,7 @@ void z_write_record(
     int64_t low,
     int64_t high
 ) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         z_fail("NOTCONNECTED", "access location is not connected");
     }
     if (access->usage == 0) {
@@ -2673,20 +2870,15 @@ void z_write_record(
         z_file_write_line(access->path, position, record);
         access->position = position + 1;
     } else {
-        ZLines lines = z_lines_load(access->path, 1);
-        size_t length = strlen(record);
-        char *copy = (char *)malloc(length + 1);
-        if (copy == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
-        memcpy(copy, record, length + 1);
-        z_lines_push(&lines, copy, length);
-        free(copy);
         FILE *file = fopen(access->path, "ab");
-        if (file == NULL) { z_lines_free(&lines); z_fail("WRITEFAIL", "cannot open file"); }
+        if (file == NULL) { z_fail("WRITEFAIL", "cannot open file"); }
         fputs(record, file);
         fputc('\n', file);
         fclose(file);
-        z_lines_free(&lines);
         access->position++;
+    }
+    if (access->association->connection_token == access->connection_token) {
+        access->association->position = access->position;
     }
 }
 
@@ -2800,7 +2992,7 @@ ZText z_text_from_string(const char *value) {
     size_t len = strlen(value);
     char *copy = (char *)z_rc_alloc(len + 1);
     memcpy(copy, value, len + 1);
-    ZText text = { copy, NULL, len, 0, { NULL, 0, 0, 0, 0, 0, NULL }, NULL };
+    ZText text = { copy, NULL, len, 0, { NULL, 0, 0, 0, 0, 0, 0, NULL }, NULL };
     return text;
 }
 
@@ -2813,17 +3005,45 @@ void z_text_set_access(ZText *text, ZAccess *access) {
 }
 
 int64_t z_text_usage(const ZText *text) {
-    if (text->access == NULL || !text->access->connected) {
+    if (text->access == NULL || !z_access_connected(text->access)) {
         z_fail("NOTCONNECTED", "text location is not connected");
     }
     return text->access->usage;
 }
 
 int z_text_out_of_file(const ZText *text) {
-    if (text->access == NULL || !text->access->connected) {
+    if (text->access == NULL || !z_access_connected(text->access)) {
         z_fail("NOTCONNECTED", "text location is not connected");
     }
     return text->access->out_of_file;
+}
+
+void z_connect_text_ex(
+    ZText *text,
+    ZAssociation *association,
+    int usage,
+    int where,
+    int indexed,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    int explicit_usage
+) {
+    ZAccess *access = z_text_get_access(text);
+    z_connect_access_ex(
+        access,
+        association,
+        usage,
+        where,
+        indexed,
+        has_index,
+        index,
+        low,
+        high,
+        explicit_usage
+    );
+    text->access = access;
 }
 
 void z_connect_text(
@@ -2837,19 +3057,9 @@ void z_connect_text(
     int64_t low,
     int64_t high
 ) {
-    ZAccess *access = z_text_get_access(text);
-    z_connect_access(
-        access,
-        association,
-        usage,
-        where,
-        indexed,
-        has_index,
-        index,
-        low,
-        high
+    z_connect_text_ex(
+        text, association, usage, where, indexed, has_index, index, low, high, 0
     );
-    text->access = access;
 }
 
 void z_disconnect_text(ZText *text) {
@@ -2866,7 +3076,7 @@ int z_text_begin_read(
     int64_t high,
     size_t limit
 ) {
-    if (text->access == NULL || !text->access->connected) {
+    if (text->access == NULL || !z_access_connected(text->access)) {
         if (has_index) {
             if (index < 0 || (size_t)index > limit) {
                 z_fail("TEXTFAIL", "text index is outside the text length");
@@ -2898,6 +3108,9 @@ int z_text_begin_read(
     z_rc_release((void *)record);
     access->position = position + 1;
     access->out_of_file = 0;
+    if (access->association != NULL && access->association->connection_token == access->connection_token) {
+        access->association->position = access->position;
+    }
     text->index = 0;
     return 1;
 }
@@ -2910,7 +3123,7 @@ void z_text_begin_write(
     int64_t high,
     size_t limit
 ) {
-    if (text->access == NULL || !text->access->connected) {
+    if (text->access == NULL || !z_access_connected(text->access)) {
         if (has_index) {
             if (index < 0 || (size_t)index > limit) {
                 z_fail("TEXTFAIL", "text index is outside the text length");
@@ -2935,12 +3148,15 @@ void z_text_begin_write(
 }
 
 void z_text_end_write(ZText *text) {
-    if (text->access == NULL || !text->access->connected) {
+    if (text->access == NULL || !z_access_connected(text->access)) {
         text->index = 0;
         return;
     }
     z_file_write_line(text->access->path, text->access->position, z_text_view(text));
     text->access->position++;
+    if (text->access->association != NULL && text->access->association->connection_token == text->access->connection_token) {
+        text->access->association->position = text->access->position;
+    }
 }
 
 void z_text_assign(ZText *text, const char *value, size_t limit) {

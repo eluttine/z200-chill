@@ -559,8 +559,16 @@ enum Value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AssociationState {
     path: String,
+    associated: bool,
     existing: bool,
+    readable: bool,
+    writeable: bool,
     indexable: bool,
+    sequencible: bool,
+    variable: bool,
+    connection_token: Option<u64>,
+    next_token: u64,
+    position: i128,
 }
 
 #[derive(Debug, Clone)]
@@ -572,6 +580,7 @@ struct AccessState {
     position: i128,
     usage: i128,
     out_of_file: bool,
+    connection_token: u64,
 }
 
 impl PartialEq for AccessState {
@@ -2020,7 +2029,7 @@ impl<'a> Interpreter<'a> {
         usage_node: Option<&ir::Node>,
         where_node: Option<&ir::Node>,
         value: Option<&ir::Node>,
-        modify_failed: bool,
+        modify_params: &[ir::Node],
         ty: Option<Type>,
         span: Span,
     ) -> Result<Value, Error> {
@@ -2057,10 +2066,21 @@ impl<'a> Interpreter<'a> {
                     }
                 }
                 let existing = std::path::Path::new(&path).exists();
+                let readable = existing && std::fs::File::open(&path).is_ok();
+                let writeable =
+                    existing && std::fs::OpenOptions::new().write(true).open(&path).is_ok();
                 var.value = Value::Association(Some(Rc::new(RefCell::new(AssociationState {
                     path,
+                    associated: true,
                     existing,
-                    indexable: false,
+                    readable,
+                    writeable,
+                    indexable: true,
+                    sequencible: true,
+                    variable: true,
+                    connection_token: None,
+                    next_token: 1,
+                    position: 0,
                 }))));
                 Ok(Value::Undefined)
             }
@@ -2088,31 +2108,20 @@ impl<'a> Interpreter<'a> {
                 let state = state.borrow();
                 let value = match op {
                     AssociationOp::Existing => state.existing,
-                    AssociationOp::Readable => {
-                        state.existing && std::fs::File::open(&state.path).is_ok()
-                    }
-                    AssociationOp::Writeable => {
-                        state.existing
-                            && std::fs::OpenOptions::new()
-                                .write(true)
-                                .open(&state.path)
-                                .is_ok()
-                    }
+                    AssociationOp::Readable => state.readable,
+                    AssociationOp::Writeable => state.writeable,
                     AssociationOp::Indexable => state.indexable,
-                    AssociationOp::Sequencible => true,
-                    AssociationOp::Variable => false,
+                    AssociationOp::Sequencible => state.sequencible,
+                    AssociationOp::Variable => state.variable,
                     _ => unreachable!(),
                 };
                 Ok(Value::Bool(value))
             }
             AssociationOp::Modify => {
-                let _ = self.association_state(first, span)?;
-                if modify_failed {
-                    return Err(Error::exception(
-                        "MODIFYFAIL",
-                        span,
-                        "MODIFYFAIL: association properties cannot be modified",
-                    ));
+                let state = self.association_state(first, span)?;
+                for parameter in modify_params {
+                    let value = self.eval_ir(parameter)?;
+                    apply_association_modify(&state, value, span)?;
                 }
                 Ok(Value::Undefined)
             }
@@ -2128,7 +2137,12 @@ impl<'a> Interpreter<'a> {
                         "expected an ASSOCIATION location",
                     ));
                 };
-                if state.take().is_none() {
+                if let Some(association) = state.take() {
+                    let mut association = association.borrow_mut();
+                    association.associated = false;
+                    association.connection_token = None;
+                    association.position = 0;
+                } else {
                     return Err(Error::exception(
                         "NOTASSOCIATED",
                         span,
@@ -2150,7 +2164,15 @@ impl<'a> Interpreter<'a> {
                 std::fs::write(&path, "").map_err(|error| {
                     Error::exception("CREATEFAIL", span, format!("CREATEFAIL: {error}"))
                 })?;
-                state.borrow_mut().existing = true;
+                {
+                    let mut state = state.borrow_mut();
+                    state.existing = true;
+                    state.readable = true;
+                    state.writeable = true;
+                    state.indexable = true;
+                    state.sequencible = true;
+                    state.variable = true;
+                }
                 Ok(Value::Undefined)
             }
             AssociationOp::Delete => {
@@ -2166,7 +2188,12 @@ impl<'a> Interpreter<'a> {
                 std::fs::remove_file(&path).map_err(|error| {
                     Error::exception("DELETEFAIL", span, format!("DELETEFAIL: {error}"))
                 })?;
-                state.borrow_mut().existing = false;
+                {
+                    let mut state = state.borrow_mut();
+                    state.existing = false;
+                    state.readable = false;
+                    state.writeable = false;
+                }
                 Ok(Value::Undefined)
             }
             AssociationOp::Connect => {
@@ -2178,13 +2205,7 @@ impl<'a> Interpreter<'a> {
                     ));
                 };
                 let association = self.association_state(second, span)?;
-                if !association.borrow().existing {
-                    return Err(Error::exception(
-                        "CONNECTFAIL",
-                        span,
-                        "CONNECTFAIL: association has no existing file",
-                    ));
-                }
+                let usage_explicit = usage_node.is_some();
                 let usage = match usage_node {
                     Some(node) => {
                         let value = self.eval_ir(node)?;
@@ -2214,13 +2235,12 @@ impl<'a> Interpreter<'a> {
                     None => WHERE_FIRST,
                 };
                 let cell = first_cell.clone();
-                let (indexed, index_range, is_text, previous_position) = {
+                let (indexed, index_range, is_text) = {
                     let var = cell.borrow();
                     match var.ty {
                         Type::Access(access) => {
-                            let previous_position = match &var.value {
-                                Value::Access(None) => None,
-                                Value::Access(Some(state)) => Some(state.borrow().position),
+                            match &var.value {
+                                Value::Access(None) | Value::Access(Some(_)) => {}
                                 _ => {
                                     return Err(Error::coded(
                                         "E0507",
@@ -2228,19 +2248,18 @@ impl<'a> Interpreter<'a> {
                                         "expected an ACCESS location",
                                     ))
                                 }
-                            };
-                            (access.indexed, access.index, false, previous_position)
+                            }
+                            (access.indexed, access.index, false)
                         }
                         Type::Text { indexed, index, .. } => {
-                            let previous_position = var.text.as_ref().and_then(|text| {
-                                let access = text.borrow().access.clone();
-                                let access = access.borrow();
-                                match &access.value {
-                                    Value::Access(Some(state)) => Some(state.borrow().position),
-                                    _ => None,
-                                }
-                            });
-                            (indexed, index, true, previous_position)
+                            if var.text.is_none() {
+                                return Err(Error::coded(
+                                    "E0507",
+                                    span,
+                                    "text location has no access state",
+                                ));
+                            }
+                            (indexed, index, true)
                         }
                         _ => {
                             return Err(Error::coded(
@@ -2251,6 +2270,67 @@ impl<'a> Interpreter<'a> {
                         }
                     }
                 };
+                let (
+                    existing,
+                    readable,
+                    writeable,
+                    indexable_attr,
+                    sequencible,
+                    connection_token,
+                    previous_position,
+                ) = {
+                    let association = association.borrow();
+                    (
+                        association.existing,
+                        association.readable,
+                        association.writeable,
+                        association.indexable,
+                        association.sequencible,
+                        association.connection_token,
+                        association.position,
+                    )
+                };
+                if !existing {
+                    return Err(Error::exception(
+                        "CONNECTFAIL",
+                        span,
+                        "CONNECTFAIL: association has no existing file",
+                    ));
+                }
+                let usable = match usage {
+                    USAGE_READONLY => readable,
+                    USAGE_WRITEONLY => writeable,
+                    USAGE_READWRITE => readable && writeable,
+                    _ => false,
+                };
+                if !usable {
+                    return Err(Error::exception(
+                        "CONNECTFAIL",
+                        span,
+                        "CONNECTFAIL: association usage attributes do not allow this connection",
+                    ));
+                }
+                if indexed && !indexable_attr {
+                    return Err(Error::exception(
+                        "CONNECTFAIL",
+                        span,
+                        "CONNECTFAIL: association is not indexable",
+                    ));
+                }
+                if !indexed && !sequencible {
+                    return Err(Error::exception(
+                        "CONNECTFAIL",
+                        span,
+                        "CONNECTFAIL: association is not sequencible",
+                    ));
+                }
+                if !indexed && usage_explicit && usage == USAGE_READWRITE {
+                    return Err(Error::exception(
+                        "CONNECTFAIL",
+                        span,
+                        "CONNECTFAIL: sequential access cannot be READWRITE",
+                    ));
+                }
                 let path = association.borrow().path.clone();
                 let contents = std::fs::read_to_string(&path).map_err(|error| {
                     Error::exception("READFAIL", span, format!("READFAIL: {error}"))
@@ -2258,13 +2338,16 @@ impl<'a> Interpreter<'a> {
                 let file_len = contents.lines().count() as i128;
                 let base = match where_value {
                     WHERE_FIRST => 0,
-                    WHERE_SAME => previous_position.ok_or_else(|| {
-                        Error::exception(
-                            "CONNECTFAIL",
-                            span,
-                            "CONNECTFAIL: SAME requires an existing connection",
-                        )
-                    })?,
+                    WHERE_SAME => {
+                        if connection_token.is_none() {
+                            return Err(Error::exception(
+                                "CONNECTFAIL",
+                                span,
+                                "CONNECTFAIL: SAME requires an existing connection",
+                            ));
+                        }
+                        previous_position
+                    }
                     WHERE_LAST => file_len,
                     _ => return Err(Error::coded("E0500", span, "internal: invalid WHERE value")),
                 };
@@ -2278,10 +2361,20 @@ impl<'a> Interpreter<'a> {
                     }
                     None => base,
                 };
-                let mut var = cell.borrow_mut();
-                if !is_text {
-                    association.borrow_mut().indexable = indexed;
+                if !indexed && usage == USAGE_WRITEONLY {
+                    truncate_lines(&path, position.max(0) as usize).map_err(|error| {
+                        Error::exception("CONNECTFAIL", span, format!("CONNECTFAIL: {error}"))
+                    })?;
                 }
+                let token = {
+                    let mut association = association.borrow_mut();
+                    association.next_token = association.next_token.wrapping_add(1);
+                    association.connection_token = Some(association.next_token);
+                    association.position = position;
+                    association.indexable |= indexed;
+                    association.next_token
+                };
+                let mut var = cell.borrow_mut();
                 let state = Rc::new(RefCell::new(AccessState {
                     association: Some(association),
                     association_name: Some(second.to_owned()),
@@ -2290,6 +2383,7 @@ impl<'a> Interpreter<'a> {
                     position,
                     usage,
                     out_of_file: false,
+                    connection_token: token,
                 }));
                 if is_text {
                     let text = var.text.clone().expect("text location has text state");
@@ -2301,40 +2395,40 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::Undefined)
             }
             AssociationOp::Disconnect => {
+                let state = self.access_state_cell(&first_cell, span)?;
+                {
+                    let state = state.borrow();
+                    if let Some(association) = &state.association {
+                        let mut association = association.borrow_mut();
+                        if association.connection_token == Some(state.connection_token) {
+                            association.connection_token = None;
+                            association.position = state.position;
+                        }
+                    }
+                }
                 let mut var = first_cell.borrow_mut();
                 let is_text = matches!(var.ty, Type::Text { .. });
-                let disconnected = if is_text {
+                if is_text {
                     let text = var.text.clone().expect("text location has text state");
                     let access = text.borrow().access.clone();
                     let mut access = access.borrow_mut();
-                    match &mut access.value {
-                        Value::Access(state) => state.take().is_some(),
-                        _ => {
-                            return Err(Error::coded(
-                                "E0507",
-                                span,
-                                "expected an ACCESS or TEXT location",
-                            ))
-                        }
-                    }
+                    let Value::Access(connected) = &mut access.value else {
+                        return Err(Error::coded(
+                            "E0507",
+                            span,
+                            "expected an ACCESS or TEXT location",
+                        ));
+                    };
+                    *connected = None;
                 } else {
-                    match &mut var.value {
-                        Value::Access(state) => state.take().is_some(),
-                        _ => {
-                            return Err(Error::coded(
-                                "E0507",
-                                span,
-                                "expected an ACCESS or TEXT location",
-                            ))
-                        }
-                    }
-                };
-                if !disconnected {
-                    return Err(Error::exception(
-                        "NOTCONNECTED",
-                        span,
-                        "NOTCONNECTED: access location is not connected",
-                    ));
+                    let Value::Access(connected) = &mut var.value else {
+                        return Err(Error::coded(
+                            "E0507",
+                            span,
+                            "expected an ACCESS or TEXT location",
+                        ));
+                    };
+                    *connected = None;
                 }
                 Ok(Value::Undefined)
             }
@@ -2343,16 +2437,26 @@ impl<'a> Interpreter<'a> {
                 let association_name = {
                     let var = cell.borrow();
                     match &var.value {
-                        Value::Access(state) => state
-                            .as_ref()
-                            .and_then(|state| state.borrow().association_name.clone()),
+                        Value::Access(state) => state.as_ref().and_then(|state| {
+                            let state = state.borrow();
+                            if self.access_is_connected(&state) {
+                                state.association_name.clone()
+                            } else {
+                                None
+                            }
+                        }),
                         _ if matches!(var.ty, Type::Text { .. }) => {
                             var.text.as_ref().and_then(|text| {
                                 let access = text.borrow().access.clone();
                                 let access = access.borrow();
                                 match &access.value {
                                     Value::Access(Some(state)) => {
-                                        state.borrow().association_name.clone()
+                                        let state = state.borrow();
+                                        if self.access_is_connected(&state) {
+                                            state.association_name.clone()
+                                        } else {
+                                            None
+                                        }
                                     }
                                     _ => None,
                                 }
@@ -2451,11 +2555,8 @@ impl<'a> Interpreter<'a> {
                     access.borrow_mut().out_of_file = true;
                     return Ok(Value::Undefined);
                 };
-                {
-                    let mut access = access.borrow_mut();
-                    access.position = position + 1;
-                    access.out_of_file = false;
-                }
+                access.borrow_mut().out_of_file = false;
+                self.set_access_position(&access, position + 1);
                 let record = Value::String((*record).to_owned());
                 if let Some(target) = second {
                     self.assign_var(target, record, span)?;
@@ -2523,7 +2624,7 @@ impl<'a> Interpreter<'a> {
                     write_line_at(&path, position as usize, &record).map_err(|error| {
                         Error::exception("WRITEFAIL", span, format!("WRITEFAIL: {error}"))
                     })?;
-                    access.borrow_mut().position = position + 1;
+                    self.set_access_position(&access, position + 1);
                 } else {
                     use std::io::Write as _;
                     let mut file = std::fs::OpenOptions::new()
@@ -2536,6 +2637,8 @@ impl<'a> Interpreter<'a> {
                     writeln!(file, "{record}").map_err(|error| {
                         Error::exception("WRITEFAIL", span, format!("WRITEFAIL: {error}"))
                     })?;
+                    let next = access.borrow().position + 1;
+                    self.set_access_position(&access, next);
                 }
                 Ok(Value::Undefined)
             }
@@ -2581,6 +2684,56 @@ impl<'a> Interpreter<'a> {
             .ok_or_else(|| Error::coded("E0505", span, format!("unknown variable `{first}`")))
     }
 
+    fn ensure_access_connected(
+        &self,
+        state: &Rc<RefCell<AccessState>>,
+        span: Span,
+    ) -> Result<(), Error> {
+        let state = state.borrow();
+        let connected = match &state.association {
+            Some(association) => {
+                let association = association.borrow();
+                association.associated
+                    && association.connection_token == Some(state.connection_token)
+            }
+            None => false,
+        };
+        if connected {
+            Ok(())
+        } else {
+            Err(Error::exception(
+                "NOTCONNECTED",
+                span,
+                "NOTCONNECTED: access location is not connected",
+            ))
+        }
+    }
+
+    fn access_is_connected(&self, state: &AccessState) -> bool {
+        match &state.association {
+            Some(association) => {
+                let association = association.borrow();
+                association.associated
+                    && association.connection_token == Some(state.connection_token)
+            }
+            None => false,
+        }
+    }
+
+    fn set_access_position(&self, access: &Rc<RefCell<AccessState>>, position: i128) {
+        let (association, token) = {
+            let mut state = access.borrow_mut();
+            state.position = position;
+            (state.association.clone(), state.connection_token)
+        };
+        if let Some(association) = association {
+            let mut association = association.borrow_mut();
+            if association.connection_token == Some(token) {
+                association.position = position;
+            }
+        }
+    }
+
     fn access_state_cell(
         &self,
         cell: &VarCell,
@@ -2617,13 +2770,15 @@ impl<'a> Interpreter<'a> {
                 ))
             }
         };
-        state.ok_or_else(|| {
+        let state = state.ok_or_else(|| {
             Error::exception(
                 "NOTCONNECTED",
                 span,
                 "NOTCONNECTED: access location is not connected",
             )
-        })
+        })?;
+        self.ensure_access_connected(&state, span)?;
+        Ok(state)
     }
 
     fn access_state(&self, name: &str, span: Span) -> Result<Rc<RefCell<AccessState>>, Error> {
@@ -2661,13 +2816,15 @@ impl<'a> Interpreter<'a> {
                 ))
             }
         };
-        state.ok_or_else(|| {
+        let state = state.ok_or_else(|| {
             Error::exception(
                 "NOTCONNECTED",
                 span,
                 "NOTCONNECTED: access location is not connected",
             )
-        })
+        })?;
+        self.ensure_access_connected(&state, span)?;
+        Ok(state)
     }
 
     fn read_text_record(
@@ -2676,6 +2833,7 @@ impl<'a> Interpreter<'a> {
         index: Option<i128>,
         span: Span,
     ) -> Result<Option<String>, Error> {
+        self.ensure_access_connected(access, span)?;
         let (association, position, usage, out_of_file, indexed, index_range) = {
             let access = access.borrow();
             let Some(association) = access.association.clone() else {
@@ -2733,11 +2891,8 @@ impl<'a> Interpreter<'a> {
             access.borrow_mut().out_of_file = true;
             return Ok(None);
         };
-        {
-            let mut access = access.borrow_mut();
-            access.position = position + 1;
-            access.out_of_file = false;
-        }
+        access.borrow_mut().out_of_file = false;
+        self.set_access_position(access, position + 1);
         Ok(Some((*record).to_owned()))
     }
 
@@ -2748,6 +2903,7 @@ impl<'a> Interpreter<'a> {
         record: &str,
         span: Span,
     ) -> Result<(), Error> {
+        self.ensure_access_connected(access, span)?;
         let (association, position, usage, indexed, index_range) = {
             let access = access.borrow();
             let Some(association) = access.association.clone() else {
@@ -2792,7 +2948,7 @@ impl<'a> Interpreter<'a> {
         let path = association.borrow().path.clone();
         write_line_at(&path, position as usize, record)
             .map_err(|error| Error::exception("WRITEFAIL", span, format!("WRITEFAIL: {error}")))?;
-        access.borrow_mut().position = position + 1;
+        self.set_access_position(access, position + 1);
         Ok(())
     }
 
@@ -6968,6 +7124,81 @@ fn write_line_at(path: &str, index: usize, record: &str) -> std::io::Result<()> 
     let mut text = lines.join("\n");
     text.push('\n');
     std::fs::write(path, text)
+}
+
+fn truncate_lines(path: &str, keep: usize) -> std::io::Result<()> {
+    let contents = std::fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<&str> = contents.lines().collect();
+    if lines.len() <= keep {
+        return Ok(());
+    }
+    let mut text = lines[..keep].join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    std::fs::write(path, text)
+}
+
+fn apply_association_modify(
+    state: &Rc<RefCell<AssociationState>>,
+    value: Value,
+    span: Span,
+) -> Result<(), Error> {
+    let modify_fail = || {
+        Error::exception(
+            "MODIFYFAIL",
+            span,
+            "MODIFYFAIL: association properties cannot be modified",
+        )
+    };
+    let mut state = state.borrow_mut();
+    match value {
+        Value::Set(usage) => match usage {
+            USAGE_READONLY => {
+                state.readable = true;
+                state.writeable = false;
+            }
+            USAGE_WRITEONLY => {
+                state.readable = false;
+                state.writeable = true;
+            }
+            USAGE_READWRITE => {
+                state.readable = true;
+                state.writeable = true;
+            }
+            _ => return Err(modify_fail()),
+        },
+        Value::String(command) => {
+            let trimmed = command.trim();
+            let upper = trimmed.to_ascii_uppercase();
+            let (name, value) = if let Some((name, setting)) = upper.split_once('=') {
+                let setting = match setting.trim() {
+                    "TRUE" => true,
+                    "FALSE" => false,
+                    _ => return Err(modify_fail()),
+                };
+                (name.trim(), setting)
+            } else if let Some(name) = upper.strip_prefix("NOT ") {
+                (name.trim(), false)
+            } else {
+                (upper.as_str(), true)
+            };
+            match name {
+                "READABLE" | "READONLY" => state.readable = value,
+                "WRITEABLE" | "WRITEONLY" => state.writeable = value,
+                "READWRITE" => {
+                    state.readable = value;
+                    state.writeable = value;
+                }
+                "INDEXABLE" => state.indexable = value,
+                "SEQUENCIBLE" => state.sequencible = value,
+                "VARIABLE" => state.variable = value,
+                _ => return Err(modify_fail()),
+            }
+        }
+        _ => return Err(modify_fail()),
+    }
+    Ok(())
 }
 
 fn textfail(span: Span, message: &str) -> Error {

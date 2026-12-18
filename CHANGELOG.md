@@ -4,6 +4,10 @@
 
 ### Added
 
+- Association/file model completion: explicit association attributes, `MODIFY`
+  attribute mutation parameters, `CONNECT` attribute and usage checks,
+  implicit disconnection on reconnect/dissociate, and sequential `WRITEONLY`
+  truncation in interpreter and LLVM.
 - Runtime-parameterized array and string mode arguments for `SIZE`, `UPPER`,
   `LOWER`, and `LENGTH` in interpreter and LLVM, with runtime `RANGEFAIL`
   checks, including unbounded `CHARS`/`WCHARS`/`BOOLS` string-mode origins.

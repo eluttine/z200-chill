@@ -6,6 +6,9 @@ Release focus: **LLVM action completeness**.
 
 ## Completed
 
+- Association/file model completion: explicit attributes, `MODIFY` mutation,
+  `CONNECT` checks, connection ownership/implicit disconnect, and sequential
+  `WRITEONLY` truncation in interpreter and LLVM.
 - Runtime-parameterized array and string mode arguments in `SIZE`, `UPPER`,
   `LOWER`, and `LENGTH`, with runtime bound validation, including unbounded
   `CHARS`/`WCHARS`/`BOOLS` origins.
@@ -20,6 +23,6 @@ Release focus: **LLVM action completeness**.
 
 ## Accumulating
 
-- Association/file model completion.
+- Generalized record modes beyond line records.
 - Moreta visibility and scheduler guarantees.
-- `TAGFAIL`/`THIS_FAIL` exception paths.
+- `THIS_FAIL` exception path.

@@ -1635,7 +1635,7 @@ impl<'a> Interpreter<'a> {
                 usage,
                 where_expr,
                 value,
-                modify_failed,
+                modify_params,
                 ty,
                 span,
             } => self.exec_association(
@@ -1647,7 +1647,7 @@ impl<'a> Interpreter<'a> {
                 usage.as_ref(),
                 where_expr.as_ref(),
                 value.as_ref(),
-                *modify_failed,
+                modify_params,
                 *ty,
                 *span,
             ),

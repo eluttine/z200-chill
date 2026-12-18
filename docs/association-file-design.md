@@ -1,34 +1,40 @@
 # Association and file model design
 
-Status: **1.0 scope decision**.
+Status: **updated for 1.17**.
 
-`z200c` implements a simplified association/access model based on line records. This
-note defines what 1.0 freezes and what stays out of scope.
+`z200c` implements an explicit line-record association/access model. The 1.0
+baseline froze the simplified model; 1.17 completes its attribute, modification,
+and connection semantics.
 
 ## Current model
 
-- `ASSOCIATION` stores an implementation-defined host-file path.
+- `ASSOCIATION` stores an implementation-defined host-file path plus explicit
+  `existing`, `readable`, `writeable`, `indexable`, `sequencible`, and
+  `variable` attributes.
 - `ACCESS CHARS` / `ACCESS WCHARS` describe line-record access.
 - `CONNECT`/`DISCONNECT`, usage and position controls are implemented.
+- `CONNECT` enforces association attributes, usage directions, indexable vs
+  sequencible connections, the sequential `READWRITE` restriction, and
+  implicit disconnection of a previously connected access location.
+- Sequential `WRITEONLY` connections truncate records at the connection point.
 - Sequential and indexed reads/writes are supported.
 - `READRECORD`/`WRITERECORD` use line-based records.
 - Text locations have access sub-locations and can connect to the same model.
-- `READABLE`/`WRITEABLE` reflect host-file access.
-- `MODIFY(association)` validates but accepts no modification parameters.
+- `DISSOCIATE` implicitly disconnects connected access locations.
+- `MODIFY` accepts impl-defined parameters: `USAGE` values (`READONLY`,
+  `WRITEONLY`, `READWRITE`) update readable/writeable attributes; string
+  commands such as `"READABLE"`, `"NOT WRITEABLE"`, `"INDEXABLE"`,
+  `"SEQUENCIBLE"`, and `"VARIABLE"` update the named boolean attributes.
+  Unknown parameters raise `MODIFYFAIL`.
 
-## 1.0 decision
+## Remaining non-goals
 
-Freeze the simplified line-record model for 1.0.
+The model still does not claim:
 
-1.0 does **not** claim complete Z.200 file handling. In particular:
-
-- no arbitrary file models,
-- no `MODIFY` attribute mutation parameters,
-- no random access outside indexed `ACCESS` modes,
-- no complete association attribute semantics beyond the documented model,
-- no generalized record modes beyond narrow/wide character line records.
-
-These are explicit non-goals.
+- arbitrary host file systems or devices,
+- random access outside indexed `ACCESS` modes,
+- generalized record modes beyond narrow/wide character line records,
+- a stable cross-version runtime file-format contract.
 
 ## Rationale
 
@@ -51,10 +57,6 @@ Current coverage includes:
 
 ## Future extension
 
-Future file-model work should be a separate design phase with:
-
-- explicit association attribute semantics,
-- a defined record/file abstraction,
-- interpreter/LLVM parity from the start,
-- external example coverage,
-- no silent change to existing line-record programs.
+Future file-model work beyond the line-record model should add generalized
+record modes and an explicit record codec while preserving interpreter/LLVM
+parity and the existing line-record fixtures.

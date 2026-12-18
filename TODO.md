@@ -73,7 +73,8 @@ silently skipped.
 These require design updates before implementation:
 
 - [ ] Moreta visibility/interface rules beyond the frozen 1.0 model.
-- [ ] Richer association/file models beyond line records.
+- [x] Association attribute model, `MODIFY` mutation, connection ownership, and truncation.
+- [ ] Generalized association/file record modes beyond line records.
 - [ ] Scheduler fairness/priority guarantees.
 - [ ] Main module body as a coroutine.
 - [ ] Additional Z.200 conformance outside the documented subset.

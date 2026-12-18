@@ -997,7 +997,7 @@ impl<'a> Generator<'a> {
                 usage,
                 where_expr,
                 value,
-                modify_failed,
+                modify_params,
                 ..
             } => {
                 use crate::builtins::AssociationOp;
@@ -1127,6 +1127,7 @@ impl<'a> Generator<'a> {
                             "llvm backend: CONNECT requires an association".to_owned()
                         })?;
                         let association = self.location(association)?;
+                        let explicit_usage = if usage.is_some() { 1 } else { 0 };
                         let usage = match usage {
                             Some(usage) => {
                                 let value = self.expr(usage)?;
@@ -1142,12 +1143,12 @@ impl<'a> Generator<'a> {
                             None => "0".to_owned(),
                         };
                         let function = if wants_text {
-                            "z_connect_text"
+                            "z_connect_text_ex"
                         } else {
-                            "z_connect_access"
+                            "z_connect_access_ex"
                         };
                         self.inst(&format!(
-                            "call void @{}(ptr {}, ptr {}, i32 {}, i32 {}, i32 {}, i32 {}, i64 {}, i64 {}, i64 {})",
+                            "call void @{}(ptr {}, ptr {}, i32 {}, i32 {}, i32 {}, i32 {}, i64 {}, i64 {}, i64 {}, i32 {})",
                             function,
                             target,
                             association.symbol,
@@ -1157,7 +1158,8 @@ impl<'a> Generator<'a> {
                             has_index,
                             index_value,
                             low,
-                            high
+                            high,
+                            explicit_usage
                         ));
                     }
                     AssociationOp::Disconnect => {
@@ -1190,7 +1192,36 @@ impl<'a> Generator<'a> {
                         ));
                     }
                     AssociationOp::Modify => {
-                        if *modify_failed {
+                        let mut invalid = false;
+                        for parameter in modify_params {
+                            match parameter.ty() {
+                                Some(Type::Set(_)) => {
+                                    let value = self.expr(parameter)?;
+                                    let value = self.convert(value, LlvmType::I64)?;
+                                    self.inst(&format!(
+                                        "call void @z_modify_association_usage(ptr {}, i64 {})",
+                                        target, value.repr
+                                    ));
+                                }
+                                Some(
+                                    Type::String
+                                    | Type::BoundedString { .. }
+                                    | Type::WString
+                                    | Type::WBoundedString { .. },
+                                ) => {
+                                    let value = self.expr(parameter)?;
+                                    self.inst(&format!(
+                                        "call void @z_modify_association_chars(ptr {}, ptr {})",
+                                        target, value.repr
+                                    ));
+                                }
+                                _ => {
+                                    invalid = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if invalid {
                             let code = self.string_constant("MODIFYFAIL");
                             let message =
                                 self.string_constant("association properties cannot be modified");

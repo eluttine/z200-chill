@@ -266,7 +266,7 @@ pub enum Expr {
         usage: Option<Node>,
         where_expr: Option<Node>,
         value: Option<Node>,
-        modify_failed: bool,
+        modify_params: Vec<Node>,
         ty: Option<Type>,
         span: Span,
     },
@@ -1827,7 +1827,11 @@ impl Lowerer<'_> {
                         usage: usage_node,
                         where_expr: where_node,
                         value,
-                        modify_failed: *op == AssociationOp::Modify && !rest.is_empty(),
+                        modify_params: if *op == AssociationOp::Modify {
+                            rest.clone()
+                        } else {
+                            Vec::new()
+                        },
                         ty,
                         span,
                     })

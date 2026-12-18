@@ -106,7 +106,14 @@ typedef struct {
     const char *path;
     int associated;
     int existing;
+    int readable;
+    int writeable;
     int indexable;
+    int sequencible;
+    int variable;
+    int connection_token;
+    int next_token;
+    int64_t position;
 } ZAssociation;
 
 typedef struct {
@@ -116,6 +123,7 @@ typedef struct {
     int indexed;
     int64_t position;
     int out_of_file;
+    int connection_token;
     ZAssociation *association;
 } ZAccess;
 
@@ -351,6 +359,8 @@ void z_delete_association(ZAssociation *association);
 void z_dissociate(ZAssociation *association);
 ZAssociation *z_get_association(ZAccess *access);
 int z_association_is_associated(const ZAssociation *association);
+void z_modify_association_usage(ZAssociation *association, int64_t usage);
+void z_modify_association_chars(ZAssociation *association, const char *command);
 int64_t z_access_usage(const ZAccess *access);
 int z_access_out_of_file(const ZAccess *access);
 int z_association_attribute(const ZAssociation *association, int attribute);
@@ -364,6 +374,18 @@ void z_connect_access(
     int64_t index,
     int64_t low,
     int64_t high
+);
+void z_connect_access_ex(
+    ZAccess *access,
+    ZAssociation *association,
+    int usage,
+    int where,
+    int indexed,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    int explicit_usage
 );
 void z_disconnect_access(ZAccess *access);
 const char *z_read_record(
@@ -399,6 +421,18 @@ void z_connect_text(
     int64_t index,
     int64_t low,
     int64_t high
+);
+void z_connect_text_ex(
+    ZText *text,
+    ZAssociation *association,
+    int usage,
+    int where,
+    int indexed,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    int explicit_usage
 );
 void z_disconnect_text(ZText *text);
 int z_text_begin_read(

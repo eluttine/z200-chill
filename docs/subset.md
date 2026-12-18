@@ -665,9 +665,9 @@ implementation is an intentional simplification of Z.200 file handling:
 - `ASSOCIATE(association, "path")` attaches an implementation-defined host-file path.
 - `ISASSOCIATED(association)` reports whether an association is present.
 - `EXISTING`, `READABLE`, `WRITEABLE`, `INDEXABLE`, `SEQUENCIBLE`, and `VARIABLE`
-  report association attributes. In the current text-file model, readable/writeable
-  follow host-file read/write access, sequencible is always true, and
-  indexable/variable are false.
+  report explicit association attributes. `READABLE`/`WRITEABLE` follow host-file
+  access and can be updated by `MODIFY`; the line-record model is indexable,
+  sequencible, and variable by default.
 - `DISSOCIATE(association)` clears the association.
 - `CREATE(association)` creates/truncates the associated file.
 - `DELETE(association)` removes the associated file.
@@ -676,10 +676,15 @@ implementation is an intentional simplification of Z.200 file handling:
   `WHERE = SET(FIRST, SAME, LAST)`.
 - `CONNECT(transfer, association [, usage [, where [, index]]])` connects an `ACCESS`
   location or the access sub-location of a `TEXT`/`WTEXT` location; the association
-  must have an existing file. Text connections are sequential. The shorthand
-  `CONNECT(access, association, index)` remains available for indexed access. `FIRST` positions before the first record, `SAME` keeps the current
-  position, and `LAST` positions after the last record. Indexed positions are offset by
-  the access index mode's lower bound.
+  must have an existing file and compatible readable/writeable/indexable/sequencible
+  attributes. Explicit sequential `READWRITE` is rejected with `CONNECTFAIL`.
+  Connecting a new access location implicitly disconnects any previous access
+  location on the same association. Sequential `WRITEONLY` connections truncate the
+  file at the connection point. Text connections are sequential. The shorthand
+  `CONNECT(access, association, index)` remains available for indexed access.
+  `FIRST` positions before the first record, `SAME` keeps the current position, and
+  `LAST` positions after the last record. Indexed positions are offset by the access
+  index mode's lower bound.
 - `GETUSAGE(transfer)` returns the connection's `USAGE` value.
 - `OUTOFFILE(transfer)` reports whether the last read attempted a record outside the file.
 - `GETASSOCIATION(transfer)` returns a reference to the connected association location,
@@ -696,8 +701,12 @@ implementation is an intentional simplification of Z.200 file handling:
   `READFAIL`.
 - `WRITEONLY` connections reject `READRECORD` with `READFAIL`, and `READONLY`
   connections reject `WRITERECORD` with `WRITEFAIL`.
-- `MODIFY(association)` validates the association and currently has no modifiable
-  parameters; passing parameters is rejected.
+- `MODIFY(association [, params...])` validates the association and accepts
+  modification parameters: `USAGE` values (`READONLY`, `WRITEONLY`, `READWRITE`)
+  update readable/writeable attributes, and string commands such as `"READABLE"`,
+  `"NOT WRITEABLE"`, `"INDEXABLE"`, `"SEQUENCIBLE"`, and `"VARIABLE"` update the
+  corresponding attribute. Unknown parameters raise `MODIFYFAIL`.
+- `DISSOCIATE(association)` implicitly disconnects connected access locations.
 - There is no random access outside an indexed `ACCESS` mode.
 
 The built-in routines raise implementation-defined `ASSOCIATEFAIL`, `NOTASSOCIATED`,

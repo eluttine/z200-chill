@@ -13,9 +13,9 @@ M: MODULE
   ASSERT EXISTING(assoc);
   ASSERT READABLE(assoc);
   ASSERT WRITEABLE(assoc);
-  ASSERT NOT INDEXABLE(assoc);
+  ASSERT INDEXABLE(assoc);
   ASSERT SEQUENCIBLE(assoc);
-  ASSERT NOT VARIABLE(assoc);
+  ASSERT VARIABLE(assoc);
   CONNECT(file, assoc);
   WRITERECORD(file, "one");
   WRITERECORD(file, "two");
