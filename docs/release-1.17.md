@@ -6,6 +6,8 @@ Release focus: **LLVM action completeness**.
 
 ## Completed
 
+- Runtime `THIS_FAIL` for `THIS` evaluated outside a process or in a task
+  location, in interpreter and LLVM.
 - Association/file model completion: explicit attributes, `MODIFY` mutation,
   `CONNECT` checks, connection ownership/implicit disconnect, and sequential
   `WRITEONLY` truncation in interpreter and LLVM.
@@ -25,4 +27,3 @@ Release focus: **LLVM action completeness**.
 
 - Generalized record modes beyond line records.
 - Moreta visibility and scheduler guarantees.
-- `THIS_FAIL` exception path.

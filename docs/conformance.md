@@ -81,7 +81,8 @@ are noted where they matter.
   - package and grant-file dependencies.
 - Exceptions:
   - `CAUSE`, `ASSERT`, action handlers, `ELSE`,
-  - exception lists and implicit runtime failures.
+  - exception lists and implicit runtime failures,
+  - `THIS_FAIL` when `THIS` executes outside a process or in a task location.
 - Generics:
   - procedure/module/region/process/moreta-mode templates over `MODE`, `SYN`,
     and `PROC`.

@@ -341,11 +341,11 @@ impl<'a> Interpreter<'a> {
             )),
             ir::Expr::Null { .. } => Ok(Value::Ref(None)),
             ir::Expr::This { span, .. } => {
-                if self.process_id == usize::MAX {
-                    return Err(Error::coded(
-                        "E0500",
+                if self.process_id == usize::MAX || self.is_task_process {
+                    return Err(Error::exception(
+                        "THIS_FAIL",
                         *span,
-                        "THIS is only valid inside a process",
+                        "THIS_FAIL: THIS cannot be evaluated outside a process or in a task location",
                     ));
                 }
                 Ok(Value::Instance(self.process_id))

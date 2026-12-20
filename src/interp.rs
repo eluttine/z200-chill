@@ -379,6 +379,7 @@ pub fn run_checked(
             .collect(),
         process_id: usize::MAX,
         process_name: String::new(),
+        is_task_process: false,
         region_depths: HashMap::new(),
         object_depths: HashMap::new(),
         deadline: None,
@@ -1382,6 +1383,7 @@ struct Interpreter<'a> {
     regions: HashSet<usize>,
     process_id: usize,
     process_name: String,
+    is_task_process: bool,
     region_depths: HashMap<usize, usize>,
     object_depths: HashMap<usize, usize>,
     deadline: Option<Instant>,
@@ -6217,6 +6219,7 @@ impl<'a> Interpreter<'a> {
             regions: self.regions.clone(),
             process_id: usize::MAX,
             process_name: String::new(),
+            is_task_process: false,
             region_depths: HashMap::new(),
             object_depths: HashMap::new(),
             deadline: None,
@@ -6278,6 +6281,7 @@ impl<'a> Interpreter<'a> {
         let mut child = Box::new(self.fork_for_process(self.active_module, self.active_scope_key));
         child.process_id = id;
         child.process_name = "task".to_owned();
+        child.is_task_process = true;
         let yielder = Rc::new(Cell::new(std::ptr::null()));
         let yielder_slot = Rc::clone(&yielder);
         let cell_slot = Rc::clone(&cell);

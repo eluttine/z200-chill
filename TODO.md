@@ -62,7 +62,7 @@ silently skipped.
 - [x] Tagged variant field runtime access/assignment (`TAGFAIL`).
 - [x] Tag-less parameterized structure modes (`SIZE`).
 - [x] `TAGFAIL` for unmatched parameterized variant structure alternatives.
-- [ ] Remaining exception name (`THIS_FAIL`).
+- [x] `THIS_FAIL` runtime path for task locations and outside-process `THIS`.
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and

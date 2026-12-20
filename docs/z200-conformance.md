@@ -122,7 +122,7 @@ subset, not that it is standards-complete.
 | --- | --- | --- | --- | --- | --- | --- |
 | 8.1 | General | ✅ | ✅ | ✅ | ✅ | |
 | 8.2 | Handlers | ✅ | ✅ | ✅ | ✅ | Action handlers, `ELSE` |
-| 8.3 | Handler identification | 🟡 | ✅ | ✅ | ✅ | Name matching; deeper rules not audited |
+| 8.3 | Handler identification | 🟡 | ✅ | ✅ | ✅ | Name matching; deeper rules not audited; `THIS_FAIL` raised for task/outside-process `THIS` |
 
 ## 9. Time supervision
 

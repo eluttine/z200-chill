@@ -222,7 +222,6 @@ pub fn analyze_with_externals(
             .map(|mode| mode.name.clone())
             .collect(),
         current_moreta: None,
-        in_process: false,
         current_package_name: None,
         current_module_name: None,
         labels: Vec::new(),
@@ -330,7 +329,6 @@ struct Checker {
     /// module, so a redundant SEIZE is accepted.
     global_modes: HashSet<String>,
     current_moreta: Option<types::MoretaId>,
-    in_process: bool,
     current_package_name: Option<String>,
     current_module_name: Option<String>,
     labels: Vec<String>,
@@ -1457,8 +1455,6 @@ impl Checker {
     }
 
     fn check_process(&mut self, process_def: &ProcessDef) -> Result<(), Error> {
-        let previous_in_process = self.in_process;
-        self.in_process = true;
         self.scopes.push(Scope::default());
         let result = (|| {
             let mut seen = HashSet::new();
@@ -1505,7 +1501,6 @@ impl Checker {
             Ok(())
         })();
         self.scopes.pop();
-        self.in_process = previous_in_process;
         result
     }
 
@@ -3680,16 +3675,7 @@ impl Checker {
             }
             Expr::Bits { .. } => Ok(Type::Bits),
             Expr::Null { .. } => Ok(Type::Null),
-            Expr::This { span } => {
-                if !self.in_process {
-                    return Err(Error::coded(
-                        "E0400",
-                        *span,
-                        "THIS is only valid inside a process",
-                    ));
-                }
-                Ok(Type::Instance)
-            }
+            Expr::This { .. } => Ok(Type::Instance),
             Expr::Start {
                 process,
                 args,

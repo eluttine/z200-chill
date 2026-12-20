@@ -4,6 +4,8 @@
 
 ### Added
 
+- Runtime `THIS_FAIL` for `THIS` evaluated outside a process or in a task
+  location, in interpreter and LLVM.
 - Association/file model completion: explicit association attributes, `MODIFY`
   attribute mutation parameters, `CONNECT` attribute and usage checks,
   implicit disconnection on reconnect/dissociate, and sequential `WRITEONLY`

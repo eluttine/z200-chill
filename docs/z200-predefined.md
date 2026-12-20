@@ -70,13 +70,13 @@ supported subset.
 `ALLOCATEFAIL`, `ASSERTFAIL`, `ASSOCIATEFAIL`, `CONNECTFAIL`, `CREATEFAIL`,
 `DELAYFAIL`, `DELETEFAIL`, `EMPTY`, `INVFAIL`, `NOTASSOCIATED`, `NOTCONNECTED`,
 `MODIFYFAIL`, `OVERFLOW`, `POSTFAIL`, `PREFAIL`, `RANGEFAIL`, `READFAIL`,
-`SENDFAIL`, `SPACEFAIL`, `TAGFAIL`, `TEXTFAIL`, `TIMERFAIL`, `WRITEFAIL`
+`SENDFAIL`, `SPACEFAIL`, `TAGFAIL`, `TEXTFAIL`, `THIS_FAIL`, `TIMERFAIL`,
+`WRITEFAIL`
 
 ### Missing
 
 | Exception | Area |
 | --- | --- |
-| `THIS_FAIL` | `THIS` misuse |
 | `UNDERFLOW` | Arithmetic underflow |
 
 `UNDERFLOW` applies to cross-real-mode conversions, which cannot occur with

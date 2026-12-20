@@ -860,7 +860,7 @@ impl<'a> Generator<'a> {
             }
             ir::Expr::This { .. } => {
                 let current = self.temp("this_process");
-                self.inst(&format!("{} = call ptr @z_process_current()", current));
+                self.inst(&format!("{} = call ptr @z_this_process()", current));
                 Ok(Value {
                     repr: current,
                     ty: LlvmType::Ref,

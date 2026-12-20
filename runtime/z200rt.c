@@ -227,6 +227,7 @@ typedef struct ZProcess {
     int64_t deadlines[64];
     int deadline_depth;
     int done;
+    int is_task;
     struct ZProcess *next;
 } ZProcess;
 
@@ -1280,6 +1281,13 @@ ZProcess *z_process_current(void) {
     return z_current_process;
 }
 
+ZProcess *z_this_process(void) {
+    if (z_current_process == NULL || z_current_process->is_task) {
+        z_fail("THIS_FAIL", "THIS cannot be evaluated outside a process or in a task location");
+    }
+    return z_current_process;
+}
+
 ZLock *z_region_lock(void *object) {
     ZLockEntry *entry = z_lock_entries;
     while (entry != NULL) {
@@ -1299,6 +1307,9 @@ ZLock *z_region_lock(void *object) {
 }
 
 static void z_task_worker(void *env) {
+    if (z_current_process != NULL) {
+        z_current_process->is_task = 1;
+    }
     ZTask *task = *(ZTask **)env;
     for (;;) {
         task->waiting = 1;
