@@ -300,6 +300,14 @@ mode.
   `(*)`, must cover every index exactly once, and must stay within the target bounds.
   Tuple values must be assignable to the element mode. This works for assignment,
   `INIT :=`, procedure arguments, `RETURN`, `RESULT`, and array equality.
+- Structure tuples are accepted where a structure mode is known, in unlabelled
+  positional form `[v1, v2]` and labelled field form `[.a: v1, .b: v2]` (or
+  grouped equivalent fields such as `.a, .b: v`). Fixed structures require every
+  field exactly once. Tagged variant tuples use discrete literal tag values and
+  specify exactly the fixed fields plus the active variant fields; unlabelled
+  and labelled forms are both supported, with tag-checked runtime field access.
+  Tag-less variant tuples must be labelled and select exactly one alternative
+  (or `ELSE` fields) for each `CASE` field.
 - Slices are available as values and as assignment targets:
   `a(lower:upper)` and `a(first UP size)`. The slice keeps the original array's lower
   bound; its upper bound is the lower bound plus the slice length minus one.

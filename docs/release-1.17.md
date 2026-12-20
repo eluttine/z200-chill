@@ -6,6 +6,9 @@ Release focus: **LLVM action completeness**.
 
 ## Completed
 
+- Full variant structure tuple semantics (positional/labelled tagged and
+  tag-less variants, `.field` labels, grouped equivalent fields) in interpreter
+  and LLVM.
 - Runtime `THIS_FAIL` for `THIS` evaluated outside a process or in a task
   location, in interpreter and LLVM.
 - Association/file model completion: explicit attributes, `MODIFY` mutation,

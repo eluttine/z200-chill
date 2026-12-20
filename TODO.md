@@ -65,6 +65,7 @@ silently skipped.
 - [x] `THIS_FAIL` runtime path for task locations and outside-process `THIS`.
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
+- [x] Full structure/variant tuple semantics.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and
       concurrency edge cases.
 

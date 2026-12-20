@@ -201,7 +201,7 @@ pub enum Expr {
         span: Span,
     },
     StructLiteral {
-        values: Vec<Node>,
+        values: Vec<(Vec<String>, Node)>,
         ty: Type,
         span: Span,
     },
@@ -2281,10 +2281,25 @@ impl Lowerer<'_> {
                     }));
                 }
                 if matches!(checked, Type::Struct(_)) {
+                    let mapping =
+                        self.check
+                            .struct_tuples
+                            .get(&span)
+                            .cloned()
+                            .ok_or_else(|| {
+                                Error::new(span, "internal: structure tuple has no field mapping")
+                            })?;
+                    if mapping.len() != elements.len() {
+                        return Err(Error::new(
+                            span,
+                            "internal: structure tuple field mapping length mismatch",
+                        ));
+                    }
                     let values = elements
                         .iter()
-                        .map(|element| self.lower_expr(&element.value))
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .zip(mapping)
+                        .map(|(element, fields)| Ok((fields, self.lower_expr(&element.value)?)))
+                        .collect::<Result<Vec<_>, Error>>()?;
                     let lowered = Rc::new(Expr::StructLiteral {
                         values,
                         ty: checked,

@@ -642,6 +642,8 @@ pub struct CaseAlternative {
 pub struct ArrayTupleElement {
     /// `None` for an unlabelled tuple entry.
     pub labels: Option<Vec<CaseLabel>>,
+    /// Structure tuple field labels: `.field` or `.field1, .field2`.
+    pub fields: Option<Vec<String>>,
     pub value: Expr,
     /// Powerset range upper bound, as in `[low:high]`.
     pub range_end: Option<Box<Expr>>,

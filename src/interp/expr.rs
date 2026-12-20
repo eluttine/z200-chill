@@ -1502,23 +1502,47 @@ impl<'a> Interpreter<'a> {
                         "structure literal has no structure mode",
                     ));
                 };
-                let fields = self.modes.get(*id).fields.clone();
-                if values.len() != fields.len() {
-                    return Err(Error::coded(
-                        "E0507",
-                        expr.span(),
-                        "structure literal field count mismatch",
-                    ));
-                }
-                let mut lowered = Vec::with_capacity(values.len());
-                for (node, field) in values.iter().zip(fields) {
+                let mode = self.modes.get(*id).clone();
+                let mut fields = mode
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.clone(), Value::Undefined))
+                    .collect::<Vec<_>>();
+                for (names, node) in values {
+                    let Some(first) = names.first() else {
+                        return Err(Error::coded(
+                            "E0507",
+                            node.span(),
+                            "structure literal entry has no field",
+                        ));
+                    };
+                    let info = mode
+                        .fields
+                        .iter()
+                        .find(|field| &field.name == first)
+                        .ok_or_else(|| {
+                            Error::coded(
+                                "E0507",
+                                node.span(),
+                                format!("unknown field `{first}` in structure literal"),
+                            )
+                        })?;
                     let value = self.eval_ir(node)?;
-                    lowered.push((
-                        field.name.clone(),
-                        self.convert(value, field.ty, node.span())?,
-                    ));
+                    let value = self.convert(value, info.ty, node.span())?;
+                    for name in names {
+                        if let Some((_, slot)) = fields.iter_mut().find(|(field, _)| field == name)
+                        {
+                            *slot = value.clone();
+                        } else {
+                            return Err(Error::coded(
+                                "E0507",
+                                node.span(),
+                                format!("unknown field `{name}` in structure literal"),
+                            ));
+                        }
+                    }
                 }
-                Ok(Value::Struct(lowered))
+                Ok(Value::Struct(fields))
             }
             ir::Expr::ArrayLiteral { values, array, .. } => {
                 let element = array.element.ty();

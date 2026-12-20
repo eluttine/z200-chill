@@ -3657,27 +3657,51 @@ impl<'a> Parser<'a> {
                 };
                 self.advance();
                 let mut elements = Vec::new();
-                let mut labelled = None;
+                let mut labelled: Option<u8> = None;
                 if self.kind() != Some(&closing) {
                     loop {
                         let entry_start = self.current_span();
-                        let labels = if self.tuple_label_follows() {
+                        let (labels, fields) = if matches!(self.kind(), Some(TokenKind::Dot)) {
+                            let mut names = Vec::new();
+                            loop {
+                                self.advance(); // '.'
+                                let (name, _) = self.expect_identifier()?;
+                                names.push(name);
+                                if self.at_comma()
+                                    && matches!(self.kind_at(1), Some(TokenKind::Dot))
+                                {
+                                    self.advance();
+                                } else {
+                                    break;
+                                }
+                            }
+                            self.expect_colon()?;
+                            (None, Some(names))
+                        } else if self.tuple_label_follows() {
                             let labels = self.parse_case_labels()?;
                             self.expect_colon()?;
-                            Some(labels)
+                            (Some(labels), None)
                         } else {
-                            None
+                            (None, None)
                         };
-                        let is_labelled = labels.is_some();
+                        let kind = if labels.is_some() {
+                            1
+                        } else if fields.is_some() {
+                            2
+                        } else {
+                            0
+                        };
                         if let Some(expected) = labelled {
-                            if expected != is_labelled {
-                                return Err(self.error_here_code(
-                                    "E0206",
-                                    "array tuple entries must be all labelled or all unlabelled",
-                                ));
+                            if expected != kind {
+                                let message = if expected == 2 || kind == 2 {
+                                    "tuple entries must use a consistent labelling style"
+                                } else {
+                                    "array tuple entries must be all labelled or all unlabelled"
+                                };
+                                return Err(self.error_here_code("E0206", message));
                             }
                         } else {
-                            labelled = Some(is_labelled);
+                            labelled = Some(kind);
                         }
                         let value = self.parse_expr()?;
                         let range_end = if self.at_colon() {
@@ -3692,6 +3716,7 @@ impl<'a> Parser<'a> {
                             .unwrap_or(value.span().end);
                         elements.push(ArrayTupleElement {
                             labels,
+                            fields,
                             range_end,
                             span: Span::new(self.source, entry_start.start, end),
                             value,

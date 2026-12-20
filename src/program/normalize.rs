@@ -710,6 +710,7 @@ fn substitute_expr_syns(
                 .iter()
                 .map(|element| crate::ast::ArrayTupleElement {
                     labels: element.labels.clone(),
+                    fields: element.fields.clone(),
                     value: substitute_expr_syns(&element.value, syns, procs),
                     range_end: element
                         .range_end

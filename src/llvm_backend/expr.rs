@@ -317,9 +317,6 @@ impl<'a> Generator<'a> {
                     return Err("llvm backend: structure literal has no structure mode".to_owned());
                 };
                 let fields = self.modes.get(id).fields.clone();
-                if values.len() != fields.len() {
-                    return Err("llvm backend: structure literal field count mismatch".to_owned());
-                }
                 let slot = self.temp("struct_literal");
                 self.inst(&format!("{} = alloca {}", slot, struct_ty.text()));
                 self.inst(&format!(
@@ -327,10 +324,42 @@ impl<'a> Generator<'a> {
                     struct_ty.text(),
                     slot
                 ));
-                for (value, field) in values.iter().zip(fields) {
-                    let (pointer, field_ty) =
-                        self.field_pointer_from(slot.clone(), struct_ty, &field.name)?;
-                    self.store_owned_value(&pointer, field_ty, value)?;
+                for (names, value) in values {
+                    let Some(first) = names.first() else {
+                        return Err("llvm backend: structure literal entry has no field".to_owned());
+                    };
+                    let field = fields
+                        .iter()
+                        .find(|field| &field.name == first)
+                        .ok_or_else(|| {
+                            format!("llvm backend: unknown field `{first}` in structure literal")
+                        })?;
+                    let value = self.expr(value)?;
+                    let value = self.convert(value, llvm_type(&field.ty, self.modes)?)?;
+                    for name in names {
+                        let (pointer, field_ty) =
+                            self.field_pointer_from(slot.clone(), struct_ty, name)?;
+                        match field_ty {
+                            LlvmType::Ptr | LlvmType::Bits => {
+                                self.string_assign(&pointer, &value.repr);
+                            }
+                            LlvmType::Struct(_) => {
+                                let source = self.struct_value_pointer(value.clone(), field_ty)?;
+                                self.copy_struct(&pointer, &source, field_ty)?;
+                            }
+                            LlvmType::PowerSet => {
+                                self.ps_assign(&pointer, &value)?;
+                            }
+                            _ => {
+                                self.inst(&format!(
+                                    "store {} {}, ptr {}",
+                                    field_ty.text(),
+                                    value.repr,
+                                    pointer
+                                ));
+                            }
+                        }
+                    }
                 }
                 if self.type_owns(struct_ty)? {
                     self.inst(&format!(

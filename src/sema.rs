@@ -114,6 +114,8 @@ pub struct CheckResult {
     pub resolutions: HashMap<Span, ApplyResolution>,
     /// Concrete indices assigned by each entry of a labelled array tuple.
     pub labelled_tuples: HashMap<Span, Vec<Vec<i128>>>,
+    /// Resolved field names assigned by each entry of a structure tuple.
+    pub struct_tuples: HashMap<Span, Vec<Vec<String>>>,
     /// Module-level symbols brought in through `SEIZE`.
     pub imports: HashMap<(usize, String), ImportedSymbol>,
 }
@@ -172,6 +174,7 @@ pub fn analyze_with_externals(
                 types: HashMap::new(),
                 resolutions: HashMap::new(),
                 labelled_tuples: HashMap::new(),
+                struct_tuples: HashMap::new(),
                 imports: HashMap::new(),
             };
         }
@@ -184,6 +187,7 @@ pub fn analyze_with_externals(
                 types: HashMap::new(),
                 resolutions: HashMap::new(),
                 labelled_tuples: HashMap::new(),
+                struct_tuples: HashMap::new(),
                 imports: HashMap::new(),
             };
         }
@@ -231,6 +235,7 @@ pub fn analyze_with_externals(
         resolutions: HashMap::new(),
         exception_sets: Vec::new(),
         labelled_tuples: HashMap::new(),
+        struct_tuples: HashMap::new(),
         imports: HashMap::new(),
     };
     checker.scopes.push(Scope::default());
@@ -265,6 +270,7 @@ pub fn analyze_with_externals(
         types: checker.types,
         resolutions: checker.resolutions,
         labelled_tuples: checker.labelled_tuples,
+        struct_tuples: checker.struct_tuples,
         imports: checker.imports,
     }
 }
@@ -275,6 +281,7 @@ fn external_error(message: String) -> CheckResult {
         types: HashMap::new(),
         resolutions: HashMap::new(),
         labelled_tuples: HashMap::new(),
+        struct_tuples: HashMap::new(),
         imports: HashMap::new(),
     }
 }
@@ -340,6 +347,7 @@ struct Checker {
     /// checked. A new set is pushed around procedure/module bodies and handlers.
     exception_sets: Vec<HashSet<String>>,
     labelled_tuples: HashMap<Span, Vec<Vec<i128>>>,
+    struct_tuples: HashMap<Span, Vec<Vec<String>>>,
     imports: HashMap<(usize, String), ImportedSymbol>,
 }
 
@@ -5777,6 +5785,367 @@ impl Checker {
         Ok(())
     }
 
+    fn check_structure_tuple(
+        &mut self,
+        id: crate::types::ModeId,
+        elements: &[ArrayTupleElement],
+        span: Span,
+    ) -> Result<Vec<Vec<String>>, Error> {
+        let mode = self.modes.get(id).clone();
+        let has_labels = elements.iter().any(|element| element.labels.is_some());
+        let has_fields = elements.iter().any(|element| element.fields.is_some());
+        if has_labels && has_fields {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                "structure tuple entries must use a consistent labelling style",
+            ));
+        }
+        if has_labels {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                "structure tuple labels must use `.field` names",
+            ));
+        }
+        if self.modes.get(id).variant.is_none() {
+            if has_fields {
+                return self.check_labelled_fixed_structure_tuple(&mode, elements, span);
+            }
+            let fields = mode.fields.clone();
+            if elements.len() != fields.len() {
+                return Err(Error::coded(
+                    "E0400",
+                    span,
+                    format!(
+                        "structure literal has {} element(s), but the target structure has {}",
+                        elements.len(),
+                        fields.len()
+                    ),
+                ));
+            }
+            for (item, field) in elements.iter().zip(&fields) {
+                let item_ty = self.check_expr_for_mode(&item.value, field.ty)?;
+                self.ensure_assignable(field.ty, item_ty, item.value.span())?;
+                self.check_constant_range(&item.value, field.ty)?;
+            }
+            return Ok(fields.into_iter().map(|field| vec![field.name]).collect());
+        }
+        let variant = mode.variant.clone().expect("variant mode");
+        if has_fields {
+            return self.check_labelled_variant_tuple(&mode, &variant, elements, span);
+        }
+        if variant.tag_fields.is_empty() {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                "tag-less variant structure tuple must use `.field` labels",
+            ));
+        }
+        let mut tag_values = std::collections::HashMap::new();
+        let mut active_fields: Vec<crate::modes::FieldInfo> = Vec::new();
+        for item in &variant.items {
+            match item {
+                crate::modes::VariantItem::Fixed(info) => {
+                    let position = active_fields.len();
+                    if variant.tag_fields.iter().any(|tag| tag.name == info.name) {
+                        let element = elements.get(position).ok_or_else(|| {
+                            Error::coded(
+                                "E0400",
+                                span,
+                                format!(
+                                    "structure tuple has too few values for field `{}`",
+                                    info.name
+                                ),
+                            )
+                        })?;
+                        let value = tuple_discrete_value(&element.value).ok_or_else(|| {
+                            Error::coded(
+                                "E0400",
+                                element.value.span(),
+                                format!(
+                                    "tag field `{}` must be initialized with a discrete literal expression",
+                                    info.name
+                                ),
+                            )
+                        })?;
+                        tag_values.insert(info.name.clone(), value);
+                    }
+                    active_fields.push(info.clone());
+                }
+                crate::modes::VariantItem::Variant(index) => {
+                    let occurrence = &variant.occurrences[*index];
+                    let fields =
+                        select_tagged_variant_fields(&variant, occurrence, &tag_values, span)?;
+                    active_fields.extend(fields);
+                }
+            }
+        }
+        if elements.len() != active_fields.len() {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                format!(
+                    "structure tuple has {} element(s), but the selected variant composition has {} fields",
+                    elements.len(),
+                    active_fields.len()
+                ),
+            ));
+        }
+        for (item, field) in elements.iter().zip(&active_fields) {
+            let item_ty = self.check_expr_for_mode(&item.value, field.ty)?;
+            self.ensure_assignable(field.ty, item_ty, item.value.span())?;
+            self.check_constant_range(&item.value, field.ty)?;
+        }
+        Ok(active_fields
+            .into_iter()
+            .map(|field| vec![field.name])
+            .collect())
+    }
+
+    fn check_structure_tuple_value(
+        &mut self,
+        value: &Expr,
+        fields: &[crate::modes::FieldInfo],
+        span: Span,
+    ) -> Result<(), Error> {
+        let first = fields
+            .first()
+            .ok_or_else(|| Error::coded("E0400", span, "structure tuple entry has no field"))?;
+        if fields.iter().any(|field| field.ty != first.ty) {
+            return Err(Error::coded(
+                "E0400",
+                value.span(),
+                "fields sharing a structure tuple value must have equivalent modes",
+            ));
+        }
+        let item_ty = self.check_expr_for_mode(value, first.ty)?;
+        self.ensure_assignable(first.ty, item_ty, value.span())?;
+        self.check_constant_range(value, first.ty)?;
+        Ok(())
+    }
+
+    fn check_labelled_fixed_structure_tuple(
+        &mut self,
+        mode: &crate::modes::StructMode,
+        elements: &[ArrayTupleElement],
+        span: Span,
+    ) -> Result<Vec<Vec<String>>, Error> {
+        let mut mentioned = HashSet::new();
+        for item in elements {
+            let Some(names) = &item.fields else {
+                return Err(Error::coded(
+                    "E0400",
+                    item.span,
+                    "structure tuple entries must use a consistent labelling style",
+                ));
+            };
+            for name in names {
+                if !mentioned.insert(name.clone()) {
+                    return Err(Error::coded(
+                        "E0400",
+                        item.span,
+                        format!(
+                            "field `{name}` is specified more than once in the structure tuple"
+                        ),
+                    ));
+                }
+                if !mode.fields.iter().any(|field| &field.name == name) {
+                    return Err(Error::coded(
+                        "E0400",
+                        item.span,
+                        format!("unknown field `{name}` in structure tuple"),
+                    ));
+                }
+            }
+        }
+        for field in &mode.fields {
+            if !mentioned.contains(&field.name) {
+                return Err(Error::coded(
+                    "E0400",
+                    span,
+                    format!("structure tuple does not specify field `{}`", field.name),
+                ));
+            }
+        }
+        let mut mapping = Vec::with_capacity(elements.len());
+        for item in elements {
+            let names = item.fields.as_ref().expect("labelled fields");
+            let mut infos = Vec::new();
+            for name in names {
+                infos.push(
+                    mode.fields
+                        .iter()
+                        .find(|field| &field.name == name)
+                        .cloned()
+                        .expect("checked field"),
+                );
+            }
+            self.check_structure_tuple_value(&item.value, &infos, item.span)?;
+            mapping.push(names.clone());
+        }
+        Ok(mapping)
+    }
+
+    fn check_labelled_variant_tuple(
+        &mut self,
+        mode: &crate::modes::StructMode,
+        variant: &crate::modes::VariantMode,
+        elements: &[ArrayTupleElement],
+        span: Span,
+    ) -> Result<Vec<Vec<String>>, Error> {
+        let mut entry_by_field: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (index, item) in elements.iter().enumerate() {
+            let Some(names) = &item.fields else {
+                return Err(Error::coded(
+                    "E0400",
+                    item.span,
+                    "structure tuple entries must use a consistent labelling style",
+                ));
+            };
+            for name in names {
+                if !mode.fields.iter().any(|field| &field.name == name) {
+                    return Err(Error::coded(
+                        "E0400",
+                        item.span,
+                        format!("unknown field `{name}` in structure tuple"),
+                    ));
+                }
+                if entry_by_field.insert(name.clone(), index).is_some() {
+                    return Err(Error::coded(
+                        "E0400",
+                        item.span,
+                        format!(
+                            "field `{name}` is specified more than once in the structure tuple"
+                        ),
+                    ));
+                }
+            }
+        }
+        if variant.tag_fields.is_empty() {
+            for item in &variant.items {
+                if let crate::modes::VariantItem::Fixed(field) = item {
+                    if !entry_by_field.contains_key(&field.name) {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            format!("structure tuple does not specify field `{}`", field.name),
+                        ));
+                    }
+                }
+            }
+            for occurrence in &variant.occurrences {
+                let mentioned: HashSet<&str> = occurrence
+                    .alternatives
+                    .iter()
+                    .flat_map(|alternative| alternative.fields.iter())
+                    .chain(occurrence.else_fields.iter())
+                    .filter_map(|field| {
+                        entry_by_field
+                            .get_key_value(&field.name)
+                            .map(|(name, _)| name.as_str())
+                    })
+                    .collect();
+                let matches_alternative = occurrence.alternatives.iter().any(|alternative| {
+                    let names: HashSet<&str> = alternative
+                        .fields
+                        .iter()
+                        .map(|field| field.name.as_str())
+                        .collect();
+                    names == mentioned
+                });
+                let matches_else = occurrence.else_present && {
+                    let names: HashSet<&str> = occurrence
+                        .else_fields
+                        .iter()
+                        .map(|field| field.name.as_str())
+                        .collect();
+                    names == mentioned
+                };
+                if !matches_alternative && !matches_else {
+                    return Err(Error::coded(
+                        "E0400",
+                        span,
+                        "tag-less variant tuple must specify all fields of one alternative in each CASE field",
+                    ));
+                }
+            }
+        } else {
+            let mut tag_values = std::collections::HashMap::new();
+            for tag in &variant.tag_fields {
+                let Some(index) = entry_by_field.get(&tag.name).copied() else {
+                    return Err(Error::coded(
+                        "E0400",
+                        span,
+                        format!("structure tuple does not specify tag field `{}`", tag.name),
+                    ));
+                };
+                let value = tuple_discrete_value(&elements[index].value).ok_or_else(|| {
+                    Error::coded(
+                        "E0400",
+                        elements[index].value.span(),
+                        format!(
+                            "tag field `{}` must be initialized with a discrete literal expression",
+                            tag.name
+                        ),
+                    )
+                })?;
+                tag_values.insert(tag.name.clone(), value);
+            }
+            let mut active = Vec::new();
+            for item in &variant.items {
+                match item {
+                    crate::modes::VariantItem::Fixed(field) => active.push(field.name.clone()),
+                    crate::modes::VariantItem::Variant(index) => {
+                        let fields = select_tagged_variant_fields(
+                            variant,
+                            &variant.occurrences[*index],
+                            &tag_values,
+                            span,
+                        )?;
+                        active.extend(fields.into_iter().map(|field| field.name));
+                    }
+                }
+            }
+            for field in &active {
+                if !entry_by_field.contains_key(field) {
+                    return Err(Error::coded(
+                        "E0400",
+                        span,
+                        format!("structure tuple does not specify field `{field}`"),
+                    ));
+                }
+            }
+            for name in entry_by_field.keys() {
+                if !active.contains(name) {
+                    return Err(Error::coded(
+                        "E0400",
+                        span,
+                        format!("field `{name}` is not active in the selected variant composition"),
+                    ));
+                }
+            }
+        }
+        let mut mapping = Vec::with_capacity(elements.len());
+        for item in elements {
+            let names = item.fields.as_ref().expect("labelled fields");
+            let mut infos = Vec::new();
+            for name in names {
+                infos.push(
+                    mode.fields
+                        .iter()
+                        .find(|field| &field.name == name)
+                        .cloned()
+                        .expect("checked field"),
+                );
+            }
+            self.check_structure_tuple_value(&item.value, &infos, item.span)?;
+            mapping.push(names.clone());
+        }
+        Ok(mapping)
+    }
+
     /// Check a value expression in a context where the target mode is known.
     /// This is what gives array tuples their element and bounds modes.
     fn check_expr_for_mode(&mut self, value: &Expr, target: Type) -> Result<Type, Error> {
@@ -5804,33 +6173,15 @@ impl Checker {
             return Ok(target);
         }
         if let Type::Struct(id) = target {
-            if elements
-                .iter()
-                .any(|item| item.labels.is_some() || item.range_end.is_some())
-            {
+            if elements.iter().any(|item| item.range_end.is_some()) {
                 return Err(Error::coded(
                     "E0400",
                     *span,
-                    "structure literals do not accept labels or ranges",
+                    "structure literals do not accept ranges",
                 ));
             }
-            let fields = self.modes.get(id).fields.clone();
-            if elements.len() != fields.len() {
-                return Err(Error::coded(
-                    "E0400",
-                    *span,
-                    format!(
-                        "structure literal has {} element(s), but the target structure has {}",
-                        elements.len(),
-                        fields.len()
-                    ),
-                ));
-            }
-            for (item, field) in elements.iter().zip(fields) {
-                let item_ty = self.check_expr_for_mode(&item.value, field.ty)?;
-                self.ensure_assignable(field.ty, item_ty, item.value.span())?;
-                self.check_constant_range(&item.value, field.ty)?;
-            }
+            let mapping = self.check_structure_tuple(id, elements, *span)?;
+            self.struct_tuples.insert(*span, mapping);
             self.types.insert(*span, target);
             return Ok(target);
         }
@@ -6261,6 +6612,96 @@ fn arrays_compatible(left: Type, right: Type) -> bool {
         ) => left_low == right_low && left_element == right_element,
         _ => false,
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TupleDiscreteValue {
+    Int(i128),
+    Bool(bool),
+    Char(char),
+}
+
+fn tuple_discrete_value(expr: &Expr) -> Option<TupleDiscreteValue> {
+    match expr {
+        Expr::Integer { value, .. } => Some(TupleDiscreteValue::Int(*value)),
+        Expr::Bool { value, .. } => Some(TupleDiscreteValue::Bool(*value)),
+        Expr::Char { value, .. } | Expr::WideChar { value, .. } => {
+            Some(TupleDiscreteValue::Char(*value))
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            operand,
+            ..
+        } => match tuple_discrete_value(operand)? {
+            TupleDiscreteValue::Int(value) => value.checked_neg().map(TupleDiscreteValue::Int),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn tuple_label_matches(label: &CaseLabel, value: TupleDiscreteValue) -> bool {
+    match (label, value) {
+        (CaseLabel::Value(expected), TupleDiscreteValue::Int(actual)) => *expected == actual,
+        (CaseLabel::Range { low, high }, TupleDiscreteValue::Int(actual)) => {
+            *low <= actual && actual <= *high
+        }
+        (CaseLabel::Bool(expected), TupleDiscreteValue::Bool(actual)) => *expected == actual,
+        (CaseLabel::Char(expected), TupleDiscreteValue::Char(actual)) => *expected == actual,
+        (CaseLabel::CharRange { low, high }, TupleDiscreteValue::Char(actual)) => {
+            *low <= actual && actual <= *high
+        }
+        (CaseLabel::Any | CaseLabel::Else, _) => true,
+        _ => false,
+    }
+}
+
+fn select_tagged_variant_fields(
+    variant: &crate::modes::VariantMode,
+    occurrence: &crate::modes::VariantFieldInfo,
+    tag_values: &std::collections::HashMap<String, TupleDiscreteValue>,
+    span: Span,
+) -> Result<Vec<crate::modes::FieldInfo>, Error> {
+    let mut chosen = None;
+    for alternative in &occurrence.alternatives {
+        if alternative.labels.len() != occurrence.tags.len() {
+            continue;
+        }
+        let mut matches = true;
+        for (position, tag_name) in occurrence.tags.iter().enumerate() {
+            let Some(value) = tag_values.get(tag_name) else {
+                return Err(Error::coded(
+                    "E0400",
+                    span,
+                    format!(
+                        "tag field `{tag_name}` must be initialized before selecting the variant"
+                    ),
+                ));
+            };
+            if !alternative.labels[position]
+                .iter()
+                .any(|label| tuple_label_matches(label, *value))
+            {
+                matches = false;
+                break;
+            }
+        }
+        if matches {
+            chosen = Some(alternative.fields.clone());
+            break;
+        }
+    }
+    if chosen.is_none() && occurrence.else_present {
+        chosen = Some(occurrence.else_fields.clone());
+    }
+    let _ = variant;
+    chosen.ok_or_else(|| {
+        Error::coded(
+            "E0400",
+            span,
+            "no variant alternative matches the tuple tag values",
+        )
+    })
 }
 
 pub(crate) fn constant_int(expr: &Expr) -> Option<i128> {

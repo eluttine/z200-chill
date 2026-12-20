@@ -4,6 +4,10 @@
 
 ### Added
 
+- Full structure tuple semantics in interpreter and LLVM: `.field`-labelled
+  tuples, grouped equivalent fields, tagged variant tuples with literal tag
+  validation and active-field checking, and tag-less variant tuple
+  alternative selection.
 - Runtime `THIS_FAIL` for `THIS` evaluated outside a process or in a task
   location, in interpreter and LLVM.
 - Association/file model completion: explicit association attributes, `MODIFY`
