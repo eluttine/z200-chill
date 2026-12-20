@@ -6,6 +6,8 @@ Release focus: **LLVM action completeness**.
 
 ## Completed
 
+- Main module body as a cooperative scheduler coroutine in interpreter and
+  LLVM runtime.
 - Full variant structure tuple semantics (positional/labelled tagged and
   tag-less variants, `.field` labels, grouped equivalent fields) in interpreter
   and LLVM.

@@ -228,6 +228,7 @@ typedef struct ZProcess {
     int deadline_depth;
     int done;
     int is_task;
+    int is_main;
     struct ZProcess *next;
 } ZProcess;
 
@@ -420,6 +421,7 @@ static ZHandler *z_main_handlers = NULL;
 static ZCleanup *z_main_cleanups = NULL;
 static int z_runtime_initialized = 0;
 static int z_runtime_terminated = 0;
+static int z_main_process_done = 0;
 
 static size_t z_process_stack_size(void) {
     const char *value = getenv("Z200C_PROCESS_STACK");
@@ -1282,7 +1284,7 @@ ZProcess *z_process_current(void) {
 }
 
 ZProcess *z_this_process(void) {
-    if (z_current_process == NULL || z_current_process->is_task) {
+    if (z_current_process == NULL || z_current_process->is_task || z_current_process->is_main) {
         z_fail("THIS_FAIL", "THIS cannot be evaluated outside a process or in a task location");
     }
     return z_current_process;
@@ -1618,6 +1620,9 @@ void z_process_stop(void) {
     if (process == NULL) {
         return;
     }
+    if (process->is_main) {
+        z_runtime_terminate();
+    }
     process->done = 1;
     process->handlers = z_handlers;
     process->cleanups = z_cleanups;
@@ -1670,6 +1675,9 @@ static void z_drain_ready(void) {
             if (process->cleanups != process->cleanup_base) {
                 z_cleanups = process->cleanups;
                 z_cleanup_run(process->cleanup_base);
+            }
+            if (process->is_main) {
+                z_main_process_done = 1;
             }
             z_handlers = z_main_handlers;
             z_cleanups = z_main_cleanups;
@@ -1724,6 +1732,9 @@ void z_runtime_pump_one(void) {
             z_cleanups = process->cleanups;
             z_cleanup_run(process->cleanup_base);
         }
+        if (process->is_main) {
+            z_main_process_done = 1;
+        }
         z_handlers = z_main_handlers;
         z_cleanups = z_main_cleanups;
         free(process->env);
@@ -1731,6 +1742,35 @@ void z_runtime_pump_one(void) {
         munmap(process->stack, process->stack_size);
         free(process);
     }
+}
+
+void z_run_main_body(void (*entry)(void *)) {
+    if (!z_runtime_initialized) {
+        z_runtime_init();
+    }
+    if (z_max_process_steps > 0 && z_process_steps >= z_max_process_steps) {
+        z_step_limit_reached = 1;
+        return;
+    }
+    ZProcess *process = z_process_start(entry, NULL, 0);
+    process->is_main = 1;
+    z_main_process_done = 0;
+    while (!z_main_process_done && !z_runtime_terminated && !z_step_limit_reached) {
+        if (z_ready_head == NULL) {
+            int64_t deadline;
+            if (z_timer_next(&deadline)) {
+                z_advance_timers();
+                continue;
+            }
+            break;
+        }
+        z_runtime_pump_one();
+    }
+    z_current_process = NULL;
+    z_handlers = z_main_handlers;
+    z_cleanups = z_main_cleanups;
+    z_deadline_depth = z_main_deadline_depth;
+    memcpy(z_deadline_stack, z_main_deadlines, sizeof(z_main_deadlines));
 }
 
 void z_runtime_terminate(void) {

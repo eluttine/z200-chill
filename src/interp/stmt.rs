@@ -20,9 +20,6 @@ impl<'a> Interpreter<'a> {
                     cooperative_yield();
                 }
             }
-            if self.process_id == usize::MAX {
-                pump_one_ready_process(&self.scheduler)?;
-            }
             match self.exec_stmt(stmt, frame)? {
                 Flow::Normal => index += 1,
                 Flow::Goto(label) => {
@@ -257,7 +254,12 @@ impl<'a> Interpreter<'a> {
                     cooperative_sleep(deadline)?;
                 }
             }
-            ir::Stmt::Stop { .. } => return Ok(Flow::Stop),
+            ir::Stmt::Stop { .. } => {
+                if self.process_id == usize::MAX {
+                    self.scheduler.borrow_mut().terminated = true;
+                }
+                return Ok(Flow::Stop);
+            }
             ir::Stmt::Delay {
                 event,
                 priority,
@@ -301,11 +303,7 @@ impl<'a> Interpreter<'a> {
                     }
                 }
                 let (held_objects, held_regions) = self.release_locks_for_delay();
-                let wake_result = if self.process_id == usize::MAX {
-                    self.wait_main_event(key, priority, self.deadline, *span)
-                } else {
-                    cooperative_delay(key, priority, self.deadline)
-                };
+                let wake_result = cooperative_delay(key, priority, self.deadline);
                 let wake = wake_result?;
                 self.reacquire_locks_for_delay(&held_objects, &held_regions)?;
                 match wake {
@@ -325,25 +323,6 @@ impl<'a> Interpreter<'a> {
             ir::Stmt::Continue { event, span } => {
                 let (key, _) = self.event_location(event, *span)?;
                 let mut scheduler = self.scheduler.borrow_mut();
-                if let Some(main_wait) = &scheduler.main_wait {
-                    if main_wait.event == key {
-                        let process_priority =
-                            scheduler.event_waiters.get(&key).and_then(|waiters| {
-                                waiters
-                                    .iter()
-                                    .filter(|waiter| waiter.slot.borrow().is_some())
-                                    .map(|waiter| waiter.priority)
-                                    .max()
-                            });
-                        if process_priority
-                            .map(|priority| main_wait.priority >= priority)
-                            .unwrap_or(true)
-                        {
-                            scheduler.main_wake = Some(ProcessInput::Delay { event: key });
-                            return Ok(Flow::Normal);
-                        }
-                    }
-                }
                 let Some(waiting) = scheduler.event_waiters.get_mut(&key) else {
                     return Ok(Flow::Normal);
                 };
@@ -609,11 +588,6 @@ impl<'a> Interpreter<'a> {
                     received
                 } else if let Some(else_actions) = else_actions {
                     return self.exec_stmts(else_actions, frame);
-                } else if self.process_id == usize::MAX {
-                    match self.wait_main_receive(alternatives, *span)? {
-                        Some(received) => received,
-                        None => return Ok(Flow::Timeout),
-                    }
                 } else {
                     let mut signals = Vec::new();
                     let mut buffers = Vec::new();

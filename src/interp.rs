@@ -258,16 +258,6 @@ fn resume_process(
     Ok(())
 }
 
-fn pump_one_ready_process(scheduler: &Rc<RefCell<ScheduleState>>) -> Result<(), Error> {
-    expire_timed_waiters(scheduler);
-    let Some(runnable) = scheduler.borrow_mut().ready.pop_front() else {
-        return Ok(());
-    };
-    let result = resume_process(scheduler, runnable);
-    CURRENT_YIELDER.with(|slot| slot.set(std::ptr::null()));
-    result
-}
-
 pub fn run_checked(
     program: &Program,
     profile: WidthProfile,
@@ -351,6 +341,12 @@ pub fn run_checked(
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(1);
+    let max_process_steps = std::env::var("Z200C_MAX_PROCESS_STEPS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0);
+    let mut process_steps = 0usize;
+    let mut step_limit_reached = false;
     let scheduler = Rc::new(RefCell::new(ScheduleState::default()));
     let mut interpreter = Interpreter {
         profile,
@@ -412,8 +408,72 @@ pub fn run_checked(
         }
         interpreter.active_module = index;
         interpreter.initialize_declarations(&module.declarations)?;
-        if interpreter.run_module(module)? {
-            main_stopped = true;
+        let mut child = Box::new(interpreter.fork_for_process(index, interpreter.active_scope_key));
+        let main_done = Rc::new(Cell::new(false));
+        let main_done_slot = Rc::clone(&main_done);
+        let yielder = Rc::new(Cell::new(std::ptr::null()));
+        let yielder_slot = Rc::clone(&yielder);
+        let coroutine = unsafe {
+            Coroutine::with_stack_unchecked(
+                DefaultStack::new(8 * 1024 * 1024).expect("main coroutine stack"),
+                move |current: &Yielder<ProcessInput, ProcessYield>, input: ProcessInput| {
+                    let _ = input;
+                    yielder_slot.set(current as *const _);
+                    CURRENT_YIELDER.with(|slot| slot.set(current as *const _));
+                    let result = child.run_module(module).map(|_| ());
+                    main_done_slot.set(true);
+                    result
+                },
+            )
+        };
+        let id = {
+            let mut state = scheduler.borrow_mut();
+            let id = state.next_process_id;
+            state.next_process_id += 1;
+            state.live_processes.insert(id);
+            state.process_names.insert(id, String::new());
+            state.ready.push_back(Runnable {
+                input: ProcessInput::None,
+                entry: ProcessEntry {
+                    id,
+                    coroutine,
+                    yielder,
+                },
+            });
+            id
+        };
+        let _ = id;
+        loop {
+            if scheduler.borrow().terminated {
+                main_stopped = true;
+                break;
+            }
+            if main_done.get() {
+                break;
+            }
+            if max_process_steps.is_some_and(|limit| process_steps >= limit) {
+                step_limit_reached = true;
+                break;
+            }
+            expire_timed_waiters(&scheduler);
+            if scheduler.borrow().ready.is_empty() {
+                if let Some(deadline) = next_timed_deadline(&scheduler) {
+                    let now = Instant::now();
+                    if deadline > now {
+                        std::thread::sleep(deadline - now);
+                    }
+                    expire_timed_waiters(&scheduler);
+                }
+            }
+            let Some(runnable) = scheduler.borrow_mut().ready.pop_front() else {
+                break;
+            };
+            resume_process(&scheduler, runnable)?;
+            CURRENT_YIELDER.with(|slot| slot.set(std::ptr::null()));
+            process_steps += 1;
+        }
+        CURRENT_YIELDER.with(|slot| slot.set(std::ptr::null()));
+        if main_stopped || step_limit_reached {
             break;
         }
     }
@@ -425,13 +485,7 @@ pub fn run_checked(
         return Ok(());
     }
 
-    let max_process_steps = std::env::var("Z200C_MAX_PROCESS_STEPS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0);
-    let mut process_steps = 0usize;
-    let mut step_limit_reached = false;
-    loop {
+    while !step_limit_reached {
         if max_process_steps.is_some_and(|limit| process_steps >= limit) {
             step_limit_reached = true;
             break;
@@ -877,13 +931,7 @@ struct ScheduleState {
     region_waiters: HashMap<usize, Vec<(Option<Instant>, ProcessEntry)>>,
     object_owner: HashMap<usize, usize>,
     object_waiters: HashMap<usize, Vec<(Option<Instant>, ProcessEntry)>>,
-    main_wait: Option<MainWait>,
-    main_wake: Option<ProcessInput>,
-}
-
-struct MainWait {
-    event: usize,
-    priority: i128,
+    terminated: bool,
 }
 
 thread_local! {
@@ -1155,8 +1203,7 @@ fn shutdown_scheduler(scheduler: &Rc<RefCell<ScheduleState>>) {
     scheduler.region_waiters.clear();
     scheduler.object_owner.clear();
     scheduler.object_waiters.clear();
-    scheduler.main_wait = None;
-    scheduler.main_wake = None;
+    scheduler.terminated = false;
 }
 
 fn expire_timed_waiters(scheduler: &Rc<RefCell<ScheduleState>>) {
@@ -2996,102 +3043,6 @@ impl<'a> Interpreter<'a> {
             }
         }
         Ok(None)
-    }
-
-    fn wait_main_receive(
-        &mut self,
-        alternatives: &[ir::ReceiveAlternativeIr],
-        span: Span,
-    ) -> Result<Option<(String, Vec<Value>, usize)>, Error> {
-        let deadline = self.deadline;
-        loop {
-            if let Some(received) = self.try_receive_case(alternatives, span)? {
-                return Ok(Some(received));
-            }
-            let now = Instant::now();
-            if deadline.is_some_and(|deadline| now >= deadline) {
-                return Ok(None);
-            }
-            expire_timed_waiters(&self.scheduler);
-            let next_deadline = next_timed_deadline(&self.scheduler)
-                .into_iter()
-                .chain(deadline)
-                .min();
-            if self.scheduler.borrow().ready.is_empty() {
-                if let Some(next_deadline) = next_deadline {
-                    let now = Instant::now();
-                    if next_deadline > now {
-                        std::thread::sleep(next_deadline - now);
-                    }
-                    continue;
-                }
-                return Err(Error::coded(
-                    "E0500",
-                    span,
-                    "deadlock: main process is receiving and no processes can send",
-                ));
-            }
-            pump_one_ready_process(&self.scheduler)?;
-        }
-    }
-
-    fn wait_main_event(
-        &mut self,
-        key: usize,
-        priority: i128,
-        deadline: Option<Instant>,
-        span: Span,
-    ) -> Result<ProcessInput, Error> {
-        {
-            let mut scheduler = self.scheduler.borrow_mut();
-            if scheduler.main_wait.is_some() {
-                return Err(Error::coded(
-                    "E0500",
-                    span,
-                    "main process is already waiting",
-                ));
-            }
-            scheduler.main_wait = Some(MainWait {
-                event: key,
-                priority,
-            });
-            scheduler.main_wake = None;
-        }
-        let result = (|| loop {
-            if let Some(wake) = self.scheduler.borrow_mut().main_wake.take() {
-                return Ok(wake);
-            }
-            let now = Instant::now();
-            if deadline.is_some_and(|deadline| now >= deadline) {
-                return Ok(ProcessInput::Timeout);
-            }
-            expire_timed_waiters(&self.scheduler);
-            let next_deadline = next_timed_deadline(&self.scheduler)
-                .into_iter()
-                .chain(deadline)
-                .min();
-            if self.scheduler.borrow().ready.is_empty() {
-                if let Some(next_deadline) = next_deadline {
-                    let now = Instant::now();
-                    if next_deadline > now {
-                        std::thread::sleep(next_deadline - now);
-                    }
-                    continue;
-                }
-                return Err(Error::coded(
-                    "E0500",
-                    span,
-                    "deadlock: main process is waiting and no processes can continue it",
-                ));
-            }
-            pump_one_ready_process(&self.scheduler)?;
-        })();
-        {
-            let mut scheduler = self.scheduler.borrow_mut();
-            scheduler.main_wait = None;
-            scheduler.main_wake = None;
-        }
-        result
     }
 
     fn destroy_scope_objects(&mut self, scope: &Scope<'_>) -> Result<(), Error> {
@@ -6289,7 +6240,7 @@ impl<'a> Interpreter<'a> {
         // borrowed program/check data leaves `run_checked`.
         let coroutine = unsafe {
             Coroutine::with_stack_unchecked(
-                DefaultStack::default(),
+                DefaultStack::new(8 * 1024 * 1024).expect("process coroutine stack"),
                 move |current: &Yielder<ProcessInput, ProcessYield>, input: ProcessInput| {
                     let _ = input;
                     yielder_slot.set(current as *const _);
@@ -6393,7 +6344,7 @@ impl<'a> Interpreter<'a> {
         // before the borrowed program/check data leaves `run_checked`.
         let coroutine = unsafe {
             Coroutine::with_stack_unchecked(
-                DefaultStack::default(),
+                DefaultStack::new(8 * 1024 * 1024).expect("process coroutine stack"),
                 move |current: &Yielder<ProcessInput, ProcessYield>, input: ProcessInput| {
                     let _ = input;
                     yielder_slot.set(current as *const _);

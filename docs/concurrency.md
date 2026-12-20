@@ -55,16 +55,17 @@ asserts end-to-end delivery invariants.
 
 ## Current limitations
 
-- The main module body pumps one ready process at action boundaries, so spawned
-  processes interleave with main-process actions.
+- The main module body runs as a scheduler coroutine alongside spawned
+  processes, yielding at action boundaries and blocking through the same
+  wait/receive/timer paths as ordinary processes.
 - Every `DO`/`DO FOR`/`DO FOR EVER` iteration yields once, so single-statement process
   loops remain cooperative.
 - `Z200C_MAX_PROCESS_STEPS=N` stops the scheduler after roughly N process resumes. It is
   intended for bounded validation of otherwise infinite concurrency examples.
   Set `Z200C_STEP_REPORT=1` to print the step count and remaining scheduler state
   to stderr when the bound is reached.
-- Main-process `DELAY`/timed `DELAY` and `RECEIVE CASE` block by pumping the scheduler
-  until a continuation, signal, buffer message, or timeout wakes the main process.
+- Main-process `DELAY`/timed `DELAY`, `DELAY CASE`, and `RECEIVE CASE` suspend the
+  main coroutine through the cooperative scheduler until woken.
 - Cooperative `DELAY` inside region-mode procedures commits the method-local object
   state, releases its region/object locks, waits, then reacquires the locks and reloads
   the object state. Component event identities are keyed by module, object name, and
@@ -73,8 +74,8 @@ asserts end-to-end delivery invariants.
   destructors run, task workers are stopped, and remaining scheduler state is cleared.
   Pending region/object/buffer waits are reported as deadlock, with counts of
   blocked processes and blocked receivers in the diagnostic.
-- Main-process `STOP` termination is implemented; running the main module body as
-  a coroutine remains deferred.
+- Main-process `STOP` termination immediately abandons queued processes and skips
+  remaining module bodies.
 - Timeouts are enforced at blocking points (`DELAY`, `RECEIVE`, buffer waits), not
   during arbitrary long-running computation.
 - Region-call timeout supervision is implemented for region/task lock waits in

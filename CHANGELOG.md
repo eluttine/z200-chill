@@ -4,6 +4,9 @@
 
 ### Added
 
+- Main module body now executes as a cooperative scheduler coroutine in the
+  interpreter and LLVM runtime, with scheduler-managed delays, receive waits,
+  timers, `STOP` termination, and action-boundary interleaving.
 - Full structure tuple semantics in interpreter and LLVM: `.field`-labelled
   tuples, grouped equivalent fields, tagged variant tuples with literal tag
   validation and active-field checking, and tag-less variant tuple

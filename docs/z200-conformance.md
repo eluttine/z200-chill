@@ -144,7 +144,7 @@ subset, not that it is standards-complete.
 | 10.5 | Process specifications and definitions | ✅ | ✅ | ✅ | ❌ | |
 | 10.6 | Modules | ✅ | ✅ | ✅ | ✅ | `SPEC`/`BODY` |
 | 10.7 | Regions | ✅ | ✅ | ✅ | ❌ | |
-| 10.8 | Program | 🟡 | ✅ | ✅ | ✅ | Main module body is not a coroutine |
+| 10.8 | Program | ✅ | ✅ | ✅ | 🟡 | Main module body runs as a cooperative scheduler coroutine; C backend remains sequential |
 | 10.9 | Storage allocation and lifetime | 🟡 | ✅ | ✅ | 🟡 | `GETSTACK` treated like `ALLOCATE` |
 | 10.10 | Constructs for piecewise programming | 🟡 | ✅ | ✅ | 🟡 | Contexts, remote pieces, grant/seize subset |
 | 10.11 | Genericity | ✅ | ✅ | ✅ | ✅ | `MODE`, `SYN`, `PROC` generics |
@@ -210,8 +210,8 @@ Counts are a quick snapshot, not a conformance score:
 2. **Standard predefined routines and attributes** (6.20, 13.1, Appendix III).
 3. **Compiler directives** (2.6).
 4. **Moreta visibility, inheritance, and interface rules** (3.15, 12.2).
-5. **Scheduler guarantees, timeoutable processes, main-body coroutine**
-   (9.2, 10.8, 11.1).
+5. **Scheduler guarantees and timeoutable processes**
+   (9.2, 11.1).
 6. **References, dynamic modes, storage lifetimes** (3.7, 3.14, 10.9).
 7. **Conformance evidence**: map every row to fixtures and audit Appendix IV
    examples.

@@ -152,7 +152,6 @@ The following are not part of the current conformance claim:
 - full Z.200 file/association modelling;
 - complete moreta visibility/inheritance rules beyond the documented subset;
 - priority/fairness guarantees for the cooperative scheduler;
-- running the main module body as a coroutine;
 - stable public LLVM runtime ABI;
 - production-level performance guarantees;
 - full debug-info/DWARF emission.

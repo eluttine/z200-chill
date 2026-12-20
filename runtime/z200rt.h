@@ -603,6 +603,7 @@ void z_runtime_shutdown(void);
 void z_runtime_terminate(void);
 int z_runtime_terminated_flag(void);
 void z_runtime_pump(void);
+void z_run_main_body(void (*entry)(void *));
 void z_runtime_pump_one(void);
 int64_t z_runtime_now(void);
 ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_size);

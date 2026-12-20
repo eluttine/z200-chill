@@ -147,8 +147,7 @@ Implemented in `z200c`:
 
 Not implemented yet (rejected or deferred with a diagnostic):
 
-- running the main module body as a coroutine and priority/fairness scheduling
-  guarantees;
+- priority/fairness scheduling guarantees;
 - deeper interface/`IMPLEMENTS` rules beyond exact public-component matching and full
   moreta visibility rules;
 - complete association/access attribute modification and arbitrary file models;

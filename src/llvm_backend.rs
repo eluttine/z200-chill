@@ -127,6 +127,7 @@ declare void @z_sleep_ms(i64)
 declare i64 @z_runtime_now()
 declare i64 @z_abs_time(i64, i64, i64, i64, i64, i64)
 declare void @z_runtime_pump()
+declare void @z_run_main_body(ptr)
 declare void @z_runtime_pump_one()
 declare void @free(ptr)
 declare i64 @z_add(i64, i64)
@@ -1330,6 +1331,11 @@ pub fn generate(
         abi_message.clone(),
         "LLVM runtime ABI version mismatch".to_owned(),
     ));
+    for (position, (index, _)) in modules.iter().enumerate() {
+        out.push_str(&format!(
+            "define internal void @main_body_{position}(ptr %env) {{\nentry:\n  call void @run_module_{index}()\n  ret void\n}}\n\n"
+        ));
+    }
     out.push_str("define i32 @main() {\nentry:\n");
     out.push_str("  call void @z_runtime_init()\n");
     out.push_str("  %runtime_abi = call i32 @z_runtime_abi_version()\n");
@@ -1348,9 +1354,11 @@ pub fn generate(
         out.push_str("  call void @z_runtime_shutdown()\n");
     } else {
         out.push_str("  br label %module_run_0\n");
-        for (position, (index, _)) in modules.iter().enumerate() {
+        for (position, _) in modules.iter().enumerate() {
             out.push_str(&format!("module_run_{position}:\n"));
-            out.push_str(&format!("  call void @run_module_{index}()\n"));
+            out.push_str(&format!(
+                "  call void @z_run_main_body(ptr @main_body_{position})\n"
+            ));
             let terminated = format!("%runtime_terminated_{position}");
             out.push_str(&format!(
                 "  {} = call i32 @z_runtime_terminated_flag()\n",
@@ -3187,6 +3195,7 @@ impl<'a> Generator<'a> {
             )
         })?;
         self.register_imported_globals();
+        self.in_process = true;
         self.prepare_goto_labels(body.as_slice(), Vec::new())?;
         self.prepare_handlers(module.span, body.as_slice())?;
         let cleanup = self.cleanup_mark();
@@ -3316,7 +3325,7 @@ impl<'a> Generator<'a> {
         if module.handler.is_some() {
             self.handled(module.span, body.as_slice(), false)?;
         } else {
-            self.stmts_with_pump(body.as_slice())?;
+            self.stmts(body.as_slice())?;
         }
         if !self.terminated {
             self.cleanup_run(&cleanup);
@@ -4061,40 +4070,6 @@ impl<'a> Generator<'a> {
         if let Some((_, decl_mark)) = &begin_block {
             self.cleanup_run(decl_mark);
             self.scopes.pop();
-        }
-        Ok(())
-    }
-
-    fn stmts_with_pump(&mut self, stmts: &[Stmt]) -> Result<(), String> {
-        for (index, stmt) in stmts.iter().enumerate() {
-            let labelled = matches!(stmt, Stmt::Labelled { .. });
-            let was_terminated = self.terminated;
-            if was_terminated && !labelled {
-                continue;
-            }
-            if !was_terminated
-                && index > 0
-                && !matches!(
-                    stmt,
-                    Stmt::Delay { .. }
-                        | Stmt::DelayCase { .. }
-                        | Stmt::Timing { .. }
-                        | Stmt::Start { .. }
-                )
-            {
-                self.inst("call void @z_runtime_pump_one()");
-            }
-            let mark = if labelled {
-                None
-            } else {
-                Some(self.cleanup_mark())
-            };
-            self.stmt(stmt)?;
-            if !self.terminated {
-                if let Some(mark) = mark {
-                    self.cleanup_run(&mark);
-                }
-            }
         }
         Ok(())
     }
