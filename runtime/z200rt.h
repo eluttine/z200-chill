@@ -403,6 +403,24 @@ void z_write_record(
     int64_t low,
     int64_t high
 );
+int z_read_record_hex(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    void *out,
+    int64_t size
+);
+void z_write_record_hex(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const void *record,
+    int64_t size,
+    int64_t low,
+    int64_t high
+);
 const char *z_text_view(const ZText *text);
 const char **z_text_get_record(ZText *text);
 void z_text_set_record(ZText *text, const char **record);

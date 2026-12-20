@@ -632,6 +632,7 @@ struct AccessState {
     association_name: Option<String>,
     indexed: bool,
     index_range: Option<types::ArrayDimension>,
+    record: types::AccessRecord,
     position: i128,
     usage: i128,
     out_of_file: bool,
@@ -697,6 +698,11 @@ impl Var {
                 indexed: false,
                 index: None,
                 wide: false,
+                record: types::AccessRecord::Scalar(if wide {
+                    types::Scalar::WString
+                } else {
+                    types::Scalar::String
+                }),
             });
             let access = Rc::new(RefCell::new(Self::new(access_ty, Value::Access(None))));
             Self {
@@ -773,6 +779,7 @@ struct ReachBinding<'a> {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum ReachKind<'a> {
     Var(VarCell),
     Proc(ProcRef<'a>),
@@ -2284,7 +2291,7 @@ impl<'a> Interpreter<'a> {
                     None => WHERE_FIRST,
                 };
                 let cell = first_cell.clone();
-                let (indexed, index_range, is_text) = {
+                let (indexed, index_range, is_text, record) = {
                     let var = cell.borrow();
                     match var.ty {
                         Type::Access(access) => {
@@ -2298,9 +2305,14 @@ impl<'a> Interpreter<'a> {
                                     ))
                                 }
                             }
-                            (access.indexed, access.index, false)
+                            (access.indexed, access.index, false, access.record)
                         }
-                        Type::Text { indexed, index, .. } => {
+                        Type::Text {
+                            indexed,
+                            index,
+                            wide,
+                            ..
+                        } => {
                             if var.text.is_none() {
                                 return Err(Error::coded(
                                     "E0507",
@@ -2308,7 +2320,16 @@ impl<'a> Interpreter<'a> {
                                     "text location has no access state",
                                 ));
                             }
-                            (indexed, index, true)
+                            (
+                                indexed,
+                                index,
+                                true,
+                                types::AccessRecord::Scalar(if wide {
+                                    types::Scalar::WString
+                                } else {
+                                    types::Scalar::String
+                                }),
+                            )
                         }
                         _ => {
                             return Err(Error::coded(
@@ -2429,6 +2450,7 @@ impl<'a> Interpreter<'a> {
                     association_name: Some(second.to_owned()),
                     indexed,
                     index_range,
+                    record,
                     position,
                     usage,
                     out_of_file: false,
@@ -2544,7 +2566,7 @@ impl<'a> Interpreter<'a> {
             }
             AssociationOp::ReadRecord => {
                 let access = self.access_state(first, span)?;
-                let (association, indexed, range, current, usage, out_of_file) = {
+                let (association, indexed, range, current, usage, out_of_file, record_mode) = {
                     let access = access.borrow();
                     let Some(association) = access.association.clone() else {
                         return Err(Error::exception(
@@ -2560,6 +2582,7 @@ impl<'a> Interpreter<'a> {
                         access.position,
                         access.usage,
                         access.out_of_file,
+                        access.record,
                     )
                 };
                 if usage == USAGE_WRITEONLY {
@@ -2606,7 +2629,23 @@ impl<'a> Interpreter<'a> {
                 };
                 access.borrow_mut().out_of_file = false;
                 self.set_access_position(&access, position + 1);
-                let record = Value::String((*record).to_owned());
+                let record_ty = record_mode.to_type();
+                let record = if record_mode.is_line_string() {
+                    self.convert(Value::String((*record).to_owned()), record_ty, span)?
+                } else {
+                    let bytes = decode_hex_record(record, span)?;
+                    let expected = self.type_size(record_ty).ok_or_else(|| {
+                        Error::coded("E0500", span, "internal: unsupported record mode size")
+                    })? as usize;
+                    if bytes.len() != expected {
+                        return Err(Error::exception(
+                            "READFAIL",
+                            span,
+                            "READFAIL: record size does not match record mode",
+                        ));
+                    }
+                    self.decode_record_value(record_ty, &bytes, span)?
+                };
                 if let Some(target) = second {
                     self.assign_var(target, record, span)?;
                     Ok(Value::Undefined)
@@ -2619,16 +2658,8 @@ impl<'a> Interpreter<'a> {
                 let Some(value) = value else {
                     return Err(Error::coded("E0507", span, "WRITERECORD requires a value"));
                 };
-                let value = self.eval_ir(value)?;
-                let Value::String(record) = value else {
-                    return Err(Error::coded(
-                        "E0500",
-                        span,
-                        "WRITERECORD value must be CHARS",
-                    ));
-                };
                 let access = self.access_state(first, span)?;
-                let (association, indexed, range, current, usage) = {
+                let (association, indexed, range, current, usage, record_mode) = {
                     let access = access.borrow();
                     let Some(association) = access.association.clone() else {
                         return Err(Error::exception(
@@ -2643,7 +2674,30 @@ impl<'a> Interpreter<'a> {
                         access.index_range,
                         access.position,
                         access.usage,
+                        access.record,
                     )
+                };
+                let record_ty = record_mode.to_type();
+                let value = self.eval_ir(value)?;
+                let value = self.convert(value, record_ty, span)?;
+                let record = if record_mode.is_line_string() {
+                    match value {
+                        Value::String(record) => record,
+                        _ => {
+                            return Err(Error::coded(
+                                "E0500",
+                                span,
+                                "WRITERECORD value must be a character string",
+                            ))
+                        }
+                    }
+                } else {
+                    let size = self.type_size(record_ty).ok_or_else(|| {
+                        Error::coded("E0500", span, "internal: unsupported record mode size")
+                    })? as usize;
+                    let mut bytes = vec![0u8; size];
+                    self.encode_record_value(record_ty, &value, &mut bytes, 0, span)?;
+                    encode_hex_record(&bytes)
                 };
                 if usage == USAGE_READONLY {
                     return Err(Error::exception(
@@ -2691,6 +2745,229 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(Value::Undefined)
             }
+        }
+    }
+
+    fn encode_record_value(
+        &self,
+        ty: Type,
+        value: &Value,
+        out: &mut [u8],
+        offset: usize,
+        span: Span,
+    ) -> Result<(), Error> {
+        match ty {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => {
+                let Value::Int { value, .. } = value else {
+                    return Err(Error::coded("E0507", span, "expected integer record value"));
+                };
+                let value = i64::try_from(*value)
+                    .map_err(|_| Error::coded("E0502", span, "record integer overflow"))?;
+                out[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            Type::Float => {
+                let Value::Float(value) = value else {
+                    return Err(Error::coded("E0507", span, "expected FLOAT record value"));
+                };
+                out[offset..offset + 8].copy_from_slice(&value.to_bits().to_le_bytes());
+            }
+            Type::Bool => {
+                let Value::Bool(value) = value else {
+                    return Err(Error::coded("E0507", span, "expected BOOL record value"));
+                };
+                out[offset] = u8::from(*value);
+            }
+            Type::Char | Type::WChar => {
+                let Value::Char(value) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected character record value",
+                    ));
+                };
+                out[offset..offset + 4].copy_from_slice(&(*value as u32).to_le_bytes());
+            }
+            Type::Struct(id) => {
+                let Value::Struct(fields) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected structure record value",
+                    ));
+                };
+                let mut cursor = offset;
+                for field in &self.modes.get(id).fields {
+                    let align = self.type_align(field.ty).unwrap_or(1) as usize;
+                    cursor = cursor.div_ceil(align) * align;
+                    let field_value = fields
+                        .iter()
+                        .find(|(name, _)| name == &field.name)
+                        .map(|(_, value)| value)
+                        .ok_or_else(|| {
+                            Error::coded(
+                                "E0507",
+                                span,
+                                format!("missing field `{}` in record value", field.name),
+                            )
+                        })?;
+                    self.encode_record_value(field.ty, field_value, out, cursor, span)?;
+                    cursor += self.type_size(field.ty).unwrap_or(0) as usize;
+                }
+            }
+            Type::Array(array) => {
+                let Value::Array { values, .. } = value else {
+                    return Err(Error::coded("E0507", span, "expected array record value"));
+                };
+                let element_ty = array.element.ty();
+                let element_size = self.type_size(element_ty).unwrap_or(0) as usize;
+                for (index, item) in values.iter().enumerate() {
+                    self.encode_record_value(
+                        element_ty,
+                        item,
+                        out,
+                        offset + index * element_size,
+                        span,
+                    )?;
+                }
+            }
+            Type::MultiArray(array) => {
+                let Value::Array { values, .. } = value else {
+                    return Err(Error::coded("E0507", span, "expected array record value"));
+                };
+                let element_ty = array.element.ty();
+                let element_size = self.type_size(element_ty).unwrap_or(0) as usize;
+                for (index, item) in values.iter().enumerate() {
+                    self.encode_record_value(
+                        element_ty,
+                        item,
+                        out,
+                        offset + index * element_size,
+                        span,
+                    )?;
+                }
+            }
+            other => {
+                return Err(Error::coded(
+                    "E0507",
+                    span,
+                    format!("unsupported record mode {}", other.describe()),
+                ))
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_record_value(&self, ty: Type, bytes: &[u8], span: Span) -> Result<Value, Error> {
+        self.decode_record_value_at(ty, bytes, 0, span)
+    }
+
+    fn decode_record_value_at(
+        &self,
+        ty: Type,
+        bytes: &[u8],
+        offset: usize,
+        span: Span,
+    ) -> Result<Value, Error> {
+        match ty {
+            Type::Int(kind) => Ok(Value::Int {
+                value: i64::from_le_bytes(
+                    bytes[offset..offset + 8]
+                        .try_into()
+                        .map_err(|_| Error::coded("E0507", span, "truncated integer record"))?,
+                ) as i128,
+                kind: Some(kind),
+            }),
+            Type::IntLiteral => Ok(Value::Int {
+                value: i64::from_le_bytes(
+                    bytes[offset..offset + 8]
+                        .try_into()
+                        .map_err(|_| Error::coded("E0507", span, "truncated integer record"))?,
+                ) as i128,
+                kind: None,
+            }),
+            Type::Range { .. } => Ok(Value::Int {
+                value: i64::from_le_bytes(
+                    bytes[offset..offset + 8]
+                        .try_into()
+                        .map_err(|_| Error::coded("E0507", span, "truncated integer record"))?,
+                ) as i128,
+                kind: None,
+            }),
+            Type::Float => Ok(Value::Float(f64::from_bits(u64::from_le_bytes(
+                bytes[offset..offset + 8]
+                    .try_into()
+                    .map_err(|_| Error::coded("E0507", span, "truncated FLOAT record"))?,
+            )))),
+            Type::Bool => Ok(Value::Bool(bytes[offset] != 0)),
+            Type::Char => Ok(Value::Char(
+                char::from_u32(u32::from_le_bytes(
+                    bytes[offset..offset + 4]
+                        .try_into()
+                        .map_err(|_| Error::coded("E0507", span, "truncated CHAR record"))?,
+                ))
+                .unwrap_or('\0'),
+            )),
+            Type::WChar => Ok(Value::Char(
+                char::from_u32(u32::from_le_bytes(
+                    bytes[offset..offset + 4]
+                        .try_into()
+                        .map_err(|_| Error::coded("E0507", span, "truncated WCHAR record"))?,
+                ))
+                .unwrap_or('\0'),
+            )),
+            Type::Struct(id) => {
+                let mut fields = Vec::new();
+                let mut cursor = offset;
+                for field in &self.modes.get(id).fields {
+                    let align = self.type_align(field.ty).unwrap_or(1) as usize;
+                    cursor = cursor.div_ceil(align) * align;
+                    let value = self.decode_record_value_at(field.ty, bytes, cursor, span)?;
+                    fields.push((field.name.clone(), value));
+                    cursor += self.type_size(field.ty).unwrap_or(0) as usize;
+                }
+                Ok(Value::Struct(fields))
+            }
+            Type::Array(array) => {
+                let element_ty = array.element.ty();
+                let element_size = self.type_size(element_ty).unwrap_or(0) as usize;
+                let count = (array.high - array.low + 1).max(0) as usize;
+                let mut values = Vec::with_capacity(count);
+                for index in 0..count {
+                    values.push(self.decode_record_value_at(
+                        element_ty,
+                        bytes,
+                        offset + index * element_size,
+                        span,
+                    )?);
+                }
+                Ok(Value::Array {
+                    low: array.low,
+                    values,
+                })
+            }
+            Type::MultiArray(array) => {
+                let element_ty = array.element.ty();
+                let element_size = self.type_size(element_ty).unwrap_or(0) as usize;
+                let count = array.total_len().max(0) as usize;
+                let mut values = Vec::with_capacity(count);
+                for index in 0..count {
+                    values.push(self.decode_record_value_at(
+                        element_ty,
+                        bytes,
+                        offset + index * element_size,
+                        span,
+                    )?);
+                }
+                Ok(Value::Array {
+                    low: array.dimensions()[0].low,
+                    values,
+                })
+            }
+            other => Err(Error::coded(
+                "E0507",
+                span,
+                format!("unsupported record mode {}", other.describe()),
+            )),
         }
     }
 
@@ -5007,6 +5284,33 @@ impl<'a> Interpreter<'a> {
             return Ok(Type::PowerSet(crate::types::PowerSetType { member }));
         }
         if mode.access && mode.arrays.is_empty() {
+            let record_ref = mode
+                .buffer_element
+                .as_deref()
+                .ok_or_else(|| Error::coded("E0400", mode.span, "ACCESS requires a record mode"))?;
+            let record_ty = self.resolve_mode(record_ref)?;
+            let record = crate::types::AccessRecord::from_type(record_ty).ok_or_else(|| {
+                Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "ACCESS record mode is not supported: {}",
+                        record_ty.describe()
+                    ),
+                )
+            })?;
+            if !record.is_line_string()
+                && !crate::modes::access_record_byte_copyable(record, &self.modes)
+            {
+                return Err(Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "ACCESS record mode contains unsupported fields: {}",
+                        record_ty.describe()
+                    ),
+                ));
+            }
             return Ok(Type::Access(crate::types::AccessType {
                 indexed: mode.access_indexed,
                 index: mode
@@ -5015,7 +5319,8 @@ impl<'a> Interpreter<'a> {
                         low: bounds.low,
                         high: bounds.high,
                     }),
-                wide: mode.access_wide,
+                wide: record.wide(),
+                record,
             }));
         }
         if !mode.arrays.is_empty() {
@@ -7079,6 +7384,47 @@ fn write_line_at(path: &str, index: usize, record: &str) -> std::io::Result<()> 
     let mut text = lines.join("\n");
     text.push('\n');
     std::fs::write(path, text)
+}
+
+fn encode_hex_record(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_hex_record(line: &str, span: Span) -> Result<Vec<u8>, Error> {
+    let bytes = line.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return Err(Error::exception(
+            "READFAIL",
+            span,
+            "READFAIL: malformed binary record",
+        ));
+    }
+    let nibble = |byte: u8| -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for pair in pairs {
+        let high = nibble(pair[0]).ok_or_else(|| {
+            Error::exception("READFAIL", span, "READFAIL: malformed binary record")
+        })?;
+        let low = nibble(pair[1]).ok_or_else(|| {
+            Error::exception("READFAIL", span, "READFAIL: malformed binary record")
+        })?;
+        out.push((high << 4) | low);
+    }
+    Ok(out)
 }
 
 fn truncate_lines(path: &str, keep: usize) -> std::io::Result<()> {

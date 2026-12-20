@@ -11,14 +11,16 @@ and connection semantics.
 - `ASSOCIATION` stores an implementation-defined host-file path plus explicit
   `existing`, `readable`, `writeable`, `indexable`, `sequencible`, and
   `variable` attributes.
-- `ACCESS CHARS` / `ACCESS WCHARS` describe line-record access.
+- `ACCESS CHARS` / `ACCESS WCHARS` describe line-record access; generalized
+  scalar/structure/array record modes are also supported.
 - `CONNECT`/`DISCONNECT`, usage and position controls are implemented.
 - `CONNECT` enforces association attributes, usage directions, indexable vs
   sequencible connections, the sequential `READWRITE` restriction, and
   implicit disconnection of a previously connected access location.
 - Sequential `WRITEONLY` connections truncate records at the connection point.
 - Sequential and indexed reads/writes are supported.
-- `READRECORD`/`WRITERECORD` use line-based records.
+- `READRECORD`/`WRITERECORD` use line-based storage, including hexadecimal
+  records for generalized binary record modes.
 - Text locations have access sub-locations and can connect to the same model.
 - `DISSOCIATE` implicitly disconnects connected access locations.
 - `MODIFY` accepts impl-defined parameters: `USAGE` values (`READONLY`,
@@ -27,13 +29,24 @@ and connection semantics.
   `"SEQUENCIBLE"`, and `"VARIABLE"` update the named boolean attributes.
   Unknown parameters raise `MODIFYFAIL`.
 
+## Generalized record modes
+
+`ACCESS` supports record modes beyond narrow/wide character lines:
+scalar integers/ranges, `FLOAT`, `BOOL`, `CHAR`/`WCHAR`, fixed structures
+composed of these scalar modes, and fixed arrays/multidimensional arrays of
+those elements. Binary records are stored as hexadecimal line records so the
+same sequential/indexed transfer, positioning, and attribute rules apply.
+String record modes (`CHARS`, `WCHARS`, bounded/varying forms) remain
+line-text records.
+
 ## Remaining non-goals
 
 The model still does not claim:
 
 - arbitrary host file systems or devices,
 - random access outside indexed `ACCESS` modes,
-- generalized record modes beyond narrow/wide character line records,
+- composite record modes containing pointer-backed fields (strings, references,
+  associations, access, text, or moreta values),
 - a stable cross-version runtime file-format contract.
 
 ## Rationale
@@ -53,10 +66,12 @@ Current coverage includes:
 - text access sub-locations,
 - usage and position controls,
 - permission-sensitive readable/writeable behaviour,
-- text/access diagnostics.
+- text/access diagnostics,
+- generalized scalar/range, structure, array, multidimensional-array, and
+  wide-character record modes.
 
 ## Future extension
 
-Future file-model work beyond the line-record model should add generalized
-record modes and an explicit record codec while preserving interpreter/LLVM
-parity and the existing line-record fixtures.
+Future file-model work beyond the documented record model should add richer
+host-file/device support and pointer-backed composite records while preserving
+interpreter/LLVM parity and the existing fixtures.

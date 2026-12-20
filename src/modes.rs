@@ -562,3 +562,76 @@ pub fn layout_struct_size(
     let total = offset.div_ceil(max_align) * max_align;
     Some((total, max_align))
 }
+
+pub fn access_record_byte_copyable(record: crate::types::AccessRecord, modes: &ModeTable) -> bool {
+    match record {
+        crate::types::AccessRecord::Scalar(scalar) => matches!(
+            scalar,
+            crate::types::Scalar::Int(_)
+                | crate::types::Scalar::Float
+                | crate::types::Scalar::Bool
+                | crate::types::Scalar::Char
+                | crate::types::Scalar::WChar
+        ),
+        crate::types::AccessRecord::Range { .. } => true,
+        crate::types::AccessRecord::Struct(id) => {
+            let mut visiting = HashSet::new();
+            byte_copyable_struct(id, modes, &mut visiting)
+        }
+        crate::types::AccessRecord::Array { element, .. }
+        | crate::types::AccessRecord::MultiArray { element, .. } => {
+            access_record_element_byte_copyable(element, modes)
+        }
+    }
+}
+
+fn access_record_element_byte_copyable(
+    element: crate::types::AccessRecordElement,
+    modes: &ModeTable,
+) -> bool {
+    match element {
+        crate::types::AccessRecordElement::Scalar(scalar) => matches!(
+            scalar,
+            crate::types::Scalar::Int(_)
+                | crate::types::Scalar::Float
+                | crate::types::Scalar::Bool
+                | crate::types::Scalar::Char
+                | crate::types::Scalar::WChar
+        ),
+        crate::types::AccessRecordElement::Range { .. } => true,
+        crate::types::AccessRecordElement::Struct(id) => {
+            let mut visiting = HashSet::new();
+            byte_copyable_struct(id, modes, &mut visiting)
+        }
+    }
+}
+
+fn byte_copyable_struct(id: ModeId, modes: &ModeTable, visiting: &mut HashSet<ModeId>) -> bool {
+    if !visiting.insert(id) {
+        return false;
+    }
+    let mode = modes.get(id);
+    let result = mode.variant.is_none()
+        && mode
+            .fields
+            .iter()
+            .all(|field| byte_copyable_type(field.ty, modes, visiting));
+    visiting.remove(&id);
+    result
+}
+
+fn byte_copyable_type(ty: Type, modes: &ModeTable, visiting: &mut HashSet<ModeId>) -> bool {
+    match ty {
+        Type::Int(_)
+        | Type::IntLiteral
+        | Type::Range { .. }
+        | Type::Float
+        | Type::Bool
+        | Type::Char
+        | Type::WChar => true,
+        Type::Struct(id) => byte_copyable_struct(id, modes, visiting),
+        Type::Array(array) => byte_copyable_type(array.element.ty(), modes, visiting),
+        Type::MultiArray(array) => byte_copyable_type(array.element.ty(), modes, visiting),
+        _ => false,
+    }
+}

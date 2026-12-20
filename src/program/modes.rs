@@ -1102,6 +1102,8 @@ pub(crate) fn resolve_mode_with(
                 mode.span,
                 "POWERSET member mode must be a scalar mode",
             )
+        } else if mode.access {
+            Error::new(mode.span, "ACCESS record mode is not supported")
         } else {
             Error::new(
                 mode.span,

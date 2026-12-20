@@ -112,8 +112,8 @@ subset, not that it is standards-complete.
 | --- | --- | --- | --- | --- | --- | --- |
 | 7.1 | I/O reference model | 🟡 | ✅ | ✅ | 🟡 | Explicit line-record host-file model with attribute checks, connection ownership, implicit disconnection, and truncation; see [association-file-design.md](association-file-design.md) |
 | 7.2 | Association values | 🟡 | ✅ | ✅ | 🟡 | Explicit readable/writeable/indexable/sequencible/variable attributes and `MODIFY` mutation; arbitrary record/file models remain out of scope |
-| 7.3 | Access values | 🟡 | ✅ | ✅ | 🟡 | Connection tokens, usage/outoffile attributes, sequential/indexed line records |
-| 7.4 | Built-in routines for I/O | 🟡 | ✅ | ✅ | 🟡 | `READTEXT`, `WRITETEXT`, index helpers, association attributes and modification; generalized record modes remain out of scope |
+| 7.3 | Access values | 🟡 | ✅ | ✅ | 🟡 | Connection tokens, usage/outoffile attributes, sequential/indexed line records, and generalized scalar/struct/array record modes; pointer-backed composite records remain out of scope |
+| 7.4 | Built-in routines for I/O | 🟡 | ✅ | ✅ | 🟡 | `READTEXT`, `WRITETEXT`, `READRECORD`/`WRITERECORD`, index helpers, association attributes and modification; pointer-backed composite record modes remain out of scope |
 | 7.5 | Text input output | 🟡 | ✅ | ✅ | 🟡 | Phased model in [text.md](text.md) |
 
 ## 8. Exception handling

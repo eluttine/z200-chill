@@ -1,0 +1,3 @@
+M: MODULE
+  DCL file ACCESS BOOLS;
+END M;

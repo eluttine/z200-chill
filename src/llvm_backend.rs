@@ -182,6 +182,8 @@ declare void @z_connect_access_ex(ptr, ptr, i32, i32, i32, i32, i64, i64, i64, i
 declare void @z_disconnect_access(ptr)
 declare ptr @z_read_record(ptr, i32, i64, i64, i64)
 declare void @z_write_record(ptr, i32, i64, ptr, i64, i64)
+declare i32 @z_read_record_hex(ptr, i32, i64, i64, i64, ptr, i64)
+declare void @z_write_record_hex(ptr, i32, i64, ptr, i64, i64, i64)
 declare void @z_connect_text_ex(ptr, ptr, i32, i32, i32, i32, i64, i64, i64, i32)
 declare void @z_disconnect_text(ptr)
 declare i64 @z_text_usage(ptr)
@@ -939,6 +941,13 @@ pub fn generate(
                             expr.as_ref(),
                             ir::Expr::AddressOf { target, .. }
                                 if assign_target_name(target) == Some(var.name.as_str())
+                        ) || matches!(
+                            expr.as_ref(),
+                            ir::Expr::Association {
+                                op: crate::builtins::AssociationOp::ReadRecord,
+                                second: Some(target),
+                                ..
+                            } if target == &var.name
                         )
                     })
                 {
@@ -979,11 +988,23 @@ pub fn generate(
                 if referenced {
                     continue;
                 }
-                let assigned = lowered
+                let mut assigned = lowered
                     .bodies
                     .values()
                     .flat_map(|body| stmts_assigned_paths(body.as_slice(), &var.name))
                     .collect::<Vec<_>>();
+                if lowered.exprs.values().any(|expr| {
+                    matches!(
+                        expr.as_ref(),
+                        ir::Expr::Association {
+                            op: crate::builtins::AssociationOp::ReadRecord,
+                            second: Some(target),
+                            ..
+                        } if target == &var.name
+                    )
+                }) {
+                    assigned.push(Vec::new());
+                }
                 let mut leaves = Vec::new();
                 collect_struct_leaf_paths(id, modes, Vec::new(), &mut leaves);
                 for path in leaves {
@@ -9156,6 +9177,7 @@ impl<'a> Generator<'a> {
                 indexed: access.indexed,
                 low: access.index.map(|index| index.low).unwrap_or(0),
                 high: access.index.map(|index| index.high).unwrap_or(0),
+                record: access.record,
             }),
             Type::Ref(RefTarget::Association) => Some(LlvmType::Association),
             Type::Ref(RefTarget::Moreta(id)) => Some(LlvmType::Moreta(*id)),

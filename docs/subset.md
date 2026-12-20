@@ -601,7 +601,9 @@ characters. Bare `CHARS` remains an unbounded varying string mode.
   `CHARS` modes. Narrow and wide strings are distinct modes and are not implicitly
   assignable to one another.
 - `ACCESS`/association record paths support narrow `CHARS` and wide `WCHARS`
-  line-record modes; other record modes remain unimplemented.
+  line-record modes plus generalized scalar/range, `FLOAT`, `BOOL`,
+  `CHAR`/`WCHAR`, fixed-structure, and fixed array/multidimensional-array record
+  modes. String arrays and pointer-backed composite records remain unsupported.
 - `TEXT(n)` and `WTEXT(n)` are text location modes. Their text record is represented
   as a varying `CHARS(n)` / `WCHARS(n)` value, initialized to the empty string.
 - `TEXT(n)`/`WTEXT(n)` accept the optional index-mode and `DYNAMIC` surface syntax.
@@ -664,10 +666,10 @@ characters. Bare `CHARS` remains an unbounded varying string mode.
 
 ### 5.8 Associations and access modes (simplified)
 
-`ASSOCIATION` is an opaque association-mode location. `ACCESS CHARS` and
-`ACCESS WCHARS` are access-mode locations for narrow/wide character-string line
-records. The current
-implementation is an intentional simplification of Z.200 file handling:
+`ASSOCIATION` is an opaque association-mode location. `ACCESS` modes support
+narrow/wide character-string line records as well as generalized scalar,
+fixed-structure, and array record modes. The current implementation is a
+documented line-oriented file model:
 
 - `ASSOCIATE(association, "path")` attaches an implementation-defined host-file path.
 - `ISASSOCIATED(association)` reports whether an association is present.
@@ -699,10 +701,16 @@ implementation is an intentional simplification of Z.200 file handling:
 - `DISCONNECT(transfer)` clears the connection.
 - `WRITERECORD(access, text)` appends one line-based record in the access record
   mode (`CHARS` or `WCHARS`).
-- `READRECORD(access)` returns the next line; `READRECORD(access, target)` stores it in
-  a `CHARS` location.
+- `READRECORD(access)` returns the next record; `READRECORD(access, target)` stores
+  it in a location of the access record mode.
 - Indexed access also supports `READRECORD(access, index [, target])` and
-  `WRITERECORD(access, index, text)`. Indexed writes replace the selected line.
+  `WRITERECORD(access, index, value)`. Indexed writes replace the selected
+  record.
+- Generalized record modes (`ACCESS INT`, `ACCESS Point`,
+  `ACCESS ARRAY(...)`) transfer values in a deterministic binary encoding
+  stored as hexadecimal records; scalar/range, `FLOAT`, `BOOL`, `CHAR`/`WCHAR`,
+  fixed structures, and fixed arrays of those elements are supported. Composite
+  records containing pointer-backed fields remain unsupported.
 - Out-of-range indexed transfers raise `RANGEFAIL`.
 - Reading past the end sets `OUTOFFILE` to `TRUE`; a further sequential read raises
   `READFAIL`.

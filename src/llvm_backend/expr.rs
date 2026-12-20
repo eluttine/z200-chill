@@ -1032,12 +1032,27 @@ impl<'a> Generator<'a> {
                 use crate::builtins::AssociationOp;
                 let (target, target_ty) = self.association_target(first, first_ref)?;
                 let wants_text = matches!(target_ty, LlvmType::Text { .. });
-                let (low, high, indexed) = match target_ty {
-                    LlvmType::Access { low, high, indexed } => (low, high, indexed),
+                let (low, high, indexed, record) = match target_ty {
+                    LlvmType::Access {
+                        low,
+                        high,
+                        indexed,
+                        record,
+                    } => (low, high, indexed, record),
                     LlvmType::Text {
                         low, high, indexed, ..
-                    } => (low, high, indexed),
-                    _ => (0, 0, false),
+                    } => (
+                        low,
+                        high,
+                        indexed,
+                        crate::types::AccessRecord::Scalar(crate::types::Scalar::String),
+                    ),
+                    _ => (
+                        0,
+                        0,
+                        false,
+                        crate::types::AccessRecord::Scalar(crate::types::Scalar::String),
+                    ),
                 };
                 let index_value = if let Some(index) = index {
                     let value = self.expr(index)?;
@@ -1200,25 +1215,133 @@ impl<'a> Generator<'a> {
                         self.inst(&format!("call void @{}(ptr {})", function, target));
                     }
                     AssociationOp::ReadRecord => {
-                        let result = self.temp("record");
-                        self.inst(&format!(
-                            "{} = call ptr @z_read_record(ptr {}, i32 {}, i64 {}, i64 {}, i64 {})",
-                            result, target, has_index, index_value, low, high
-                        ));
-                        if let Some(destination) = second {
-                            let destination = self.location(destination)?;
-                            self.string_assign(&destination.symbol, &result);
+                        if record.is_line_string() {
+                            let result = self.temp("record");
+                            self.inst(&format!(
+                                "{} = call ptr @z_read_record(ptr {}, i32 {}, i64 {}, i64 {}, i64 {})",
+                                result, target, has_index, index_value, low, high
+                            ));
+                            if let Some(destination) = second {
+                                self.mark_defined_name(destination);
+                                let destination = self.location(destination)?;
+                                self.string_assign(&destination.symbol, &result);
+                            } else {
+                                return Ok(Value {
+                                    repr: result,
+                                    ty: LlvmType::Ptr,
+                                });
+                            }
+                        } else {
+                            let record_ty = record.to_type();
+                            let llvm_ty = llvm_type(&record_ty, self.modes)?;
+                            let size = crate::modes::layout_type_size(record_ty, self.modes)
+                                .ok_or_else(|| {
+                                    "llvm backend: unsupported record mode size".to_owned()
+                                })?;
+                            let buffer = self.temp("record_buffer");
+                            self.inst(&format!("{} = alloca [{} x i8], align 8", buffer, size));
+                            self.inst(&format!(
+                                "store [{} x i8] zeroinitializer, ptr {}",
+                                size, buffer
+                            ));
+                            let read = self.temp("record_read");
+                            self.inst(&format!(
+                                "{} = call i32 @z_read_record_hex(ptr {}, i32 {}, i64 {}, i64 {}, i64 {}, ptr {}, i64 {})",
+                                read, target, has_index, index_value, low, high, buffer, size
+                            ));
+                            let loaded = self.temp("record_value");
+                            self.inst(&format!(
+                                "{} = load {}, ptr {}",
+                                loaded,
+                                llvm_ty.text(),
+                                buffer
+                            ));
+                            if let Some(destination) = second {
+                                self.mark_defined_name(destination);
+                                let destination = self.location(destination)?;
+                                let value = Value {
+                                    repr: loaded,
+                                    ty: llvm_ty,
+                                };
+                                let value = if destination.ty == llvm_ty {
+                                    value
+                                } else {
+                                    self.convert(value, destination.ty)?
+                                };
+                                match destination.ty {
+                                    LlvmType::Ptr | LlvmType::Bits => {
+                                        self.string_assign(&destination.symbol, &value.repr);
+                                    }
+                                    LlvmType::PowerSet => {
+                                        self.ps_assign(&destination.symbol, &value)?;
+                                    }
+                                    _ => {
+                                        self.inst(&format!(
+                                            "store {} {}, ptr {}",
+                                            destination.ty.text(),
+                                            value.repr,
+                                            destination.symbol
+                                        ));
+                                    }
+                                }
+                            } else if llvm_ty.is_array() {
+                                let temp = self.temp("record_array_value");
+                                self.inst(&format!("{} = alloca {}", temp, llvm_ty.text()));
+                                self.inst(&format!(
+                                    "store {} {}, ptr {}",
+                                    llvm_ty.text(),
+                                    loaded,
+                                    temp
+                                ));
+                                return Ok(Value {
+                                    repr: temp,
+                                    ty: llvm_ty,
+                                });
+                            } else {
+                                return Ok(Value {
+                                    repr: loaded,
+                                    ty: llvm_ty,
+                                });
+                            }
                         }
                     }
                     AssociationOp::WriteRecord => {
-                        let record = value.as_ref().ok_or_else(|| {
+                        let record_expr = value.as_ref().ok_or_else(|| {
                             "llvm backend: WRITERECORD requires a record".to_owned()
                         })?;
-                        let record = self.expr(record)?;
-                        self.inst(&format!(
-                            "call void @z_write_record(ptr {}, i32 {}, i64 {}, ptr {}, i64 {}, i64 {})",
-                            target, has_index, index_value, record.repr, low, high
-                        ));
+                        if record.is_line_string() {
+                            let record = self.expr(record_expr)?;
+                            self.inst(&format!(
+                                "call void @z_write_record(ptr {}, i32 {}, i64 {}, ptr {}, i64 {}, i64 {})",
+                                target, has_index, index_value, record.repr, low, high
+                            ));
+                        } else {
+                            let record_ty = record.to_type();
+                            let llvm_ty = llvm_type(&record_ty, self.modes)?;
+                            let size = crate::modes::layout_type_size(record_ty, self.modes)
+                                .ok_or_else(|| {
+                                    "llvm backend: unsupported record mode size".to_owned()
+                                })?;
+                            let value = self.expr(record_expr)?;
+                            let value = self.convert(value, llvm_ty)?;
+                            let slot = if llvm_ty.is_array() {
+                                value.repr
+                            } else {
+                                let slot = self.temp("record_slot");
+                                self.inst(&format!("{} = alloca {}", slot, llvm_ty.text()));
+                                self.inst(&format!(
+                                    "store {} {}, ptr {}",
+                                    llvm_ty.text(),
+                                    value.repr,
+                                    slot
+                                ));
+                                slot
+                            };
+                            self.inst(&format!(
+                                "call void @z_write_record_hex(ptr {}, i32 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {})",
+                                target, has_index, index_value, slot, size, low, high
+                            ));
+                        }
                     }
                     AssociationOp::Modify => {
                         let mut invalid = false;

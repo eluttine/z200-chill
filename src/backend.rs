@@ -3795,6 +3795,7 @@ impl Generator<'_> {
                 indexed,
                 index: indexed.then_some(types::ArrayDimension { low, high }),
                 wide: false,
+                record: types::AccessRecord::Scalar(types::Scalar::String),
             }),
             ScalarKind::Text {
                 length,
@@ -5057,6 +5058,17 @@ fn array_size_expression(kind: Kind) -> Result<String, String> {
     Ok(format!("((size_t){total} * sizeof({}))", element.c_type()))
 }
 
+fn access_scalar_kind(access: types::AccessType) -> Result<ScalarKind, String> {
+    if !access.record.is_line_string() {
+        return Err("native backend: generalized ACCESS record modes are not supported".to_owned());
+    }
+    Ok(ScalarKind::Access {
+        indexed: access.indexed,
+        low: access.index.as_ref().map(|index| index.low).unwrap_or(0),
+        high: access.index.as_ref().map(|index| index.high).unwrap_or(0),
+    })
+}
+
 fn array_scalar_kind(ty: Type) -> Result<ScalarKind, String> {
     match ty {
         Type::Int(kind) => Ok(ScalarKind::Int(kind)),
@@ -5070,11 +5082,7 @@ fn array_scalar_kind(ty: Type) -> Result<ScalarKind, String> {
         Type::Struct(id) => Ok(ScalarKind::Struct(id)),
         Type::PowerSet(set) => Ok(ScalarKind::PowerSet(set.member)),
         Type::Association => Ok(ScalarKind::Association),
-        Type::Access(access) => Ok(ScalarKind::Access {
-            indexed: access.indexed,
-            low: access.index.as_ref().map(|index| index.low).unwrap_or(0),
-            high: access.index.as_ref().map(|index| index.high).unwrap_or(0),
-        }),
+        Type::Access(access) => access_scalar_kind(access),
         Type::Text {
             length,
             wide: false,
@@ -5118,11 +5126,7 @@ fn scalar_ref_target(target: types::RefTarget) -> Result<ScalarKind, String> {
         RefTarget::Struct(id) => Ok(ScalarKind::Struct(id)),
         RefTarget::PowerSet(set) => Ok(ScalarKind::PowerSet(set.member)),
         RefTarget::Association => Ok(ScalarKind::Association),
-        RefTarget::Access(access) => Ok(ScalarKind::Access {
-            indexed: access.indexed,
-            low: access.index.as_ref().map(|index| index.low).unwrap_or(0),
-            high: access.index.as_ref().map(|index| index.high).unwrap_or(0),
-        }),
+        RefTarget::Access(access) => access_scalar_kind(access),
         RefTarget::Char | RefTarget::WChar => Ok(ScalarKind::Char),
         RefTarget::String
         | RefTarget::BoundedString { .. }
@@ -5146,11 +5150,14 @@ fn kind_from_type(ty: Type) -> Result<Kind, String> {
         Type::Struct(id) => Ok(Kind::Struct(id)),
         Type::PowerSet(set) => Ok(Kind::PowerSet(set.member)),
         Type::Association => Ok(Kind::Association),
-        Type::Access(access) => Ok(Kind::Access {
-            indexed: access.indexed,
-            low: access.index.as_ref().map(|index| index.low).unwrap_or(0),
-            high: access.index.as_ref().map(|index| index.high).unwrap_or(0),
-        }),
+        Type::Access(access) => {
+            access_scalar_kind(access)?;
+            Ok(Kind::Access {
+                indexed: access.indexed,
+                low: access.index.as_ref().map(|index| index.low).unwrap_or(0),
+                high: access.index.as_ref().map(|index| index.high).unwrap_or(0),
+            })
+        }
         Type::Text {
             length,
             wide: false,
@@ -5180,11 +5187,7 @@ fn kind_from_type(ty: Type) -> Result<Kind, String> {
                 Type::Struct(id) => ScalarKind::Struct(id),
                 Type::PowerSet(set) => ScalarKind::PowerSet(set.member),
                 Type::Association => ScalarKind::Association,
-                Type::Access(access) => ScalarKind::Access {
-                    indexed: access.indexed,
-                    low: access.index.as_ref().map(|index| index.low).unwrap_or(0),
-                    high: access.index.as_ref().map(|index| index.high).unwrap_or(0),
-                },
+                Type::Access(access) => access_scalar_kind(access)?,
                 Type::Text {
                     length,
                     wide: false,
@@ -5267,11 +5270,7 @@ fn kind_from_type(ty: Type) -> Result<Kind, String> {
                 Type::Struct(id) => ScalarKind::Struct(id),
                 Type::PowerSet(set) => ScalarKind::PowerSet(set.member),
                 Type::Association => ScalarKind::Association,
-                Type::Access(access) => ScalarKind::Access {
-                    indexed: access.indexed,
-                    low: access.index.as_ref().map(|index| index.low).unwrap_or(0),
-                    high: access.index.as_ref().map(|index| index.high).unwrap_or(0),
-                },
+                Type::Access(access) => access_scalar_kind(access)?,
                 Type::Text {
                     length,
                     wide: false,

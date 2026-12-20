@@ -2933,6 +2933,68 @@ void z_write_record(
     }
 }
 
+static int z_hex_nibble(char value) {
+    if (value >= '0' && value <= '9') { return value - '0'; }
+    if (value >= 'a' && value <= 'f') { return value - 'a' + 10; }
+    if (value >= 'A' && value <= 'F') { return value - 'A' + 10; }
+    return -1;
+}
+
+int z_read_record_hex(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    void *out,
+    int64_t size
+) {
+    const char *line = z_read_record(access, has_index, index, low, high);
+    size_t length = strlen(line);
+    if (length == 0) {
+        if (size > 0) { memset(out, 0, (size_t)size); }
+        z_rc_release((void *)line);
+        return 0;
+    }
+    if ((int64_t)length != size * 2) {
+        z_rc_release((void *)line);
+        z_fail("READFAIL", "record size does not match record mode");
+    }
+    unsigned char *bytes = (unsigned char *)out;
+    for (int64_t index = 0; index < size; index++) {
+        int high_nibble = z_hex_nibble(line[index * 2]);
+        int low_nibble = z_hex_nibble(line[index * 2 + 1]);
+        if (high_nibble < 0 || low_nibble < 0) {
+            z_rc_release((void *)line);
+            z_fail("READFAIL", "malformed binary record");
+        }
+        bytes[index] = (unsigned char)((high_nibble << 4) | low_nibble);
+    }
+    z_rc_release((void *)line);
+    return 1;
+}
+
+void z_write_record_hex(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const void *record,
+    int64_t size,
+    int64_t low,
+    int64_t high
+) {
+    static const char digits[] = "0123456789abcdef";
+    const unsigned char *bytes = (const unsigned char *)record;
+    char *line = (char *)z_rc_alloc((size_t)size * 2 + 1);
+    for (int64_t position = 0; position < size; position++) {
+        line[position * 2] = digits[(bytes[position] >> 4) & 0x0f];
+        line[position * 2 + 1] = digits[bytes[position] & 0x0f];
+    }
+    line[size * 2] = '\0';
+    z_write_record(access, has_index, index, line, low, high);
+    z_rc_release((void *)line);
+}
+
 /* --- Text locations --------------------------------------------------- */
 const char *z_text_view(const ZText *text) {
     const char *record = text->record_alias != NULL

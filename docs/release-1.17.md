@@ -6,6 +6,8 @@ Release focus: **LLVM action completeness**.
 
 ## Completed
 
+- Generalized association/access record modes (scalar/range, FLOAT, BOOL,
+  CHAR/WCHAR, fixed structures, fixed arrays) in interpreter and LLVM.
 - Main module body as a cooperative scheduler coroutine in interpreter and
   LLVM runtime.
 - Full variant structure tuple semantics (positional/labelled tagged and
@@ -30,5 +32,4 @@ Release focus: **LLVM action completeness**.
 
 ## Accumulating
 
-- Generalized record modes beyond line records.
 - Moreta visibility and scheduler guarantees.

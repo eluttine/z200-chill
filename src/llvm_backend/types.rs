@@ -109,6 +109,7 @@ pub(super) enum LlvmType {
         indexed: bool,
         low: i128,
         high: i128,
+        record: crate::types::AccessRecord,
     },
     Moreta(crate::types::MoretaId),
     Bits,

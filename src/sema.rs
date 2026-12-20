@@ -2117,6 +2117,33 @@ impl Checker {
             return Ok(Type::PowerSet(crate::types::PowerSetType { member }));
         }
         if mode.access {
+            let record_ref = mode
+                .buffer_element
+                .as_deref()
+                .ok_or_else(|| Error::coded("E0400", mode.span, "ACCESS requires a record mode"))?;
+            let record_ty = self.resolve_mode(record_ref)?;
+            let record = crate::types::AccessRecord::from_type(record_ty).ok_or_else(|| {
+                Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "ACCESS record mode is not supported: {}",
+                        record_ty.describe()
+                    ),
+                )
+            })?;
+            if !record.is_line_string()
+                && !crate::modes::access_record_byte_copyable(record, &self.modes)
+            {
+                return Err(Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "ACCESS record mode contains unsupported fields: {}",
+                        record_ty.describe()
+                    ),
+                ));
+            }
             return Ok(Type::Access(crate::types::AccessType {
                 indexed: mode.access_indexed,
                 index: mode
@@ -2125,7 +2152,8 @@ impl Checker {
                         low: bounds.low,
                         high: bounds.high,
                     }),
-                wide: mode.access_wide,
+                wide: record.wide(),
+                record,
             }));
         }
         if let Some(length) = mode.string_length {
@@ -4684,39 +4712,38 @@ impl Checker {
                     None
                 }
                 AssociationOp::ReadRecord => {
-                    let Some(access) = args.first() else {
+                    let Some(access_arg) = args.first() else {
                         return Err(Error::coded(
                             "E0400",
                             span,
                             "READRECORD takes an access location",
                         ));
                     };
-                    let access = access_type(self, access)?;
+                    let access = access_type(self, access_arg)?;
+                    let record_ty = access.record.to_type();
+                    let target_compatible =
+                        |checker: &mut Checker, target: &Expr| -> Result<(), Error> {
+                            if !matches!(target, Expr::Name { .. }) {
+                                return Err(Error::coded(
+                                    "E0400",
+                                    target.span(),
+                                    "READRECORD target must be a location",
+                                ));
+                            }
+                            let target_ty = checker.check_expr(target)?;
+                            checker.ensure_assignable(target_ty, record_ty, target.span())
+                        };
                     if access.indexed {
                         match args {
                             [_, _] => {
                                 let second_ty = self.check_expr(&args[1])?;
                                 if second_ty.is_int() {
                                     has_index = true;
-                                    Some(if access.wide {
-                                        Type::WString
-                                    } else {
-                                        Type::String
-                                    })
-                                } else if (if access.wide {
-                                    is_wide_string_type(second_ty)
+                                    Some(record_ty)
                                 } else {
-                                    is_narrow_string_type(second_ty)
-                                }) && matches!(args[1], Expr::Name { .. })
-                                {
+                                    target_compatible(self, &args[1])?;
                                     has_target = true;
                                     None
-                                } else {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        args[1].span(),
-                                        "READRECORD argument must be an index or CHARS location",
-                                    ));
                                 }
                             }
                             [_, _, _] => {
@@ -4728,31 +4755,14 @@ impl Checker {
                                         "READRECORD index must be an integer",
                                     ));
                                 }
-                                let Expr::Name { .. } = &args[2] else {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        args[2].span(),
-                                        "READRECORD target must be a CHARS location",
-                                    ));
-                                };
-                                let target_ty = self.check_expr(&args[2])?;
-                                if !(if access.wide {
-                                    is_wide_string_type(target_ty)
-                                } else {
-                                    is_narrow_string_type(target_ty)
-                                }) {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        args[2].span(),
-                                        "READRECORD target must be a CHARS location",
-                                    ));
-                                }
+                                target_compatible(self, &args[2])?;
                                 has_index = true;
                                 has_target = true;
                                 None
                             }
                             _ => {
-                                return Err(Error::coded("E0400", 
+                                return Err(Error::coded(
+                                    "E0400",
                                     span,
                                     "READRECORD takes an access, optional index, and optional target",
                                 ));
@@ -4760,31 +4770,9 @@ impl Checker {
                         }
                     } else {
                         match args {
-                            [_] => Some(if access.wide {
-                                Type::WString
-                            } else {
-                                Type::String
-                            }),
+                            [_] => Some(record_ty),
                             [_, target] => {
-                                let Expr::Name { .. } = target else {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        target.span(),
-                                        "READRECORD target must be a CHARS location",
-                                    ));
-                                };
-                                let target_ty = self.check_expr(target)?;
-                                if !(if access.wide {
-                                    is_wide_string_type(target_ty)
-                                } else {
-                                    is_narrow_string_type(target_ty)
-                                }) {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        target.span(),
-                                        "READRECORD target must be a CHARS location",
-                                    ));
-                                }
+                                target_compatible(self, target)?;
                                 has_target = true;
                                 None
                             }
@@ -4807,6 +4795,7 @@ impl Checker {
                         ));
                     }
                     let access = access_type(self, &args[0])?;
+                    let record_ty = access.record.to_type();
                     let value = if args.len() == 3 {
                         if !access.indexed {
                             return Err(Error::coded(
@@ -4828,18 +4817,8 @@ impl Checker {
                     } else {
                         &args[1]
                     };
-                    let value_ty = self.check_expr(value)?;
-                    if !(if access.wide {
-                        is_wide_string_type(value_ty)
-                    } else {
-                        is_narrow_string_type(value_ty)
-                    }) {
-                        return Err(Error::coded(
-                            "E0400",
-                            value.span(),
-                            "WRITERECORD value must be CHARS",
-                        ));
-                    }
+                    let value_ty = self.check_expr_for_mode(value, record_ty)?;
+                    self.ensure_assignable(record_ty, value_ty, value.span())?;
                     None
                 }
             };
@@ -4900,6 +4879,7 @@ impl Checker {
                         indexed: false,
                         index: None,
                         wide: false,
+                        record: crate::types::AccessRecord::Scalar(crate::types::Scalar::String),
                     },
                 ))),
                 TextSubOp::GetRecord => Some(Type::Ref(if wide {

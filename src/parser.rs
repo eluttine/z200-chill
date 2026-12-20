@@ -1876,13 +1876,6 @@ impl<'a> Parser<'a> {
                 self.expect_rparen()?;
             }
             let record = self.parse_mode_ref()?;
-            if !matches!(record.name.as_str(), "CHARS" | "WCHARS") || !record.arrays.is_empty() {
-                return Err(Error::coded(
-                    "E0205",
-                    record.span,
-                    "ACCESS record mode must be a character string mode",
-                ));
-            }
             return Ok(ModeRef {
                 name: "ACCESS".to_owned(),
                 arrays: Vec::new(),
@@ -1896,7 +1889,7 @@ impl<'a> Parser<'a> {
                 row: false,
                 element_reference: false,
                 element_row: false,
-                buffer_element: None,
+                buffer_element: Some(Box::new(record.clone())),
                 access_indexed,
                 access_index,
                 span: Span::new(self.source, start.start, record.span.end),

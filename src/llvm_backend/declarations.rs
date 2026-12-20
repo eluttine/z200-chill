@@ -894,6 +894,7 @@ pub(super) fn llvm_type(ty: &Type, modes: &ModeTable) -> Result<LlvmType, String
             indexed: access.indexed,
             low: access.index.map(|index| index.low).unwrap_or(0),
             high: access.index.map(|index| index.high).unwrap_or(0),
+            record: access.record,
         }),
         Type::Ref(_) | Type::Row(_) | Type::Ptr => Ok(LlvmType::Ref),
         Type::Null => Ok(LlvmType::Ref),
