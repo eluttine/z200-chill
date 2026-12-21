@@ -40,4 +40,4 @@ Release focus: **LLVM action completeness**.
 
 ## Accumulating
 
-- Moreta visibility and scheduler guarantees.
+- Scheduler fairness/priority guarantees.
