@@ -1054,32 +1054,27 @@ impl<'a> Interpreter<'a> {
                         Ok(Value::Bool(index == length))
                     }
                     crate::builtins::Builtin::Wait => {
-                        let Some(deadline) = self.deadline else {
+                        let deadline = self.timeoutable_deadline();
+                        let Some(deadline) = deadline else {
                             return Err(Error::exception(
                                 "TIMERFAIL",
                                 *span,
                                 "TIMERFAIL: WAIT requires an active time supervision",
                             ));
                         };
-                        let now = Instant::now();
-                        if deadline > now {
-                            std::thread::sleep(deadline - now);
+                        if deadline > Instant::now() {
+                            crate::interp::cooperative_sleep(deadline)?;
                         }
-                        Err(Error::exception(
-                            "Z200_TIMEOUT",
-                            *span,
-                            "time supervision expired",
-                        ))
+                        Err(self.timeout_error(*span, "time supervision expired"))
                     }
                     crate::builtins::Builtin::Expired => {
-                        if let Some(deadline) = self.deadline {
-                            if Instant::now() >= deadline {
-                                return Err(Error::exception(
-                                    "Z200_TIMEOUT",
-                                    *span,
-                                    "time supervision expired",
-                                ));
-                            }
+                        self.activate_pending_timeouts();
+                        if self.time_supervisions.iter().any(|supervision| {
+                            supervision
+                                .deadline
+                                .is_some_and(|deadline| Instant::now() >= deadline)
+                        }) {
+                            return Err(self.timeout_error(*span, "time supervision expired"));
                         }
                         Ok(Value::Undefined)
                     }

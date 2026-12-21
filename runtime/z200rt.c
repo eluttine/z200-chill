@@ -215,6 +215,13 @@ static void z_fail_record_index(int64_t index) {
     z_fail("RANGEFAIL", message);
 }
 
+typedef struct ZTimeSupervision {
+    int64_t id;
+    int64_t deadline;
+    int64_t pending_ms;
+    int pending;
+} ZTimeSupervision;
+
 typedef struct ZProcess {
     ucontext_t context;
     void *stack;
@@ -224,7 +231,7 @@ typedef struct ZProcess {
     ZHandler *handlers;
     ZCleanup *cleanups;
     ZCleanup *cleanup_base;
-    int64_t deadlines[64];
+    ZTimeSupervision deadlines[64];
     int deadline_depth;
     int done;
     int is_task;
@@ -477,10 +484,12 @@ static void z_process_trampoline(unsigned int low, unsigned int high) {
 static uint64_t z_waiter_sequence = 0;
 static void z_wait_process(void);
 static ZTimer *z_timers = NULL;
-static int64_t z_deadline_stack[64];
+static ZTimeSupervision z_deadline_stack[64];
 static int z_deadline_depth = 0;
-static int64_t z_main_deadlines[64];
+static ZTimeSupervision z_main_deadlines[64];
 static int z_main_deadline_depth = 0;
+static int64_t z_timeout_sequence = 1;
+static int64_t z_last_timeout_id_value = -1;
 static int z_main_woken = 0;
 static ZProcess *z_last_sender_process = NULL;
 
@@ -505,9 +514,7 @@ int64_t z_runtime_now(void) {
 }
 
 void z_deadline_push(int64_t deadline_ms) {
-    if (z_deadline_depth < 64) {
-        z_deadline_stack[z_deadline_depth++] = deadline_ms;
-    }
+    (void)z_timeout_push(deadline_ms);
 }
 
 void z_deadline_pop(void) {
@@ -516,11 +523,101 @@ void z_deadline_pop(void) {
     }
 }
 
-static int64_t z_current_deadline(void) {
-    if (z_deadline_depth == 0) {
-        return INT64_MAX;
+int64_t z_timeout_push(int64_t deadline_ms) {
+    int64_t id = z_timeout_sequence++;
+    if (z_deadline_depth < 64) {
+        ZTimeSupervision *slot = &z_deadline_stack[z_deadline_depth++];
+        slot->id = id;
+        slot->deadline = deadline_ms;
+        slot->pending_ms = 0;
+        slot->pending = 0;
     }
-    return z_deadline_stack[z_deadline_depth - 1];
+    return id;
+}
+
+int64_t z_timeout_push_pending(int64_t duration_ms) {
+    int64_t id = z_timeout_sequence++;
+    if (z_deadline_depth < 64) {
+        ZTimeSupervision *slot = &z_deadline_stack[z_deadline_depth++];
+        slot->id = id;
+        slot->deadline = INT64_MAX;
+        slot->pending_ms = duration_ms > 0 ? duration_ms : 0;
+        slot->pending = 1;
+    }
+    return id;
+}
+
+void z_timeout_pop(int64_t id) {
+    for (int index = 0; index < z_deadline_depth; index++) {
+        if (z_deadline_stack[index].id == id) {
+            for (int next = index + 1; next < z_deadline_depth; next++) {
+                z_deadline_stack[next - 1] = z_deadline_stack[next];
+            }
+            z_deadline_depth--;
+            return;
+        }
+    }
+}
+
+static void z_timeout_activate_pending(void) {
+    int64_t now = z_now_ms();
+    for (int index = 0; index < z_deadline_depth; index++) {
+        ZTimeSupervision *slot = &z_deadline_stack[index];
+        if (slot->pending) {
+            slot->pending = 0;
+            slot->deadline = now + slot->pending_ms;
+        }
+    }
+}
+
+static int64_t z_current_deadline(void) {
+    z_timeout_activate_pending();
+    int64_t best = INT64_MAX;
+    int64_t best_sequence = INT64_MAX;
+    for (int index = 0; index < z_deadline_depth; index++) {
+        ZTimeSupervision *slot = &z_deadline_stack[index];
+        if (!slot->pending && slot->deadline < best) {
+            best = slot->deadline;
+            best_sequence = slot->id;
+        } else if (!slot->pending && slot->deadline == best && slot->id < best_sequence) {
+            best_sequence = slot->id;
+        }
+    }
+    return best;
+}
+
+int64_t z_timeout_expire(void) {
+    z_timeout_activate_pending();
+    int64_t now = z_now_ms();
+    int best_index = -1;
+    int64_t best_deadline = INT64_MAX;
+    for (int index = 0; index < z_deadline_depth; index++) {
+        ZTimeSupervision *slot = &z_deadline_stack[index];
+        if (slot->pending || slot->deadline > now) {
+            continue;
+        }
+        if (best_index < 0
+            || slot->deadline < best_deadline
+            || (slot->deadline == best_deadline
+                && slot->id < z_deadline_stack[best_index].id)) {
+            best_index = index;
+            best_deadline = slot->deadline;
+        }
+    }
+    if (best_index < 0) {
+        return -1;
+    }
+    int64_t id = z_deadline_stack[best_index].id;
+    for (int next = best_index + 1; next < z_deadline_depth; next++) {
+        z_deadline_stack[next - 1] = z_deadline_stack[next];
+    }
+    z_deadline_depth--;
+    z_last_timeout_id_value = id;
+    return id;
+}
+
+int64_t z_last_timeout_id(void) {
+    return z_last_timeout_id_value;
 }
 
 static void z_timer_register(ZWaitGroup *group, int64_t deadline) {
@@ -619,8 +716,18 @@ static void z_advance_timers(void) {
 
 void z_sleep_ms(int64_t milliseconds) {
     ZProcess *process = z_current_process;
-    if (milliseconds <= 0) {
-        return;
+    z_timeout_activate_pending();
+    int64_t now = z_now_ms();
+    int64_t sleep_deadline = now + milliseconds;
+    int64_t timeout_deadline = z_current_deadline();
+    int64_t wake_deadline = timeout_deadline < sleep_deadline ? timeout_deadline : sleep_deadline;
+    if (wake_deadline <= now) {
+        if (timeout_deadline <= now && z_timeout_expire() >= 0) {
+            z_fail("Z200_TIMEOUT", "time supervision expired");
+        }
+        if (milliseconds <= 0) {
+            return;
+        }
     }
     ZWaitGroup group;
     group.process = process;
@@ -629,7 +736,7 @@ void z_sleep_ms(int64_t milliseconds) {
     group.timed_out = 0;
     group.deadline = INT64_MAX;
     group.timer = NULL;
-    z_timer_register(&group, z_now_ms() + milliseconds);
+    z_timer_register(&group, wake_deadline);
     if (process == NULL) {
         while (!group.done) {
             z_runtime_pump();
@@ -648,16 +755,20 @@ void z_sleep_ms(int64_t milliseconds) {
         }
     }
     z_timer_cancel(&group);
+    if (timeout_deadline <= z_now_ms() && z_timeout_expire() >= 0) {
+        z_fail("Z200_TIMEOUT", "time supervision expired");
+    }
 }
 
 void z_expired(void) {
-    int64_t deadline = z_current_deadline();
-    if (deadline != INT64_MAX && z_now_ms() >= deadline) {
+    z_timeout_activate_pending();
+    if (z_timeout_expire() >= 0) {
         z_fail("Z200_TIMEOUT", "time supervision expired");
     }
 }
 
 void z_wait_deadline(void) {
+    z_timeout_activate_pending();
     int64_t deadline = z_current_deadline();
     if (deadline == INT64_MAX) {
         z_fail("TIMERFAIL", "WAIT requires an active time supervision");
@@ -665,6 +776,9 @@ void z_wait_deadline(void) {
     int64_t now = z_now_ms();
     if (deadline > now) {
         z_sleep_ms(deadline - now);
+    }
+    if (z_timeout_expire() >= 0) {
+        z_fail("Z200_TIMEOUT", "time supervision expired");
     }
     z_fail("Z200_TIMEOUT", "time supervision expired");
 }
@@ -812,6 +926,7 @@ void z_event_init(ZEvent *event, int64_t length) {
 }
 
 int32_t z_event_wait(ZEvent *event, int64_t priority) {
+    z_timeout_activate_pending();
     ZProcess *process = z_current_process;
     ZWaitGroup group;
     group.process = process;
@@ -842,6 +957,7 @@ int32_t z_event_wait(ZEvent *event, int64_t priority) {
 }
 
 int32_t z_delay_case(ZEvent **events, int64_t count, int64_t priority) {
+    z_timeout_activate_pending();
     ZProcess *process = z_current_process;
     if (process == NULL || count <= 0) {
         return -1;
@@ -973,6 +1089,7 @@ static void z_signal_remove_pending(ZSignal *signal, ZSignalMessage *target) {
 }
 
 int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max_values, int block) {
+    z_timeout_activate_pending();
     ZProcess *process = z_current_process;
     ZSignal *best_signal = NULL;
     ZSignalMessage *best = NULL;
@@ -1177,6 +1294,7 @@ void z_buffer_init(ZBuffer *buffer, int64_t capacity) {
 }
 
 void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_t priority) {
+    z_timeout_activate_pending();
     z_last_sender_process = z_current_process;
     ZBufferWaiter *receiver = z_buffer_choose_receiver(buffer);
     if (receiver != NULL) {
@@ -1242,6 +1360,9 @@ void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_
         }
     }
     z_buffer_remove_sender(buffer, &group);
+    if (group.timed_out && z_timeout_expire() >= 0) {
+        z_fail("Z200_TIMEOUT", "buffer send timed out");
+    }
 }
 
 static int32_t z_buffer_take(ZBuffer *buffer, int64_t *values, int64_t max_values) {
@@ -1266,6 +1387,7 @@ static int32_t z_buffer_take(ZBuffer *buffer, int64_t *values, int64_t max_value
 }
 
 int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *values, int64_t max_values, int32_t block) {
+    z_timeout_activate_pending();
     ZProcess *process = z_current_process;
     int64_t best_index = -1;
     int64_t best_priority = 0;
@@ -1567,6 +1689,7 @@ void z_task_shutdown_all(void) {
 }
 
 void z_lock_enter(ZLock *lock) {
+    z_timeout_activate_pending();
     ZProcess *process = z_current_process;
     if (process == NULL) {
         return;
@@ -1615,6 +1738,9 @@ void z_lock_enter(ZLock *lock) {
                 break;
             }
             cursor = &current->next;
+        }
+        if (z_timeout_expire() >= 0) {
+            z_fail("Z200_TIMEOUT", "region call timed out");
         }
         z_fail("Z200_TIMEOUT", "region call timed out");
     }

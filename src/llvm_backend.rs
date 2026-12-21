@@ -24,7 +24,7 @@ use types::*;
 enum GotoExitOp {
     Cleanup(String),
     HandlerLeave(String),
-    DeadlinePop,
+    DeadlinePop(String),
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +124,11 @@ declare void @z_lock_enter(ptr)
 declare void @z_lock_leave(ptr)
 declare void @z_deadline_push(i64)
 declare void @z_deadline_pop()
+declare i64 @z_timeout_push(i64)
+declare i64 @z_timeout_push_pending(i64)
+declare void @z_timeout_pop(i64)
+declare i64 @z_timeout_expire()
+declare i64 @z_last_timeout_id()
 declare void @z_sleep_ms(i64)
 declare i64 @z_runtime_now()
 declare i64 @z_abs_time(i64, i64, i64, i64, i64, i64)
@@ -4151,21 +4156,33 @@ impl<'a> Generator<'a> {
         span: crate::lexer::Span,
         duration: &Node,
         absolute: bool,
+        delay: bool,
         body: &[Stmt],
         timeout: &[Stmt],
     ) -> Result<(), String> {
         let duration = self.expr(duration)?;
         let duration = self.convert(duration, LlvmType::I64)?.repr;
-        let deadline = if absolute {
-            duration
+        let supervision = self.temp("timeout_id");
+        if delay {
+            self.inst(&format!(
+                "{} = call i64 @z_timeout_push_pending(i64 {})",
+                supervision, duration
+            ));
         } else {
-            let now = self.temp("now");
-            self.inst(&format!("{} = call i64 @z_runtime_now()", now));
-            let deadline = self.temp("deadline");
-            self.inst(&format!("{} = add i64 {}, {}", deadline, now, duration));
-            deadline
-        };
-        self.inst(&format!("call void @z_deadline_push(i64 {})", deadline));
+            let deadline = if absolute {
+                duration
+            } else {
+                let now = self.temp("now");
+                self.inst(&format!("{} = call i64 @z_runtime_now()", now));
+                let deadline = self.temp("deadline");
+                self.inst(&format!("{} = add i64 {}, {}", deadline, now, duration));
+                deadline
+            };
+            self.inst(&format!(
+                "{} = call i64 @z_timeout_push(i64 {})",
+                supervision, deadline
+            ));
+        }
         let mark = self.cleanup_mark();
         let state = self
             .handler_states
@@ -4197,7 +4214,7 @@ impl<'a> Generator<'a> {
             action_key,
             vec![
                 GotoExitOp::HandlerLeave(state.clone()),
-                GotoExitOp::DeadlinePop,
+                GotoExitOp::DeadlinePop(supervision.clone()),
                 GotoExitOp::Cleanup(mark.clone()),
             ],
         );
@@ -4205,14 +4222,14 @@ impl<'a> Generator<'a> {
         result?;
         if !self.terminated {
             self.inst(&format!("call void @z_handler_leave(ptr {})", state));
-            self.inst("call void @z_deadline_pop()");
+            self.inst(&format!("call void @z_timeout_pop(i64 {})", supervision));
             self.cleanup_run(&mark);
             self.br(&end);
         }
 
         self.start_block(&caught);
         self.inst(&format!("call void @z_handler_leave(ptr {})", state));
-        self.inst("call void @z_deadline_pop()");
+        self.inst(&format!("call void @z_timeout_pop(i64 {})", supervision));
         let exception = self.temp("timing_exception");
         self.inst(&format!("{} = call ptr @z_exception_current()", exception));
         let timeout_name = self.string_constant("Z200_TIMEOUT");
@@ -4221,8 +4238,23 @@ impl<'a> Generator<'a> {
             "{} = call i32 @strcmp(ptr {}, ptr {})",
             comparison, exception, timeout_name
         ));
+        let is_timeout_name = self.temp("timing_is_timeout_name");
+        self.inst(&format!(
+            "{} = icmp eq i32 {}, 0",
+            is_timeout_name, comparison
+        ));
+        let last_timeout = self.temp("timing_last_timeout");
+        self.inst(&format!("{} = call i64 @z_last_timeout_id()", last_timeout));
+        let is_timeout_id = self.temp("timing_is_timeout_id");
+        self.inst(&format!(
+            "{} = icmp eq i64 {}, {}",
+            is_timeout_id, last_timeout, supervision
+        ));
         let is_timeout = self.temp("timing_is_timeout");
-        self.inst(&format!("{} = icmp eq i32 {}, 0", is_timeout, comparison));
+        self.inst(&format!(
+            "{} = and i1 {}, {}",
+            is_timeout, is_timeout_name, is_timeout_id
+        ));
         let run_timeout = self.new_label("timing_timeout");
         let rethrow = self.new_label("timing_rethrow");
         self.inst(&format!(
@@ -9209,7 +9241,9 @@ impl<'a> Generator<'a> {
             GotoExitOp::HandlerLeave(state) => {
                 self.inst(&format!("call void @z_handler_leave(ptr {})", state));
             }
-            GotoExitOp::DeadlinePop => self.inst("call void @z_deadline_pop()"),
+            GotoExitOp::DeadlinePop(id) => {
+                self.inst(&format!("call void @z_timeout_pop(i64 {})", id))
+            }
         }
     }
 

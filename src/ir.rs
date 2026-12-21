@@ -488,6 +488,7 @@ pub enum Stmt {
     Timing {
         duration: Node,
         absolute: bool,
+        delay: bool,
         body: Vec<Stmt>,
         timeout: Vec<Stmt>,
         span: Span,
@@ -1071,13 +1072,14 @@ impl Lowerer<'_> {
             Action::Timing {
                 duration,
                 absolute,
+                delay,
                 body,
                 timeout,
                 span,
-                ..
             } => Ok(Stmt::Timing {
                 duration: self.lower_expr(duration)?,
                 absolute: *absolute,
+                delay: *delay,
                 body: self.lower_actions(body)?,
                 timeout: self.lower_actions(timeout)?,
                 span: *span,

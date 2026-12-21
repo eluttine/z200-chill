@@ -4,6 +4,11 @@
 
 ### Added
 
+- Full timeoutable process model in interpreter and LLVM runtime: per-process
+  nested time-supervision stacks with earliest-expiry selection and handler id
+  matching, cooperative `WAIT`/`EXPIRED`, `AFTER ... DELAY` pending supervision
+  activation, timeout handling across delay/receive/buffer-send/region waits, and
+  `CYCLE` timeout checks.
 - Cross-package Moreta metadata in grant files: `BASED_ON` bases, `IMPLEMENTS`
   links, abstract/final/assignable flags, component visibility, and interface
   procedure flags survive grant generation/import for downstream inheritance and

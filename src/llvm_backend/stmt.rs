@@ -827,11 +827,12 @@ impl<'a> Generator<'a> {
             Stmt::Timing {
                 duration,
                 absolute,
+                delay,
                 body,
                 timeout,
                 span,
             } => {
-                self.timing_stmt(*span, duration, *absolute, body, timeout)?;
+                self.timing_stmt(*span, duration, *absolute, *delay, body, timeout)?;
             }
             Stmt::IntTime { time, outputs, .. } => {
                 let value = self.expr(time)?;
@@ -1039,6 +1040,7 @@ impl<'a> Generator<'a> {
                     ));
                     self.terminated = true;
                     self.start_block(&timeout);
+                    self.inst("call i64 @z_timeout_expire()");
                     let name = self.string_constant("Z200_TIMEOUT");
                     self.inst(&format!("call void @z_throw(ptr {})", name));
                     self.inst("unreachable");
@@ -1213,6 +1215,7 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&fail);
+                self.inst("call i64 @z_timeout_expire()");
                 let name = self.string_constant("Z200_TIMEOUT");
                 self.inst(&format!("call void @z_throw(ptr {})", name));
                 self.inst("unreachable");
@@ -1282,6 +1285,7 @@ impl<'a> Generator<'a> {
                 ));
                 self.terminated = true;
                 self.start_block(&timeout);
+                self.inst("call i64 @z_timeout_expire()");
                 let name = self.string_constant("Z200_TIMEOUT");
                 self.inst(&format!("call void @z_throw(ptr {})", name));
                 self.inst("unreachable");

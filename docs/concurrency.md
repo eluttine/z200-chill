@@ -81,8 +81,12 @@ asserts end-to-end delivery invariants.
   blocked processes and blocked receivers in the diagnostic.
 - Main-process `STOP` termination immediately abandons queued processes and skips
   remaining module bodies.
-- Timeouts are enforced at blocking points (`DELAY`, `RECEIVE`, buffer waits), not
-  during arbitrary long-running computation.
+- Timeouts are enforced at timeoutable points (`DELAY`, `DELAY CASE`, `RECEIVE`,
+  buffer sends, region/task waits, `WAIT`, `EXPIRED`, and `CYCLE` endpoints), not
+  during arbitrary long-running computation. Multiple nested time supervisions are
+  tracked per process; the earliest active expiry wins and is matched to its timing
+  handler. `AFTER ... DELAY` initiates its supervision only at the next timeoutable
+  point reachable from its single action.
 - Region-call timeout supervision is implemented for region/task lock waits in
   both the interpreter and LLVM runtime.
 - Task-object workers are stopped by `TERMINATE` or when a statically declared task

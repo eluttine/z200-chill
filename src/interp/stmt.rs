@@ -145,9 +145,12 @@ impl<'a> Interpreter<'a> {
                 }
                 all_events.sort_unstable();
                 all_events.dedup();
-                let input = cooperative_delay_case(all_events, priority, self.deadline)?;
+                let deadline = self.timeoutable_deadline();
+                let input = cooperative_delay_case(all_events, priority, deadline)?;
                 match input {
-                    ProcessInput::Timeout => return Ok(Flow::Timeout),
+                    ProcessInput::Timeout => {
+                        return Err(self.timeout_error(*span, "time supervision expired"))
+                    }
                     ProcessInput::Delay { event } => {
                         let alternative = alternatives
                             .iter()
@@ -178,6 +181,7 @@ impl<'a> Interpreter<'a> {
             ir::Stmt::Timing {
                 duration,
                 absolute,
+                delay,
                 body,
                 timeout,
                 span,
@@ -202,16 +206,25 @@ impl<'a> Interpreter<'a> {
                     };
                     milliseconds.max(0)
                 };
-                let deadline = Instant::now()
-                    .checked_add(std::time::Duration::from_millis(milliseconds as u64))
-                    .ok_or_else(|| Error::coded("E0502", *span, "duration is too large"))?;
-                let previous = self.deadline;
-                self.deadline = Some(deadline);
+                let supervision = if *delay {
+                    self.push_time_supervision(
+                        None,
+                        Some(std::time::Duration::from_millis(milliseconds as u64)),
+                    )
+                } else {
+                    let deadline = Instant::now()
+                        .checked_add(std::time::Duration::from_millis(milliseconds as u64))
+                        .ok_or_else(|| Error::coded("E0502", *span, "duration is too large"))?;
+                    self.push_time_supervision(Some(deadline), None)
+                };
                 let flow = self.exec_stmts(body, frame);
-                self.deadline = previous;
+                self.pop_time_supervision(supervision);
                 let flow = match flow {
                     Ok(flow) => flow,
-                    Err(error) if error.exception.as_deref() == Some("Z200_TIMEOUT") => {
+                    Err(error)
+                        if error.exception.as_deref() == Some("Z200_TIMEOUT")
+                            && error.timeout_id == Some(supervision) =>
+                    {
                         Flow::Timeout
                     }
                     Err(error) => return Err(error),
@@ -246,12 +259,25 @@ impl<'a> Interpreter<'a> {
                         Flow::Exit(None) => break,
                         flow => return Ok(flow),
                     }
-                    let deadline = Instant::now()
+                    self.activate_pending_timeouts();
+                    if let Some(id) = self.take_expired_supervision(Instant::now()) {
+                        return Err(Error::timeout(*span, id, "time supervision expired"));
+                    }
+                    let now = Instant::now();
+                    let cycle_deadline = now
                         .checked_add(std::time::Duration::from_millis(milliseconds.max(0) as u64))
                         .ok_or_else(|| {
                             Error::coded("E0502", *span, "cycle duration is too large")
                         })?;
-                    cooperative_sleep(deadline)?;
+                    let sleep_until = self
+                        .earliest_deadline()
+                        .map(|deadline| deadline.min(cycle_deadline))
+                        .unwrap_or(cycle_deadline);
+                    cooperative_sleep(sleep_until)?;
+                    self.activate_pending_timeouts();
+                    if let Some(id) = self.take_expired_supervision(Instant::now()) {
+                        return Err(Error::timeout(*span, id, "time supervision expired"));
+                    }
                 }
             }
             ir::Stmt::Stop { .. } => {
@@ -302,12 +328,15 @@ impl<'a> Interpreter<'a> {
                         ));
                     }
                 }
+                let deadline = self.timeoutable_deadline();
                 let (held_objects, held_regions) = self.release_locks_for_delay();
-                let wake_result = cooperative_delay(key, priority, self.deadline);
+                let wake_result = cooperative_delay(key, priority, deadline);
                 let wake = wake_result?;
                 self.reacquire_locks_for_delay(&held_objects, &held_regions)?;
                 match wake {
-                    ProcessInput::Timeout => return Ok(Flow::Timeout),
+                    ProcessInput::Timeout => {
+                        return Err(self.timeout_error(*span, "time supervision expired"))
+                    }
                     ProcessInput::Delay { .. } | ProcessInput::None => {}
                     ProcessInput::Signal { .. }
                     | ProcessInput::Buffer { .. }
@@ -463,10 +492,11 @@ impl<'a> Interpreter<'a> {
                         });
                         if full {
                             drop(scheduler);
+                            let deadline = self.timeoutable_deadline();
                             if let ProcessInput::Timeout =
-                                cooperative_send_buffer(key, priority, vec![value], self.deadline)?
+                                cooperative_send_buffer(key, priority, vec![value], deadline)?
                             {
-                                return Ok(Flow::Timeout);
+                                return Err(self.timeout_error(*span, "time supervision expired"));
                             }
                         } else {
                             scheduler
@@ -599,7 +629,8 @@ impl<'a> Interpreter<'a> {
                             buffers.push(key);
                         }
                     }
-                    match cooperative_receive(signals, buffers, self.deadline)? {
+                    let deadline = self.timeoutable_deadline();
+                    match cooperative_receive(signals, buffers, deadline)? {
                         ProcessInput::Signal {
                             name,
                             values,
@@ -610,7 +641,9 @@ impl<'a> Interpreter<'a> {
                             values,
                             sender,
                         } => (name, values, sender),
-                        ProcessInput::Timeout => return Ok(Flow::Timeout),
+                        ProcessInput::Timeout => {
+                            return Err(self.timeout_error(*span, "time supervision expired"))
+                        }
                         ProcessInput::Delay { .. }
                         | ProcessInput::TaskReady
                         | ProcessInput::None => {

@@ -78,4 +78,5 @@ These require design updates before implementation:
 - [x] Generalized association/file record modes beyond line records (scalar, strings/bit strings, sets/powersets, references/rows, NULL-only PTR, assignable module modes, fixed/nested structure/array composites, explicit variable-length DYNAMIC; variant/dynamic parameterized records and non-value fields excluded).
 - [x] Scheduler fairness/priority guarantees (FIFO round-robin fairness, task-worker yielding, event/signal/buffer/delayed-sender priorities, cross-alternative receive priority, task call `PRIORITY`).
 - [x] Main module body as a coroutine.
+- [x] Full timeoutable process model (nested time supervisions, handler matching, cooperative WAIT/EXPIRED, AFTER DELAY, timeoutable waits, CYCLE checks) in interpreter and LLVM.
 - [ ] Additional Z.200 conformance outside the documented subset.

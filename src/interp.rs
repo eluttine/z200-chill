@@ -24,6 +24,7 @@ pub struct Error {
     pub span: Span,
     pub message: String,
     pub exception: Option<String>,
+    pub timeout_id: Option<u64>,
 }
 
 impl Error {
@@ -41,6 +42,7 @@ impl Error {
             span,
             message,
             exception,
+            timeout_id: None,
         }
     }
 
@@ -50,6 +52,7 @@ impl Error {
             span,
             message: message.into(),
             exception: None,
+            timeout_id: None,
         }
     }
 
@@ -64,6 +67,7 @@ impl Error {
             span,
             message: message.into(),
             exception: Some(name.to_owned()),
+            timeout_id: None,
         }
     }
 
@@ -73,6 +77,17 @@ impl Error {
             span,
             message: message.into(),
             exception: Some(name.to_owned()),
+            timeout_id: None,
+        }
+    }
+
+    pub fn timeout(span: Span, id: u64, message: impl Into<String>) -> Self {
+        Self {
+            code: "E0510",
+            span,
+            message: message.into(),
+            exception: Some("Z200_TIMEOUT".to_owned()),
+            timeout_id: Some(id),
         }
     }
 
@@ -82,6 +97,7 @@ impl Error {
             span,
             message: format!("unhandled exception `{name}`"),
             exception: Some(name.to_owned()),
+            timeout_id: None,
         }
     }
 }
@@ -378,7 +394,8 @@ pub fn run_checked(
         is_task_process: false,
         region_depths: HashMap::new(),
         object_depths: HashMap::new(),
-        deadline: None,
+        time_supervisions: Vec::new(),
+        next_timeout_id: 1,
         scheduler: Rc::clone(&scheduler),
         moreta_decls,
         moreta_invariants,
@@ -984,7 +1001,7 @@ fn cooperative_delay(
     })
 }
 
-fn cooperative_acquire_region(region: usize, deadline: Option<Instant>) -> Result<(), Error> {
+fn cooperative_acquire_region(region: usize, deadline: Option<Instant>) -> Result<bool, Error> {
     CURRENT_YIELDER.with(|slot| {
         let ptr = slot.get();
         if ptr.is_null() {
@@ -994,18 +1011,9 @@ fn cooperative_acquire_region(region: usize, deadline: Option<Instant>) -> Resul
                 "region call outside a process",
             ));
         }
-        unsafe {
-            let input: ProcessInput =
-                (*ptr).suspend(ProcessYield::AcquireRegion { region, deadline });
-            if let ProcessInput::Timeout = input {
-                return Err(Error::exception(
-                    "Z200_TIMEOUT",
-                    Span::new(SourceId(0), 0, 0),
-                    "region call timed out",
-                ));
-            }
-        }
-        Ok(())
+        let input: ProcessInput =
+            unsafe { (*ptr).suspend(ProcessYield::AcquireRegion { region, deadline }) };
+        Ok(matches!(input, ProcessInput::Timeout))
     })
 }
 
@@ -1090,7 +1098,7 @@ fn cooperative_task_wait(object: usize) -> Result<ProcessInput, Error> {
     })
 }
 
-fn cooperative_acquire_object(object: usize, deadline: Option<Instant>) -> Result<(), Error> {
+fn cooperative_acquire_object(object: usize, deadline: Option<Instant>) -> Result<bool, Error> {
     CURRENT_YIELDER.with(|slot| {
         let ptr = slot.get();
         if ptr.is_null() {
@@ -1100,18 +1108,9 @@ fn cooperative_acquire_object(object: usize, deadline: Option<Instant>) -> Resul
                 "region object call outside a process",
             ));
         }
-        unsafe {
-            let input: ProcessInput =
-                (*ptr).suspend(ProcessYield::AcquireObject { object, deadline });
-            if let ProcessInput::Timeout = input {
-                return Err(Error::exception(
-                    "Z200_TIMEOUT",
-                    Span::new(SourceId(0), 0, 0),
-                    "region call timed out",
-                ));
-            }
-        }
-        Ok(())
+        let input: ProcessInput =
+            unsafe { (*ptr).suspend(ProcessYield::AcquireObject { object, deadline }) };
+        Ok(matches!(input, ProcessInput::Timeout))
     })
 }
 
@@ -1408,6 +1407,13 @@ enum Flow {
     Goto(String),
 }
 
+#[derive(Clone, Copy)]
+struct TimeSupervision {
+    id: u64,
+    deadline: Option<Instant>,
+    pending: Option<std::time::Duration>,
+}
+
 struct Interpreter<'a> {
     profile: WidthProfile,
     /// Persistent scopes, one per module, indexed like `program.modules`.
@@ -1442,7 +1448,8 @@ struct Interpreter<'a> {
     is_task_process: bool,
     region_depths: HashMap<usize, usize>,
     object_depths: HashMap<usize, usize>,
-    deadline: Option<Instant>,
+    time_supervisions: Vec<TimeSupervision>,
+    next_timeout_id: u64,
     scheduler: Rc<RefCell<ScheduleState>>,
     exprs: ir::ExprTable,
     bodies: ir::BodyTable,
@@ -6309,6 +6316,86 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    fn next_timeout_id(&mut self) -> u64 {
+        let id = self.next_timeout_id;
+        self.next_timeout_id += 1;
+        id
+    }
+
+    fn push_time_supervision(
+        &mut self,
+        deadline: Option<Instant>,
+        pending: Option<std::time::Duration>,
+    ) -> u64 {
+        let id = self.next_timeout_id();
+        self.time_supervisions.push(TimeSupervision {
+            id,
+            deadline,
+            pending,
+        });
+        id
+    }
+
+    fn pop_time_supervision(&mut self, id: u64) {
+        if let Some(index) = self
+            .time_supervisions
+            .iter()
+            .position(|supervision| supervision.id == id)
+        {
+            self.time_supervisions.remove(index);
+        }
+    }
+
+    fn activate_pending_timeouts(&mut self) {
+        let now = Instant::now();
+        for supervision in &mut self.time_supervisions {
+            if let Some(duration) = supervision.pending.take() {
+                supervision.deadline = Some(now + duration);
+            }
+        }
+    }
+
+    fn earliest_deadline(&self) -> Option<Instant> {
+        self.time_supervisions
+            .iter()
+            .filter_map(|supervision| supervision.deadline)
+            .min()
+    }
+
+    fn timeoutable_deadline(&mut self) -> Option<Instant> {
+        self.activate_pending_timeouts();
+        self.earliest_deadline()
+    }
+
+    fn take_expired_supervision(&mut self, now: Instant) -> Option<u64> {
+        let selected = self
+            .time_supervisions
+            .iter()
+            .enumerate()
+            .filter(|(_, supervision)| supervision.deadline.is_some_and(|deadline| deadline <= now))
+            .min_by_key(|(_, supervision)| (supervision.deadline, supervision.id))
+            .map(|(index, _)| index);
+        selected.map(|index| self.time_supervisions.remove(index).id)
+    }
+
+    fn timeout_error(&mut self, span: Span, message: &str) -> Error {
+        let now = Instant::now();
+        if let Some(id) = self.take_expired_supervision(now) {
+            return Error::timeout(span, id, message);
+        }
+        if let Some(index) = self
+            .time_supervisions
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, supervision)| (supervision.deadline, supervision.id))
+            .map(|(index, _)| index)
+        {
+            let id = self.time_supervisions.remove(index).id;
+            return Error::timeout(span, id, message);
+        }
+        Error::exception("Z200_TIMEOUT", span, message)
+    }
+
     fn acquire_object(&mut self, object: usize) -> Result<(), Error> {
         if let Some(depth) = self.object_depths.get_mut(&object) {
             *depth += 1;
@@ -6323,7 +6410,14 @@ impl<'a> Interpreter<'a> {
                     .insert(object, self.process_id);
             }
             Some(owner) if owner == self.process_id => {}
-            Some(_) => cooperative_acquire_object(object, self.deadline)?,
+            Some(_) => {
+                let deadline = self.timeoutable_deadline();
+                if cooperative_acquire_object(object, deadline)? {
+                    return Err(
+                        self.timeout_error(Span::new(SourceId(0), 0, 0), "region call timed out")
+                    );
+                }
+            }
         }
         self.object_depths.insert(object, 1);
         Ok(())
@@ -6367,7 +6461,14 @@ impl<'a> Interpreter<'a> {
                     .insert(region, self.process_id);
             }
             Some(owner) if owner == self.process_id => {}
-            Some(_) => cooperative_acquire_region(region, self.deadline)?,
+            Some(_) => {
+                let deadline = self.timeoutable_deadline();
+                if cooperative_acquire_region(region, deadline)? {
+                    return Err(
+                        self.timeout_error(Span::new(SourceId(0), 0, 0), "region call timed out")
+                    );
+                }
+            }
         }
         self.region_depths.insert(region, 1);
         Ok(())
@@ -7011,7 +7112,8 @@ impl<'a> Interpreter<'a> {
             is_task_process: false,
             region_depths: HashMap::new(),
             object_depths: HashMap::new(),
-            deadline: None,
+            time_supervisions: Vec::new(),
+            next_timeout_id: 1,
             scheduler: Rc::clone(&self.scheduler),
             moreta_decls: self.moreta_decls.clone(),
             moreta_invariants: self.moreta_invariants.clone(),

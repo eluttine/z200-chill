@@ -129,7 +129,7 @@ subset, not that it is standards-complete.
 | Clause | Area | Status | I | L | C | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 9.1 | General | ✅ | ✅ | ✅ | 🟡 | Interpreter and LLVM timing |
-| 9.2 | Timeoutable processes | 🟡 | ✅ | ✅ | ❌ | Region-call timeouts; not full timeoutable-process model |
+| 9.2 | Timeoutable processes | ✅ | ✅ | ✅ | ❌ | Multiple nested time supervisions with earliest-expiry selection, handler matching, cooperative `WAIT`/`EXPIRED`, `AFTER ... DELAY`, and timeoutable delay/receive/buffer-send/region/task waits |
 | 9.3 | Timing actions | ✅ | ✅ | ✅ | 🟡 | `DELAY`, `DELAY CASE`, `AT`, `AFTER` subset |
 | 9.4 | Built-in routines for time | 🟡 | ✅ | ✅ | 🟡 | Duration/time constructors and index helpers |
 
@@ -201,17 +201,15 @@ Counts are a quick snapshot, not a conformance score:
 - 🟡 partial/simplified: I/O and association/access, text, predefined routines,
   references/dynamic modes, storage, piecewise programming,
   semantics rules, implementation options.
-- ❌ missing: compiler directives, goto action, full timeoutable processes,
-  some concurrency surface in the C backend.
+- ❌ missing: some concurrency surface in the C backend.
 
 ## Priority gaps toward full Z.200
 
 1. **Input/output, association, and access model** (7.1–7.5) — largest subsystem.
 2. **Standard predefined routines and attributes** (6.20, 13.1, Appendix III).
 3. **Compiler directives** (2.6).
-4. **Timeoutable process model** (9.2, 11.1).
-5. **References, dynamic modes, storage lifetimes** (3.7, 3.14, 10.9).
-6. **Conformance evidence**: map every row to fixtures and audit Appendix IV
+4. **References, dynamic modes, storage lifetimes** (3.7, 3.14, 10.9).
+5. **Conformance evidence**: map every row to fixtures and audit Appendix IV
    examples.
 
 ## Maintenance rule

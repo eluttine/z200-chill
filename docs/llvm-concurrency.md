@@ -124,6 +124,9 @@ scheduler state directly.
   ready/blocked/timer counts on stderr.
 - Optional virtual-time mode for deterministic timer tests:
   `Z200C_VIRTUAL_TIME=1` advances to the next deadline without sleeping.
+- Time supervision uses a per-process stack with earliest-expiry selection and
+  timeout-id matching across nested timing handlers; `AFTER ... DELAY` pushes a
+  pending supervision activated at the next timeoutable runtime wait.
 - Priority guarantees: event wake-ups and delayed buffer senders select highest
   priority with FIFO ties; pending signals and mixed `RECEIVE CASE` alternatives
   select highest priority; task workers process jobs by priority and yield
