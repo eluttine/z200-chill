@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.17.0
+
+Release focus: **LLVM action completeness and conformance**.
 
 ### Added
 
@@ -53,6 +55,18 @@
 
 - LLVM statement-list cleanup marks around labelled actions no longer break
   dominance for jumps into a label.
+
+### Known limitations
+
+- The cooperative scheduler remains single-threaded and does not provide OS-thread
+  parallelism or full timeoutable-process semantics.
+- Moreta dispatch remains static by declared mode, and grant schema 1 does not
+  serialize cross-package `BASED_ON`/abstract/final/assignable metadata.
+- Generalized record modes exclude variant-structure, dynamic parameterized,
+  non-null `PTR`, abstract/non-assignable moreta, and non-value fields.
+- Nested `REF`/`ROW` modes, full storage-lifetime semantics, and full piecewise
+  remote execution remain outside the documented subset.
+- The C backend remains a frozen maintenance-only sequential fallback.
 
 ## 1.16.0
 

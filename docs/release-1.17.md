@@ -1,5 +1,7 @@
 # 1.17 development plan
 
+Status: **complete**. Release checklist: [release-1.17.0.md](release-1.17.0.md).
+
 Branch: `1.17-dev`
 
 Release focus: **LLVM action completeness**.
@@ -43,4 +45,4 @@ Release focus: **LLVM action completeness**.
 
 ## Accumulating
 
-- No explicit `1.17` blockers remaining; release when requested.
+- None; released as `v1.17.0`.
