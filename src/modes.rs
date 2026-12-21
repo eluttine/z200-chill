@@ -203,6 +203,10 @@ pub enum MoretaComponent {
         destructor: bool,
         visibility: ComponentVisibility,
         implemented: bool,
+        reimplement: bool,
+        final_proc: bool,
+        incomplete: bool,
+        assertions: bool,
     },
     Mode {
         name: String,
@@ -324,11 +328,25 @@ impl ModeTable {
     }
 
     pub fn moreta_component_inherited(&self, id: MoretaId, name: &str) -> Option<&MoretaComponent> {
+        let mut visiting = HashSet::new();
+        self.moreta_component_inherited_inner(id, name, &mut visiting)
+    }
+
+    fn moreta_component_inherited_inner(
+        &self,
+        id: MoretaId,
+        name: &str,
+        visiting: &mut HashSet<MoretaId>,
+    ) -> Option<&MoretaComponent> {
+        if !visiting.insert(id) {
+            return None;
+        }
         if let Some(component) = self.moreta_component(id, name) {
             return Some(component);
         }
-        for base in &self.get_moreta(id).bases {
-            if let Some(component) = self.moreta_component_inherited(*base, name) {
+        let mode = self.get_moreta(id);
+        for base in mode.bases.iter().chain(mode.implements.iter()) {
+            if let Some(component) = self.moreta_component_inherited_inner(*base, name, visiting) {
                 return Some(component);
             }
         }
@@ -363,13 +381,27 @@ impl ModeTable {
     }
 
     pub fn moreta_is_base_of(&self, current: MoretaId, candidate: MoretaId) -> bool {
+        let mut visiting = HashSet::new();
+        self.moreta_is_base_of_inner(current, candidate, &mut visiting)
+    }
+
+    fn moreta_is_base_of_inner(
+        &self,
+        current: MoretaId,
+        candidate: MoretaId,
+        visiting: &mut HashSet<MoretaId>,
+    ) -> bool {
         if current == candidate {
             return true;
         }
-        self.get_moreta(current)
-            .bases
+        if !visiting.insert(current) {
+            return false;
+        }
+        let mode = self.get_moreta(current);
+        mode.bases
             .iter()
-            .any(|base| self.moreta_is_base_of(*base, candidate))
+            .chain(mode.implements.iter())
+            .any(|base| self.moreta_is_base_of_inner(*base, candidate, visiting))
     }
 
     pub fn moreta_proc(&self, id: MoretaId, name: &str) -> Option<(ProcType, crate::lexer::Span)> {

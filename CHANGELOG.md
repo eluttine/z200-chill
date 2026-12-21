@@ -4,6 +4,13 @@
 
 ### Added
 
+- Moreta visibility/interface rules: spec-granted public components, internal
+  spec components, body-only private components, inherited internal access with
+  private hiding (fields, methods, mode aliases), `INCOMPLETE` interface
+  signatures, `REIMPLEMENT`/`FINAL` validation, abstract/assignable/final
+  consistency, public assertion procedures, base-mode call visibility checks,
+  structural mode-component matching, and grant-file component visibility/
+  procedure-attribute preservation.
 - Generalized `ACCESS` record modes beyond narrow/wide character lines:
   scalar/range, `FLOAT`, `BOOL`, `CHAR`/`WCHAR`, `BOOLS`, sets/powersets,
   references/rows, NULL-only `PTR`, assignable module modes, fixed structures,

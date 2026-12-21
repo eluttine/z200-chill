@@ -64,8 +64,8 @@ Explicitly **deferred**:
   implemented in both the interpreter and LLVM backend);
 - scheduler fairness/priority guarantees (region/task lock-wait timeouts are now
   supervised by both the interpreter and LLVM backend);
-- complete moreta visibility rules and deeper interface inheritance beyond exact
-  public-component/signature matching;
+- full cross-package `BASED_ON`/abstract/final metadata beyond the grant schema 1
+  component/interface subset;
 - full association/access attribute modification and arbitrary file models;
 - nested `REF`/`ROW` modes and arrays of buffers.
 
@@ -148,12 +148,12 @@ Implemented in `z200c`:
 Not implemented yet (rejected or deferred with a diagnostic):
 
 - priority/fairness scheduling guarantees;
-- deeper interface/`IMPLEMENTS` rules beyond exact public-component matching and full
-  moreta visibility rules;
+- cross-package `BASED_ON`/abstract/final metadata beyond the grant schema 1
+  component/interface subset;
 - complete association/access attribute modification and arbitrary file models;
 - nested `REF`/`ROW` modes and arrays of buffers;
-- deeper moreta visibility/interface rules beyond exact public-component matching
-  and complete association/file models.
+- dynamic dispatch rules beyond the static moreta dispatch subset and complete
+  association/file models.
 
 The interpreter is the semantic reference. The C backend provides the portable
 sequential native subset; the LLVM backend provides the broad native backend,
@@ -857,7 +857,8 @@ ASSERT p.x = 1;
   reference earlier components.
 - `MODULE SPEC` declares the interface components (variables and procedure
   signatures). A matching `MODULE BODY` in the same reach supplies implementations;
-  every interface procedure must have a body component.
+  complete procedure signatures require matching bodies, while `INCOMPLETE`
+  signatures are allowed only in abstract modes/interfaces and must not have bodies.
 - `BASED_ON Base` derives a module mode from another module mode. Base variable and
   procedure components are inherited, but constructors and destructors are not;
   same-named components in the derived body override the base. Base component `INIT` declarations run before derived
@@ -870,8 +871,10 @@ ASSERT p.x = 1;
   visibility and `IMPLEMENTS` links.
 
 Constructors, destructors, and module/region/task mode variants are documented in
-[moreta.md](moreta.md). Remaining limits include deeper interface matching and broader
-moreta visibility rules.
+[moreta.md](moreta.md). Interface modes require `INCOMPLETE` procedure components and
+reject `REIMPLEMENT`; inherited internal components and private hiding are enforced
+across module boundaries, and grant files preserve component visibility and procedure
+flags. Full cross-package `BASED_ON` metadata remains out of scope.
 
 ## 7. Modules and visibility
 

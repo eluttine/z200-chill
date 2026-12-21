@@ -6,6 +6,11 @@ Release focus: **LLVM action completeness**.
 
 ## Completed
 
+- Moreta visibility/interface rules: complete public/internal/private component
+  inheritance and hiding rules, cross-module internal access, `INCOMPLETE`/
+  `REIMPLEMENT`/`FINAL` procedure validation, interface requirements and
+  structural mode-component matching, base-mode call visibility, and grant-file
+  preservation of visibility/procedure flags.
 - Generalized association/access record modes (scalar/range, FLOAT, BOOL,
   CHAR/WCHAR, BOOLS, sets/powersets, references/rows, NULL-only PTR, assignable
   module modes, fixed structures and nested string/bit-string/reference

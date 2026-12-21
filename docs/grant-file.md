@@ -160,7 +160,9 @@ value = "5"
 
 Set representation values are stored as strings so values outside the TOML integer range
 survive a round trip. Module, region, task, and interface modes are recorded with their
-corresponding `kind` and component list.
+corresponding `kind` and component list. Component entries retain `public` plus
+optional backward-compatible visibility (`internal`/`private`) and procedure
+flags (`incomplete`, `reimplement`, `final_proc`, `assertions`).
 
 Text types with an index mode are encoded as `TEXT(n) INT` or `TEXT(n) low:high`
 (and likewise for `WTEXT`). Access types use `ACCESS <record-mode>` with

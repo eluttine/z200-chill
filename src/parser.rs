@@ -1399,7 +1399,8 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
-        let (_constructor, _destructor, _reimplement) = self.parse_component_attributes();
+        let (_constructor, _destructor, _reimplement, _incomplete, _final_proc) =
+            self.parse_component_attributes();
         let (pre, post) = self.parse_proc_conditions()?;
         self.expect_semicolon()?;
         let declarations = self.parse_declarations(false, false)?;
@@ -1432,6 +1433,8 @@ impl<'a> Parser<'a> {
                 constructor: false,
                 destructor: false,
                 reimplement: false,
+                incomplete: false,
+                final_proc: false,
                 pre,
                 post,
                 declarations,
@@ -1553,10 +1556,12 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_component_attributes(&mut self) -> (bool, bool, bool) {
+    fn parse_component_attributes(&mut self) -> (bool, bool, bool, bool, bool) {
         let mut constructor = false;
         let mut destructor = false;
         let mut reimplement = false;
+        let mut incomplete = false;
+        let mut final_proc = false;
         loop {
             if self.at_keyword(Keyword::Constr) {
                 self.advance();
@@ -1567,13 +1572,19 @@ impl<'a> Parser<'a> {
             } else if self.at_keyword(Keyword::Reimplement) {
                 self.advance();
                 reimplement = true;
+            } else if self.at_keyword(Keyword::Incomplete) {
+                self.advance();
+                incomplete = true;
+            } else if self.at_keyword(Keyword::Final) {
+                self.advance();
+                final_proc = true;
             } else if self.at_keyword(Keyword::Inline) || self.at_keyword(Keyword::Simple) {
                 self.advance();
             } else {
                 break;
             }
         }
-        (constructor, destructor, reimplement)
+        (constructor, destructor, reimplement, incomplete, final_proc)
     }
 
     fn parse_process(&mut self) -> Result<ProcessDef, Error> {
@@ -1620,7 +1631,8 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
-        let (constructor, destructor, reimplement) = self.parse_component_attributes();
+        let (constructor, destructor, reimplement, incomplete, final_proc) =
+            self.parse_component_attributes();
         let (pre, post) = self.parse_proc_conditions()?;
 
         self.expect_semicolon()?;
@@ -1652,6 +1664,8 @@ impl<'a> Parser<'a> {
             constructor,
             destructor,
             reimplement,
+            incomplete,
+            final_proc,
             pre,
             post,
             declarations,
@@ -1668,7 +1682,8 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
-        let (constructor, destructor, reimplement) = self.parse_component_attributes();
+        let (constructor, destructor, reimplement, incomplete, final_proc) =
+            self.parse_component_attributes();
 
         self.expect_keyword(Keyword::End)?;
         if let Some(TokenKind::Identifier(trailing)) = self.kind() {
@@ -1690,6 +1705,8 @@ impl<'a> Parser<'a> {
             constructor,
             destructor,
             reimplement,
+            incomplete,
+            final_proc,
             span: Span::new(self.source, start.start, end.end),
         })
     }

@@ -81,6 +81,24 @@ pub struct GrantComponent {
     pub destructor: bool,
     #[serde(default = "default_public")]
     pub public: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<GrantComponentVisibility>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reimplement: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_proc: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assertions: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GrantComponentVisibility {
+    Public,
+    Internal,
+    Private,
 }
 
 fn default_public() -> bool {
@@ -242,6 +260,11 @@ impl GrantFile {
                                     destructor: false,
                                     public: *visibility
                                         == crate::modes::ComponentVisibility::Public,
+                                    visibility: grant_visibility(*visibility),
+                                    reimplement: false,
+                                    final_proc: false,
+                                    incomplete: false,
+                                    assertions: false,
                                 },
                                 crate::modes::MoretaComponent::Proc {
                                     name,
@@ -249,6 +272,10 @@ impl GrantFile {
                                     constructor,
                                     destructor,
                                     visibility,
+                                    reimplement,
+                                    final_proc,
+                                    incomplete,
+                                    assertions,
                                     ..
                                 } => GrantComponent {
                                     name: name.clone(),
@@ -276,6 +303,11 @@ impl GrantFile {
                                     destructor: *destructor,
                                     public: *visibility
                                         == crate::modes::ComponentVisibility::Public,
+                                    visibility: grant_visibility(*visibility),
+                                    reimplement: *reimplement,
+                                    final_proc: *final_proc,
+                                    incomplete: *incomplete,
+                                    assertions: *assertions,
                                 },
                                 crate::modes::MoretaComponent::Mode {
                                     name,
@@ -295,6 +327,11 @@ impl GrantFile {
                                     destructor: false,
                                     public: *visibility
                                         == crate::modes::ComponentVisibility::Public,
+                                    visibility: grant_visibility(*visibility),
+                                    reimplement: false,
+                                    final_proc: false,
+                                    incomplete: false,
+                                    assertions: false,
                                 },
                             })
                             .collect(),
@@ -431,7 +468,10 @@ impl GrantFile {
                         Ok(program::ModeComponentInfo::Var {
                             name: component.name.clone(),
                             ty: parse_external_type(ty, &definitions)?,
-                            public: component.public,
+                            visibility: parse_grant_visibility(
+                                component.visibility,
+                                component.public,
+                            ),
                         })
                     }
                     GrantComponentKind::Procedure => {
@@ -466,7 +506,14 @@ impl GrantFile {
                             result,
                             constructor: component.constructor,
                             destructor: component.destructor,
-                            public: component.public,
+                            visibility: parse_grant_visibility(
+                                component.visibility,
+                                component.public,
+                            ),
+                            reimplement: component.reimplement,
+                            final_proc: component.final_proc,
+                            incomplete: component.incomplete,
+                            assertions: component.assertions,
                         })
                     }
                     GrantComponentKind::Mode => {
@@ -479,7 +526,10 @@ impl GrantFile {
                         Ok(program::ModeComponentInfo::Mode {
                             name: component.name.clone(),
                             ty: parse_external_type(ty, &definitions)?,
-                            public: component.public,
+                            visibility: parse_grant_visibility(
+                                component.visibility,
+                                component.public,
+                            ),
                         })
                     }
                 })
@@ -679,6 +729,29 @@ fn validate_external_type(ty: &program::ExternalType) -> Result<(), String> {
         | program::ExternalType::Row(element) => validate_external_type(element),
         program::ExternalType::Buffer { element, .. } => validate_external_type(element),
         _ => Ok(()),
+    }
+}
+
+fn grant_visibility(
+    visibility: crate::modes::ComponentVisibility,
+) -> Option<GrantComponentVisibility> {
+    match visibility {
+        crate::modes::ComponentVisibility::Public => None,
+        crate::modes::ComponentVisibility::Internal => Some(GrantComponentVisibility::Internal),
+        crate::modes::ComponentVisibility::Private => Some(GrantComponentVisibility::Private),
+    }
+}
+
+fn parse_grant_visibility(
+    visibility: Option<GrantComponentVisibility>,
+    public: bool,
+) -> crate::modes::ComponentVisibility {
+    match visibility {
+        Some(GrantComponentVisibility::Public) => crate::modes::ComponentVisibility::Public,
+        Some(GrantComponentVisibility::Internal) => crate::modes::ComponentVisibility::Internal,
+        Some(GrantComponentVisibility::Private) => crate::modes::ComponentVisibility::Private,
+        None if public => crate::modes::ComponentVisibility::Public,
+        None => crate::modes::ComponentVisibility::Internal,
     }
 }
 
@@ -1788,6 +1861,9 @@ END M;
         assert!(mode.components.iter().any(|component| {
             component.name == "Get" && component.kind == GrantComponentKind::Procedure
         }));
+        assert!(mode.components.iter().all(|component| {
+            !component.public && component.visibility == Some(GrantComponentVisibility::Private)
+        }));
 
         let parsed = GrantFile::from_toml(&grant.to_toml().unwrap()).unwrap();
         let interface = parsed.to_interface().unwrap();
@@ -1961,7 +2037,7 @@ M: MODULE
   GRANT I, P;
   NEWMODE I = INTERFACE
     GRANT Get;
-    Get: PROC () RETURNS (INT) END;
+    Get: PROC () RETURNS (INT) INCOMPLETE END;
   END I;
   NEWMODE P = MODULE SPEC
     GRANT Get;
@@ -1984,6 +2060,11 @@ END M;
         let grant = GrantFile::from_package(&manifest, &program).unwrap();
         let interface = grant.modes.iter().find(|mode| mode.name == "I").unwrap();
         assert_eq!(interface.kind, GrantModeKind::Interface);
+        assert!(interface.components.iter().any(|component| {
+            component.name == "Get"
+                && component.kind == GrantComponentKind::Procedure
+                && component.incomplete
+        }));
         let implementation = grant.modes.iter().find(|mode| mode.name == "P").unwrap();
         assert_eq!(implementation.implements.len(), 1);
         let interface_info = GrantFile::from_toml(&grant.to_toml().unwrap())

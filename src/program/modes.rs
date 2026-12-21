@@ -731,6 +731,9 @@ fn build_mode_definition(
                 .collect();
             for (alias, ty, visibility) in inherited_mode_aliases {
                 if !components.iter().any(|component| component.name() == alias) {
+                    if visibility == ComponentVisibility::Private {
+                        inherited_private.insert(alias.clone());
+                    }
                     components.push(crate::modes::MoretaComponent::Mode {
                         name: alias,
                         ty,
@@ -789,7 +792,7 @@ fn build_mode_definition(
             }
             let is_interface = *kind == crate::ast::MoretaKind::Interface;
             let visibility_for = |name: &str| {
-                if is_interface || public_names.contains(name) {
+                if is_interface || (public_names.contains(name) && spec_components.contains(name)) {
                     ComponentVisibility::Public
                 } else if spec_components.contains(name) {
                     ComponentVisibility::Internal
@@ -842,6 +845,10 @@ fn build_mode_definition(
                             destructor: proc_def.destructor,
                             visibility: visibility_for(&proc_def.name),
                             implemented: true,
+                            reimplement: proc_def.reimplement,
+                            final_proc: proc_def.final_proc,
+                            incomplete: proc_def.incomplete,
+                            assertions: proc_def.pre.is_some() || proc_def.post.is_some(),
                         });
                     }
                     Declaration::ProcSignature(signature) => {
@@ -867,6 +874,10 @@ fn build_mode_definition(
                             destructor: signature.destructor,
                             visibility: visibility_for(&signature.name),
                             implemented: false,
+                            reimplement: signature.reimplement,
+                            final_proc: signature.final_proc,
+                            incomplete: signature.incomplete,
+                            assertions: false,
                         });
                     }
                     Declaration::Visibility(_) => {}
@@ -991,6 +1002,199 @@ fn build_mode_definition(
                     }
                 }
             }
+            let declared_proc_names: HashSet<String> = declarations
+                .iter()
+                .filter_map(|declaration| match declaration {
+                    Declaration::Proc(proc_def) => Some(proc_def.name.clone()),
+                    Declaration::ProcSignature(signature) => Some(signature.name.clone()),
+                    _ => None,
+                })
+                .collect();
+            if is_interface && !implements.is_empty() {
+                return Err(Error::new(
+                    mode_def.span,
+                    "an interface mode cannot use IMPLEMENTS",
+                ));
+            }
+            let immediate_bases: Vec<types::MoretaId> = base_ids
+                .iter()
+                .chain(interface_ids.iter())
+                .copied()
+                .collect();
+            for component in &components {
+                let crate::modes::MoretaComponent::Proc {
+                    name,
+                    signature,
+                    constructor,
+                    destructor,
+                    visibility,
+                    implemented,
+                    reimplement,
+                    final_proc,
+                    incomplete,
+                    assertions,
+                    ..
+                } = component
+                else {
+                    continue;
+                };
+                if is_interface {
+                    if *constructor || *destructor {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "interface mode `{}` cannot declare constructor or destructor `{name}`",
+                                mode_def.name
+                            ),
+                        ));
+                    }
+                    if !*incomplete {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "interface procedure component `{name}` must specify INCOMPLETE"
+                            ),
+                        ));
+                    }
+                    if *reimplement {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "interface procedure component `{name}` must not specify REIMPLEMENT"
+                            ),
+                        ));
+                    }
+                }
+                if *incomplete && *implemented {
+                    return Err(Error::new(
+                        mode_def.span,
+                        format!(
+                            "incomplete procedure component `{name}` must not have a body definition"
+                        ),
+                    ));
+                }
+                if *incomplete && *visibility != ComponentVisibility::Public {
+                    return Err(Error::new(
+                        mode_def.span,
+                        format!("INCOMPLETE procedure component `{name}` must be public"),
+                    ));
+                }
+                if *final_proc && *visibility == ComponentVisibility::Private {
+                    return Err(Error::new(
+                        mode_def.span,
+                        format!("FINAL procedure component `{name}` must not be private"),
+                    ));
+                }
+                if *assertions && *visibility != ComponentVisibility::Public {
+                    return Err(Error::new(
+                        mode_def.span,
+                        format!(
+                            "procedure component `{name}` with PRE/POST assertions must be public"
+                        ),
+                    ));
+                }
+                if *reimplement {
+                    if *visibility != ComponentVisibility::Public {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!("REIMPLEMENT procedure component `{name}` must be public"),
+                        ));
+                    }
+                    if *constructor || *destructor {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "constructor or destructor `{name}` must not specify REIMPLEMENT"
+                            ),
+                        ));
+                    }
+                    let base_match = immediate_bases.iter().find_map(|base| {
+                        let candidate = table.moreta_component_inherited(*base, name)?;
+                        match candidate {
+                            crate::modes::MoretaComponent::Proc {
+                                signature: candidate_signature,
+                                constructor: false,
+                                destructor: false,
+                                visibility: ComponentVisibility::Public,
+                                final_proc,
+                                ..
+                            } if candidate_signature == signature => Some((*base, *final_proc)),
+                            _ => None,
+                        }
+                    });
+                    let Some((_base, base_final)) = base_match else {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "REIMPLEMENT procedure `{name}` in mode `{}` requires a matching public base procedure",
+                                mode_def.name
+                            ),
+                        ));
+                    };
+                    if base_final {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "cannot reimplement FINAL procedure `{name}` in mode `{}`",
+                                mode_def.name
+                            ),
+                        ));
+                    }
+                } else if declared_proc_names.contains(name) {
+                    for base in &immediate_bases {
+                        if let Some(crate::modes::MoretaComponent::Proc {
+                            final_proc: true,
+                            visibility: ComponentVisibility::Public,
+                            ..
+                        }) = table.moreta_component_inherited(*base, name)
+                        {
+                            return Err(Error::new(
+                                mode_def.span,
+                                format!(
+                                    "cannot override FINAL procedure `{name}` in mode `{}`",
+                                    mode_def.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            let has_incomplete = components.iter().any(|component| {
+                matches!(
+                    component,
+                    crate::modes::MoretaComponent::Proc {
+                        incomplete: true,
+                        ..
+                    }
+                )
+            });
+            if has_incomplete && !*abstract_attr && !is_interface {
+                return Err(Error::new(
+                    mode_def.span,
+                    format!(
+                        "module mode `{}` with incomplete components must specify ABSTRACT",
+                        mode_def.name
+                    ),
+                ));
+            }
+            if has_incomplete && *final_attr {
+                return Err(Error::new(
+                    mode_def.span,
+                    format!(
+                        "FINAL mode `{}` must not contain incomplete components",
+                        mode_def.name
+                    ),
+                ));
+            }
+            if *abstract_attr && *assignable {
+                return Err(Error::new(
+                    mode_def.span,
+                    format!(
+                        "mode `{}` cannot be both ABSTRACT and ASSIGNABLE",
+                        mode_def.name
+                    ),
+                ));
+            }
             for (interface_name, interface_id) in &required_interfaces {
                 for component in &table.moretas[interface_id.0].components {
                     let ok = match component {
@@ -1016,11 +1220,15 @@ fn build_mode_definition(
                                 crate::modes::MoretaComponent::Proc {
                                     name: candidate_name,
                                     signature: candidate_signature,
-                                    implemented: true,
+                                    constructor: false,
+                                    destructor: false,
+                                    implemented,
+                                    incomplete,
                                     visibility,
                                     ..
                                 } if candidate_name == name
                                     && candidate_signature == signature
+                                    && (*implemented || *incomplete)
                                     && *visibility == ComponentVisibility::Public
                             )
                         }),
@@ -1122,16 +1330,70 @@ fn structurally_equivalent(left: Type, right: Type, table: &crate::modes::ModeTa
     }
     match (left, right) {
         (Type::Struct(left_id), Type::Struct(right_id)) => {
-            let left_fields = &table.get(left_id).fields;
-            let right_fields = &table.get(right_id).fields;
+            let left_mode = table.get(left_id);
+            let right_mode = table.get(right_id);
+            if left_mode.variant.is_some() || right_mode.variant.is_some() {
+                return false;
+            }
+            let left_fields = &left_mode.fields;
+            let right_fields = &right_mode.fields;
             left_fields.len() == right_fields.len()
                 && left_fields.iter().zip(right_fields).all(|(left, right)| {
                     left.name == right.name && structurally_equivalent(left.ty, right.ty, table)
                 })
         }
+        (Type::Set(left_id), Type::Set(right_id)) => {
+            let mut left_elements = table.get_set(left_id).elements.clone();
+            let mut right_elements = table.get_set(right_id).elements.clone();
+            left_elements.sort_by_key(|(_, value)| *value);
+            right_elements.sort_by_key(|(_, value)| *value);
+            left_elements.len() == right_elements.len()
+                && left_elements
+                    .iter()
+                    .zip(&right_elements)
+                    .all(|(left, right)| left.1 == right.1)
+        }
         (Type::Array(left), Type::Array(right)) => {
             left.low == right.low
                 && left.high == right.high
+                && structurally_equivalent(left.element.ty(), right.element.ty(), table)
+        }
+        (Type::MultiArray(left), Type::MultiArray(right)) => {
+            left.dimensions() == right.dimensions()
+                && structurally_equivalent(left.element.ty(), right.element.ty(), table)
+        }
+        (Type::Ref(left), Type::Ref(right)) => {
+            ref_targets_structurally_equivalent(left, right, table)
+        }
+        (Type::Row(left), Type::Row(right)) => {
+            ref_targets_structurally_equivalent(left, right, table)
+        }
+        _ => false,
+    }
+}
+
+fn ref_targets_structurally_equivalent(
+    left: types::RefTarget,
+    right: types::RefTarget,
+    table: &crate::modes::ModeTable,
+) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left, right) {
+        (types::RefTarget::Struct(left), types::RefTarget::Struct(right)) => {
+            structurally_equivalent(Type::Struct(left), Type::Struct(right), table)
+        }
+        (types::RefTarget::Set(left), types::RefTarget::Set(right)) => {
+            structurally_equivalent(Type::Set(left), Type::Set(right), table)
+        }
+        (types::RefTarget::Array(left), types::RefTarget::Array(right)) => {
+            left.low == right.low
+                && left.high == right.high
+                && structurally_equivalent(left.element.ty(), right.element.ty(), table)
+        }
+        (types::RefTarget::MultiArray(left), types::RefTarget::MultiArray(right)) => {
+            left.dimensions() == right.dimensions()
                 && structurally_equivalent(left.element.ty(), right.element.ty(), table)
         }
         _ => false,

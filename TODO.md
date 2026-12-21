@@ -73,7 +73,7 @@ silently skipped.
 
 These require design updates before implementation:
 
-- [ ] Moreta visibility/interface rules beyond the frozen 1.0 model.
+- [x] Moreta visibility/interface rules beyond the frozen 1.0 model (component visibility inheritance/hiding, interface `INCOMPLETE`/`REIMPLEMENT`/`FINAL` rules, abstract/final/assignable consistency, grant visibility flags; static dispatch and cross-package `BASED_ON` metadata remain).
 - [x] Association attribute model, `MODIFY` mutation, connection ownership, and truncation.
 - [x] Generalized association/file record modes beyond line records (scalar, strings/bit strings, sets/powersets, references/rows, NULL-only PTR, assignable module modes, fixed/nested structure/array composites, explicit variable-length DYNAMIC; variant/dynamic parameterized records and non-value fields excluded).
 - [ ] Scheduler fairness/priority guarantees.

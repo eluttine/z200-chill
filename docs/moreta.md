@@ -28,7 +28,9 @@ Z.200 requirements.
   interface, including variables, procedures, and mode components,
 - `ABSTRACT` and `FINAL` mode attributes,
 - `ASSIGNABLE` module modes with whole-object assignment,
-- public/internal component visibility derived from spec `GRANT` statements,
+- public/internal/private component visibility derived from spec `GRANT`
+  statements and spec/body membership,
+- `INCOMPLETE`, `REIMPLEMENT`, and `FINAL` procedure component attributes,
 - `INVARIANT boolean-expression` at the end of a mode body.
 
 ## Object semantics
@@ -37,13 +39,21 @@ Z.200 requirements.
 - Module-mode objects are **not assignable by default**. `ASSIGNABLE` module modes
   support whole-object assignment; region and task modes remain non-assignable.
 - Components granted by a module-mode spec are public. Spec components that are not
-  granted are internal. Components present only in the body are private.
+  granted are internal. Components present only in the body are private, even if
+  named by a body `GRANT`.
 - External access requires a public component. The defining module can access public,
   internal, and private components.
 - Inheritance copies components with their visibility. Internal base components remain
-  accessible to derived-mode bodies; private base components are stored but are not
-  name-visible in derived bodies. `IMPLEMENTS` requires a public component with a
-  matching mode/signature.
+  accessible to derived-mode bodies (including across modules); private base
+  components, methods, and mode aliases are stored but hidden in derived bodies.
+- `IMPLEMENTS` requires public components with matching signatures or structurally
+  equivalent mode components; inherited interface components participate in matching.
+- Interface procedure components must be `INCOMPLETE` and cannot be `REIMPLEMENT`.
+  Modes containing incomplete components must be `ABSTRACT`; `FINAL` modes cannot be
+  incomplete, and `FINAL` procedures cannot be private or reimplemented.
+- `REIMPLEMENT` procedures must be public, target a matching public base procedure,
+  and cannot reimplement constructors/destructors or the wrong base signature.
+  Procedure components with `PRE`/`POST` assertions must be public.
 - Moreta modes can appear in grant interfaces with their component visibility,
   interface kind, and `IMPLEMENTS` links.
 - Objects are initialized when their declaration is executed.
@@ -106,10 +116,8 @@ declarations can satisfy interface mode requirements.
 
 ## Not implemented
 
-- deeper interface/implementation validation beyond exact component and signature
-  matching,
-- complete moreta visibility rules beyond the supported public/internal/private and
-  inherited-private behavior.
+- dynamic dispatch rules beyond the documented static dispatch model;
+- cross-package `BASED_ON`/abstract/final/assignable metadata beyond the grant-file
+  component visibility and procedure attributes preserved in schema 1.
 
-These exclusions are deliberate. Adding them should be a separate design step rather
-than an incidental extension.
+These exclusions are deliberate and tracked in the conformance notes.

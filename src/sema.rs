@@ -1133,6 +1133,13 @@ impl Checker {
                             "REIMPLEMENT is not supported yet",
                         ));
                     }
+                    if proc_def.incomplete {
+                        return Err(Error::coded(
+                            "E0409",
+                            proc_def.span,
+                            "INCOMPLETE is only valid for component procedure signatures",
+                        ));
+                    }
                     let signature = self.signature_from_params(
                         &proc_def.params,
                         &proc_def.result,
@@ -2340,11 +2347,28 @@ impl Checker {
 
     fn component_visible(&self, id: types::MoretaId, name: &str) -> bool {
         let mode = self.modes.get_moreta(id);
-        mode.module == self.current_module
-            || matches!(
-                self.modes.moreta_visibility(id, name),
-                Some(crate::modes::ComponentVisibility::Public)
-            )
+        let Some(visibility) = self.modes.moreta_visibility(id, name) else {
+            return false;
+        };
+        let hidden_inherited = mode.inherited_private.contains(name);
+        if let Some(current) = self.current_moreta {
+            if hidden_inherited && (current == id || self.modes.moreta_is_base_of(current, id)) {
+                return false;
+            }
+            if current == id {
+                return true;
+            }
+            match visibility {
+                crate::modes::ComponentVisibility::Public => true,
+                crate::modes::ComponentVisibility::Internal => {
+                    self.modes.moreta_is_base_of(current, id)
+                }
+                crate::modes::ComponentVisibility::Private => false,
+            }
+        } else {
+            mode.module == self.current_module
+                || visibility == crate::modes::ComponentVisibility::Public
+        }
     }
 
     fn lookup_signal(&self, name: &str) -> Option<Vec<Type>> {
@@ -3461,6 +3485,18 @@ impl Checker {
                 "method call requires a module-mode object",
             ));
         };
+        if self.current_moreta.is_some_and(|current| {
+            self.modes
+                .get_moreta(current)
+                .inherited_private
+                .contains(method)
+        }) {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                format!("private inherited component `{method}` is not visible in a derived mode"),
+            ));
+        }
         if !self.component_visible(id, method) {
             return Err(Error::coded(
                 "E0400",
@@ -3555,9 +3591,12 @@ impl Checker {
     fn check_field(&mut self, base: &Expr, field: &str, span: Span) -> Result<Type, Error> {
         let base_ty = self.check_expr(base)?;
         if let Type::Moreta(id) = base_ty {
-            if self.current_moreta == Some(id)
-                && self.modes.get_moreta(id).inherited_private.contains(field)
-            {
+            if self.current_moreta.is_some_and(|current| {
+                self.modes
+                    .get_moreta(current)
+                    .inherited_private
+                    .contains(field)
+            }) {
                 return Err(Error::coded(
                     "E0400",
                     span,
@@ -4454,6 +4493,13 @@ impl Checker {
                         format!("`{mode_name}` is not a base mode of the current mode"),
                     ));
                 }
+            }
+            if !self.component_visible(base_id, proc_name) {
+                return Err(Error::coded(
+                    "E0400",
+                    span,
+                    format!("component `{proc_name}` is not visible in `{mode_name}`"),
+                ));
             }
             let Some((signature, _)) = self.modes.moreta_proc(base_id, proc_name) else {
                 return Err(Error::coded(

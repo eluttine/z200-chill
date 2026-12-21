@@ -296,6 +296,8 @@ pub struct ProcSignature {
     pub constructor: bool,
     pub destructor: bool,
     pub reimplement: bool,
+    pub incomplete: bool,
+    pub final_proc: bool,
     pub span: Span,
 }
 
@@ -455,6 +457,8 @@ pub struct ProcDef {
     pub constructor: bool,
     pub destructor: bool,
     pub reimplement: bool,
+    pub incomplete: bool,
+    pub final_proc: bool,
     pub pre: Option<Box<Expr>>,
     pub post: Option<Box<Expr>>,
     pub declarations: Vec<Declaration>,
