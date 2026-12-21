@@ -227,6 +227,8 @@ typedef struct ZProcess {
     int64_t deadlines[64];
     int deadline_depth;
     int done;
+    int is_task;
+    int is_main;
     struct ZProcess *next;
 } ZProcess;
 
@@ -333,6 +335,7 @@ typedef struct ZSignalWaiter {
     int32_t index;
     int32_t has_target;
     ZProcess *target;
+    uint64_t sequence;
     struct ZSignalWaiter *next;
 } ZSignalWaiter;
 
@@ -361,6 +364,8 @@ static ZLockEntry *z_lock_entries = NULL;
 typedef struct ZTaskJob {
     void (*entry)(void *);
     void *env;
+    int64_t priority;
+    uint64_t sequence;
     struct ZTaskJob *next;
 } ZTaskJob;
 
@@ -375,12 +380,14 @@ struct ZTask {
 };
 
 static ZTask *z_tasks = NULL;
+static uint64_t z_task_sequence = 0;
 
 struct ZBufferWaiter {
     ZWaitGroup *group;
     int32_t index;
     int32_t is_sender;
     int64_t priority;
+    uint64_t sequence;
     int64_t *values;
     int64_t value_count;
     struct ZBufferWaiter *next;
@@ -419,6 +426,7 @@ static ZHandler *z_main_handlers = NULL;
 static ZCleanup *z_main_cleanups = NULL;
 static int z_runtime_initialized = 0;
 static int z_runtime_terminated = 0;
+static int z_main_process_done = 0;
 
 static size_t z_process_stack_size(void) {
     const char *value = getenv("Z200C_PROCESS_STACK");
@@ -877,7 +885,7 @@ void z_signal_send(ZSignal *signal, const int64_t *values, int64_t count, ZProce
         if (!cursor->group->done
             && (target == NULL || cursor->group->process == target)
             && (!cursor->has_target || cursor->target == target)) {
-            if (best == NULL || cursor->index < best->index) {
+            if (best == NULL || cursor->sequence < best->sequence) {
                 best = cursor;
             }
         }
@@ -937,25 +945,61 @@ static void z_signal_remove_waiter(ZSignal *signal, ZWaitGroup *group) {
     }
 }
 
+static ZSignalMessage *z_signal_best_pending(ZSignal *signal, ZProcess *process) {
+    ZSignalMessage *best = NULL;
+    ZSignalMessage *message = signal->pending;
+    while (message != NULL) {
+        if ((!message->has_target || message->target == process)
+            && (best == NULL
+                || message->priority > best->priority
+                || (message->priority == best->priority
+                    && message->sequence < best->sequence))) {
+            best = message;
+        }
+        message = message->next;
+    }
+    return best;
+}
+
+static void z_signal_remove_pending(ZSignal *signal, ZSignalMessage *target) {
+    ZSignalMessage **cursor = &signal->pending;
+    while (*cursor != NULL) {
+        if (*cursor == target) {
+            *cursor = target->next;
+            return;
+        }
+        cursor = &(*cursor)->next;
+    }
+}
+
 int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max_values, int block) {
     ZProcess *process = z_current_process;
+    ZSignal *best_signal = NULL;
+    ZSignalMessage *best = NULL;
+    int64_t best_index = -1;
     for (int64_t index = 0; index < count; index++) {
-        ZSignal *signal = signals[index];
-        ZSignalMessage **cursor = &signal->pending;
-        while (*cursor != NULL) {
-            ZSignalMessage *message = *cursor;
-            if (!message->has_target || message->target == process) {
-                *cursor = message->next;
-                int64_t limit = message->count < max_values ? message->count : max_values;
-                for (int64_t value = 0; value < limit; value++) {
-                    values[value] = message->values[value];
-                }
-                free(message->values);
-                free(message);
-                return (int32_t)index;
-            }
-            cursor = &message->next;
+        ZSignalMessage *candidate = z_signal_best_pending(signals[index], process);
+        if (candidate == NULL) {
+            continue;
         }
+        if (best == NULL
+            || candidate->priority > best->priority
+            || (candidate->priority == best->priority
+                && candidate->sequence < best->sequence)) {
+            best = candidate;
+            best_signal = signals[index];
+            best_index = index;
+        }
+    }
+    if (best != NULL) {
+        z_signal_remove_pending(best_signal, best);
+        int64_t limit = best->count < max_values ? best->count : max_values;
+        for (int64_t value = 0; value < limit; value++) {
+            values[value] = best->values[value];
+        }
+        free(best->values);
+        free(best);
+        return (int32_t)best_index;
     }
     if (!block) {
         return -1;
@@ -980,6 +1024,7 @@ int32_t z_receive(ZSignal **signals, int64_t count, int64_t *values, int64_t max
         waiter->index = (int32_t)index;
         waiter->has_target = 0;
         waiter->target = NULL;
+        waiter->sequence = z_waiter_sequence++;
         waiter->next = signals[index]->waiters;
         signals[index]->waiters = waiter;
     }
@@ -1064,21 +1109,62 @@ static void z_buffer_remove_sender(ZBuffer *buffer, ZWaitGroup *group) {
 }
 
 static void z_buffer_promote_sender(ZBuffer *buffer) {
-    ZBufferWaiter *sender = buffer->senders;
-    if (sender == NULL) {
+    ZBufferWaiter *best = NULL;
+    ZBufferWaiter *previous = NULL;
+    ZBufferWaiter *best_previous = NULL;
+    ZBufferWaiter *cursor = buffer->senders;
+    while (cursor != NULL) {
+        if (best == NULL
+            || cursor->priority > best->priority
+            || (cursor->priority == best->priority
+                && cursor->sequence < best->sequence)) {
+            best = cursor;
+            best_previous = previous;
+        }
+        previous = cursor;
+        cursor = cursor->next;
+    }
+    if (best == NULL) {
         return;
     }
-    buffer->senders = sender->next;
-    z_buffer_enqueue(buffer, sender->values, sender->value_count, sender->priority, sender->group->process);
-    sender->values = NULL;
-    sender->group->done = 1;
-    sender->group->index = (int32_t)buffer->count;
-    if (sender->group->process != NULL) {
-        z_ready_push(sender->group->process);
+    if (best_previous == NULL) {
+        buffer->senders = best->next;
+    } else {
+        best_previous->next = best->next;
+    }
+    z_buffer_enqueue(buffer, best->values, best->value_count, best->priority, best->group->process);
+    best->values = NULL;
+    best->group->done = 1;
+    best->group->index = (int32_t)buffer->count;
+    if (best->group->process != NULL) {
+        z_ready_push(best->group->process);
     } else {
         z_main_woken = 1;
     }
-    free(sender);
+    free(best);
+}
+
+static ZBufferWaiter *z_buffer_choose_receiver(ZBuffer *buffer) {
+    ZBufferWaiter *best = NULL;
+    ZBufferWaiter *previous = NULL;
+    ZBufferWaiter *best_previous = NULL;
+    ZBufferWaiter *cursor = buffer->receivers;
+    while (cursor != NULL) {
+        if (best == NULL || cursor->sequence < best->sequence) {
+            best = cursor;
+            best_previous = previous;
+        }
+        previous = cursor;
+        cursor = cursor->next;
+    }
+    if (best != NULL) {
+        if (best_previous == NULL) {
+            buffer->receivers = best->next;
+        } else {
+            best_previous->next = best->next;
+        }
+    }
+    return best;
 }
 
 void z_buffer_init(ZBuffer *buffer, int64_t capacity) {
@@ -1092,9 +1178,8 @@ void z_buffer_init(ZBuffer *buffer, int64_t capacity) {
 
 void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_t priority) {
     z_last_sender_process = z_current_process;
-    ZBufferWaiter *receiver = buffer->receivers;
+    ZBufferWaiter *receiver = z_buffer_choose_receiver(buffer);
     if (receiver != NULL) {
-        buffer->receivers = receiver->next;
         receiver->group->done = 1;
         receiver->group->index = receiver->index;
         receiver->group->sender = z_current_process;
@@ -1138,6 +1223,7 @@ void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_
     waiter->index = 0;
     waiter->is_sender = 1;
     waiter->priority = priority;
+    waiter->sequence = z_waiter_sequence++;
     waiter->values = copy;
     waiter->value_count = count;
     waiter->next = buffer->senders;
@@ -1181,31 +1267,59 @@ static int32_t z_buffer_take(ZBuffer *buffer, int64_t *values, int64_t max_value
 
 int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *values, int64_t max_values, int32_t block) {
     ZProcess *process = z_current_process;
+    int64_t best_index = -1;
+    int64_t best_priority = 0;
+    uint64_t best_sequence = 0;
+    int best_is_signal = 0;
+    ZSignalMessage *best_signal_message = NULL;
     for (int64_t index = 0; index < count; index++) {
         if (entries[index].kind == 0) {
             ZSignal *signal = (ZSignal *)entries[index].location;
-            ZSignalMessage **cursor = &signal->pending;
-            while (*cursor != NULL) {
-                ZSignalMessage *message = *cursor;
-                if (!message->has_target || message->target == process) {
-                    *cursor = message->next;
-                    z_last_sender_process = message->sender;
-                    int64_t limit = message->count < max_values ? message->count : max_values;
-                    for (int64_t value = 0; value < limit; value++) {
-                        values[value] = message->values[value];
-                    }
-                    free(message->values);
-                    free(message);
-                    return (int32_t)index;
-                }
-                cursor = &message->next;
+            ZSignalMessage *message = z_signal_best_pending(signal, process);
+            if (message != NULL
+                && (best_index < 0
+                    || message->priority > best_priority
+                    || (message->priority == best_priority
+                        && message->sequence < best_sequence))) {
+                best_index = index;
+                best_priority = message->priority;
+                best_sequence = message->sequence;
+                best_is_signal = 1;
+                best_signal_message = message;
             }
         } else {
             ZBuffer *buffer = (ZBuffer *)entries[index].location;
-            if (z_buffer_take(buffer, values, max_values)) {
-                return (int32_t)index;
+            ZBufferMessage *message = buffer->head;
+            if (message != NULL
+                && (best_index < 0
+                    || message->priority > best_priority
+                    || (message->priority == best_priority
+                        && message->sequence < best_sequence))) {
+                best_index = index;
+                best_priority = message->priority;
+                best_sequence = message->sequence;
+                best_is_signal = 0;
+                best_signal_message = NULL;
             }
         }
+    }
+    if (best_index >= 0) {
+        if (best_is_signal) {
+            ZSignal *signal = (ZSignal *)entries[best_index].location;
+            ZSignalMessage *message = best_signal_message;
+            z_signal_remove_pending(signal, message);
+            z_last_sender_process = message->sender;
+            int64_t limit = message->count < max_values ? message->count : max_values;
+            for (int64_t value = 0; value < limit; value++) {
+                values[value] = message->values[value];
+            }
+            free(message->values);
+            free(message);
+            return (int32_t)best_index;
+        }
+        ZBuffer *buffer = (ZBuffer *)entries[best_index].location;
+        z_buffer_take(buffer, values, max_values);
+        return (int32_t)best_index;
     }
     if (!block) {
         return -1;
@@ -1230,6 +1344,7 @@ int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *va
             waiter->index = (int32_t)index;
             waiter->has_target = 0;
             waiter->target = NULL;
+            waiter->sequence = z_waiter_sequence++;
             waiter->next = signal->waiters;
             signal->waiters = waiter;
         } else {
@@ -1238,6 +1353,7 @@ int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *va
             waiter->group = &group;
             waiter->index = (int32_t)index;
             waiter->is_sender = 0;
+            waiter->sequence = z_waiter_sequence++;
             waiter->next = buffer->receivers;
             buffer->receivers = waiter;
         }
@@ -1280,6 +1396,13 @@ ZProcess *z_process_current(void) {
     return z_current_process;
 }
 
+ZProcess *z_this_process(void) {
+    if (z_current_process == NULL || z_current_process->is_task || z_current_process->is_main) {
+        z_fail("THIS_FAIL", "THIS cannot be evaluated outside a process or in a task location");
+    }
+    return z_current_process;
+}
+
 ZLock *z_region_lock(void *object) {
     ZLockEntry *entry = z_lock_entries;
     while (entry != NULL) {
@@ -1299,6 +1422,9 @@ ZLock *z_region_lock(void *object) {
 }
 
 static void z_task_worker(void *env) {
+    if (z_current_process != NULL) {
+        z_current_process->is_task = 1;
+    }
     ZTask *task = *(ZTask **)env;
     for (;;) {
         task->waiting = 1;
@@ -1325,6 +1451,7 @@ static void z_task_worker(void *env) {
         job->entry(job->env);
         free(job->env);
         free(job);
+        z_process_yield();
     }
 }
 
@@ -1354,15 +1481,26 @@ ZTask *z_task_for(void *object) {
     return task;
 }
 
-void z_task_enqueue(ZTask *task, void (*entry)(void *), const void *env, int64_t env_size) {
+void z_task_enqueue_priority(
+    ZTask *task,
+    void (*entry)(void *),
+    const void *env,
+    int64_t env_size,
+    int64_t priority
+) {
     if (task == NULL || task->stopped) {
         return;
+    }
+    if (priority < 0) {
+        z_fail("RANGEFAIL", "task call priority must be non-negative");
     }
     ZTaskJob *job = (ZTaskJob *)calloc(1, sizeof(ZTaskJob));
     if (job == NULL) {
         z_fail("SPACEFAIL", "out of memory queueing a task job");
     }
     job->entry = entry;
+    job->priority = priority;
+    job->sequence = z_task_sequence++;
     if (env_size > 0 && env != NULL) {
         job->env = malloc((size_t)env_size);
         if (job->env == NULL) {
@@ -1370,17 +1508,26 @@ void z_task_enqueue(ZTask *task, void (*entry)(void *), const void *env, int64_t
         }
         memcpy(job->env, env, (size_t)env_size);
     }
-    if (task->tail == NULL) {
-        task->head = job;
-        task->tail = job;
-    } else {
-        task->tail->next = job;
+    ZTaskJob **insert = &task->head;
+    while (*insert != NULL
+        && ((*insert)->priority > job->priority
+            || ((*insert)->priority == job->priority
+                && (*insert)->sequence < job->sequence))) {
+        insert = &(*insert)->next;
+    }
+    job->next = *insert;
+    *insert = job;
+    if (job->next == NULL) {
         task->tail = job;
     }
     if (task->waiting) {
         task->waiting = 0;
         z_ready_push(task->worker);
     }
+}
+
+void z_task_enqueue(ZTask *task, void (*entry)(void *), const void *env, int64_t env_size) {
+    z_task_enqueue_priority(task, entry, env, env_size, 0);
 }
 
 void z_task_stop(void *object) {
@@ -1607,6 +1754,9 @@ void z_process_stop(void) {
     if (process == NULL) {
         return;
     }
+    if (process->is_main) {
+        z_runtime_terminate();
+    }
     process->done = 1;
     process->handlers = z_handlers;
     process->cleanups = z_cleanups;
@@ -1659,6 +1809,9 @@ static void z_drain_ready(void) {
             if (process->cleanups != process->cleanup_base) {
                 z_cleanups = process->cleanups;
                 z_cleanup_run(process->cleanup_base);
+            }
+            if (process->is_main) {
+                z_main_process_done = 1;
             }
             z_handlers = z_main_handlers;
             z_cleanups = z_main_cleanups;
@@ -1713,6 +1866,9 @@ void z_runtime_pump_one(void) {
             z_cleanups = process->cleanups;
             z_cleanup_run(process->cleanup_base);
         }
+        if (process->is_main) {
+            z_main_process_done = 1;
+        }
         z_handlers = z_main_handlers;
         z_cleanups = z_main_cleanups;
         free(process->env);
@@ -1720,6 +1876,35 @@ void z_runtime_pump_one(void) {
         munmap(process->stack, process->stack_size);
         free(process);
     }
+}
+
+void z_run_main_body(void (*entry)(void *)) {
+    if (!z_runtime_initialized) {
+        z_runtime_init();
+    }
+    if (z_max_process_steps > 0 && z_process_steps >= z_max_process_steps) {
+        z_step_limit_reached = 1;
+        return;
+    }
+    ZProcess *process = z_process_start(entry, NULL, 0);
+    process->is_main = 1;
+    z_main_process_done = 0;
+    while (!z_main_process_done && !z_runtime_terminated && !z_step_limit_reached) {
+        if (z_ready_head == NULL) {
+            int64_t deadline;
+            if (z_timer_next(&deadline)) {
+                z_advance_timers();
+                continue;
+            }
+            break;
+        }
+        z_runtime_pump_one();
+    }
+    z_current_process = NULL;
+    z_handlers = z_main_handlers;
+    z_cleanups = z_main_cleanups;
+    z_deadline_depth = z_main_deadline_depth;
+    memcpy(z_deadline_stack, z_main_deadlines, sizeof(z_main_deadlines));
 }
 
 void z_runtime_terminate(void) {
@@ -2300,7 +2485,14 @@ void z_association_assign(ZAssociation *target, ZAssociation value) {
     z_string_assign(&target->path, value.path);
     target->associated = value.associated;
     target->existing = value.existing;
+    target->readable = value.readable;
+    target->writeable = value.writeable;
     target->indexable = value.indexable;
+    target->sequencible = value.sequencible;
+    target->variable = value.variable;
+    target->connection_token = value.connection_token;
+    target->next_token = value.next_token;
+    target->position = value.position;
 }
 
 void z_association_assign_slot(ZAssociation *target, const ZAssociation *value) {
@@ -2316,7 +2508,14 @@ void z_association_drop(ZAssociation *value) {
     value->path = NULL;
     value->associated = 0;
     value->existing = 0;
+    value->readable = 0;
+    value->writeable = 0;
     value->indexable = 0;
+    value->sequencible = 0;
+    value->variable = 0;
+    value->connection_token = 0;
+    value->next_token = 0;
+    value->position = 0;
 }
 
 void z_access_assign(ZAccess *target, ZAccess value) {
@@ -2327,6 +2526,7 @@ void z_access_assign(ZAccess *target, ZAccess value) {
     target->position = value.position;
     target->out_of_file = value.out_of_file;
     target->association = value.association;
+    target->connection_token = value.connection_token;
 }
 
 void z_access_assign_slot(ZAccess *target, const ZAccess *value) {
@@ -2346,6 +2546,7 @@ void z_access_drop(ZAccess *value) {
     value->position = 0;
     value->out_of_file = 0;
     value->association = NULL;
+    value->connection_token = 0;
 }
 
 static int z_file_exists(const char *path) {
@@ -2465,6 +2666,22 @@ static void z_file_write_line(const char *path, int64_t position, const char *re
     z_lines_free(&lines);
 }
 
+static void z_file_truncate_lines(const char *path, size_t keep) {
+    ZLines lines = z_lines_load(path, 1);
+    if (lines.count <= keep) {
+        z_lines_free(&lines);
+        return;
+    }
+    FILE *file = fopen(path, "wb");
+    if (file == NULL) { z_lines_free(&lines); z_fail("CONNECTFAIL", "cannot truncate file"); }
+    for (size_t index = 0; index < keep; index++) {
+        fputs(lines.items[index], file);
+        fputc('\n', file);
+    }
+    fclose(file);
+    z_lines_free(&lines);
+}
+
 void z_associate(ZAssociation *association, const char *path) {
     if (association->associated) {
         z_fail("ASSOCIATEFAIL", "association already exists");
@@ -2472,7 +2689,14 @@ void z_associate(ZAssociation *association, const char *path) {
     z_string_assign(&association->path, path);
     association->associated = 1;
     association->existing = z_file_exists(path);
-    association->indexable = 0;
+    association->readable = association->existing && access(path, R_OK) == 0;
+    association->writeable = association->existing && access(path, W_OK) == 0;
+    association->indexable = 1;
+    association->sequencible = 1;
+    association->variable = 1;
+    association->connection_token = 0;
+    association->next_token = 1;
+    association->position = 0;
 }
 
 void z_create_association(ZAssociation *association) {
@@ -2486,6 +2710,11 @@ void z_create_association(ZAssociation *association) {
     if (file == NULL) { z_fail("CREATEFAIL", "cannot create file"); }
     fclose(file);
     association->existing = 1;
+    association->readable = 1;
+    association->writeable = 1;
+    association->indexable = 1;
+    association->sequencible = 1;
+    association->variable = 1;
 }
 
 void z_delete_association(ZAssociation *association) {
@@ -2499,6 +2728,8 @@ void z_delete_association(ZAssociation *association) {
         z_fail("DELETEFAIL", "cannot delete file");
     }
     association->existing = 0;
+    association->readable = 0;
+    association->writeable = 0;
 }
 
 void z_dissociate(ZAssociation *association) {
@@ -2509,11 +2740,23 @@ void z_dissociate(ZAssociation *association) {
     association->path = NULL;
     association->associated = 0;
     association->existing = 0;
+    association->readable = 0;
+    association->writeable = 0;
     association->indexable = 0;
+    association->sequencible = 0;
+    association->variable = 0;
+    association->connection_token = 0;
+    association->position = 0;
+}
+
+static int z_access_connected(const ZAccess *access) {
+    if (!access->connected || access->association == NULL) { return 0; }
+    if (!access->association->associated) { return 0; }
+    return access->association->connection_token == access->connection_token;
 }
 
 ZAssociation *z_get_association(ZAccess *access) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         return NULL;
     }
     return access->association;
@@ -2525,14 +2768,14 @@ int z_association_is_associated(const ZAssociation *association) {
 
 /* --- Associations and access locations -------------------------------- */
 int64_t z_access_usage(const ZAccess *access) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         z_fail("NOTCONNECTED", "access location is not connected");
     }
     return access->usage;
 }
 
 int z_access_out_of_file(const ZAccess *access) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         z_fail("NOTCONNECTED", "access location is not connected");
     }
     return access->out_of_file;
@@ -2544,16 +2787,108 @@ int z_association_attribute(const ZAssociation *association, int attribute) {
     }
     switch (attribute) {
         case 0: return association->existing;
-        case 1: return association->existing && access(association->path, R_OK) == 0;
-        case 2: return association->existing && access(association->path, W_OK) == 0;
+        case 1: return association->readable;
+        case 2: return association->writeable;
         case 3: return association->indexable;
-        case 4: return 1;
-        case 5: return 0;
+        case 4: return association->sequencible;
+        case 5: return association->variable;
         default: return 0;
     }
 }
 
-void z_connect_access(
+static int z_modify_text_equal(const char *left, const char *right) {
+    while (*left != '\0' && *right != '\0') {
+        char a = *left++;
+        char b = *right++;
+        if (a >= 'a' && a <= 'z') { a = (char)(a - 'a' + 'A'); }
+        if (b >= 'a' && b <= 'z') { b = (char)(b - 'a' + 'A'); }
+        if (a != b) { return 0; }
+    }
+    return *left == '\0' && *right == '\0';
+}
+
+void z_modify_association_usage(ZAssociation *association, int64_t usage) {
+    if (!association->associated) {
+        z_fail("NOTASSOCIATED", "empty association");
+    }
+    switch (usage) {
+        case 0:
+            association->readable = 1;
+            association->writeable = 0;
+            break;
+        case 1:
+            association->readable = 0;
+            association->writeable = 1;
+            break;
+        case 2:
+            association->readable = 1;
+            association->writeable = 1;
+            break;
+        default:
+            z_fail("MODIFYFAIL", "association properties cannot be modified");
+    }
+}
+
+void z_modify_association_chars(ZAssociation *association, const char *command) {
+    if (!association->associated) {
+        z_fail("NOTASSOCIATED", "empty association");
+    }
+    char buffer[128];
+    size_t length = strlen(command);
+    while (length > 0 && (command[0] == ' ' || command[0] == '\t')) {
+        command++;
+        length--;
+    }
+    while (length > 0 && (command[length - 1] == ' ' || command[length - 1] == '\t')) {
+        length--;
+    }
+    if (length >= sizeof(buffer)) {
+        z_fail("MODIFYFAIL", "association properties cannot be modified");
+    }
+    memcpy(buffer, command, length);
+    buffer[length] = '\0';
+    int setting = 1;
+    char *name = buffer;
+    char *equals = strchr(buffer, '=');
+    if (equals != NULL) {
+        *equals = '\0';
+        const char *value = equals + 1;
+        while (*value == ' ' || *value == '\t') { value++; }
+        if (z_modify_text_equal(value, "TRUE")) {
+            setting = 1;
+        } else if (z_modify_text_equal(value, "FALSE")) {
+            setting = 0;
+        } else {
+            z_fail("MODIFYFAIL", "association properties cannot be modified");
+        }
+    } else if (length >= 4
+        && (name[0] == 'N' || name[0] == 'n')
+        && (name[1] == 'O' || name[1] == 'o')
+        && (name[2] == 'T' || name[2] == 't')
+        && name[3] == ' ') {
+        name += 4;
+        setting = 0;
+    }
+    while (*name == ' ' || *name == '\t') { name++; }
+    if (z_modify_text_equal(name, "READABLE") || z_modify_text_equal(name, "READONLY")) {
+        association->readable = setting;
+    } else if (z_modify_text_equal(name, "WRITEABLE") || z_modify_text_equal(name, "WRITEONLY")) {
+        association->writeable = setting;
+    } else if (z_modify_text_equal(name, "READWRITE")) {
+        association->readable = setting;
+        association->writeable = setting;
+    } else if (z_modify_text_equal(name, "INDEXABLE")) {
+        association->indexable = setting;
+    } else if (z_modify_text_equal(name, "SEQUENCIBLE")) {
+        association->sequencible = setting;
+    } else if (z_modify_text_equal(name, "VARIABLE")) {
+        association->variable = setting;
+    } else {
+        z_fail("MODIFYFAIL", "association properties cannot be modified");
+    }
+}
+
+void z_connect_access_ex(
     ZAccess *access,
     ZAssociation *association,
     int usage,
@@ -2562,7 +2897,8 @@ void z_connect_access(
     int has_index,
     int64_t index,
     int64_t low,
-    int64_t high
+    int64_t high,
+    int explicit_usage
 ) {
     if (!association->associated) {
         z_fail("NOTASSOCIATED", "empty association");
@@ -2570,15 +2906,29 @@ void z_connect_access(
     if (!association->existing) {
         z_fail("CONNECTFAIL", "association has no existing file");
     }
+    if ((usage == 0 && !association->readable)
+        || (usage == 1 && !association->writeable)
+        || (usage == 2 && (!association->readable || !association->writeable))) {
+        z_fail("CONNECTFAIL", "association attributes do not allow this connection");
+    }
+    if (indexed && !association->indexable) {
+        z_fail("CONNECTFAIL", "association is not indexable");
+    }
+    if (!indexed && !association->sequencible) {
+        z_fail("CONNECTFAIL", "association is not sequencible");
+    }
+    if (!indexed && explicit_usage && usage == 2) {
+        z_fail("CONNECTFAIL", "sequential access cannot be READWRITE");
+    }
     size_t count = z_file_line_count(association->path);
     int64_t base;
     if (where == 0) {
         base = 0;
     } else if (where == 1) {
-        if (!access->connected) {
+        if (association->connection_token == 0) {
             z_fail("CONNECTFAIL", "SAME requires an existing connection");
         }
-        base = access->position;
+        base = association->position;
     } else if (where == 2) {
         base = (int64_t)count;
     } else {
@@ -2592,6 +2942,14 @@ void z_connect_access(
         }
         position = base + index - low;
     }
+    if (!indexed && usage == 1) {
+        z_file_truncate_lines(association->path, position > 0 ? (size_t)position : 0);
+    }
+    association->next_token++;
+    if (association->next_token == 0) { association->next_token = 1; }
+    association->connection_token = association->next_token;
+    association->position = position;
+    association->indexable = association->indexable || indexed;
     z_string_assign(&access->path, association->path);
     access->connected = 1;
     access->usage = usage;
@@ -2599,18 +2957,39 @@ void z_connect_access(
     access->position = position;
     access->out_of_file = 0;
     access->association = association;
-    association->indexable = indexed;
+    access->connection_token = association->connection_token;
+}
+
+void z_connect_access(
+    ZAccess *access,
+    ZAssociation *association,
+    int usage,
+    int where,
+    int indexed,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high
+) {
+    z_connect_access_ex(
+        access, association, usage, where, indexed, has_index, index, low, high, 0
+    );
 }
 
 void z_disconnect_access(ZAccess *access) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         z_fail("NOTCONNECTED", "access location is not connected");
+    }
+    if (access->association->connection_token == access->connection_token) {
+        access->association->connection_token = 0;
+        access->association->position = access->position;
     }
     z_string_drop(access->path);
     access->path = NULL;
     access->connected = 0;
     access->out_of_file = 0;
     access->association = NULL;
+    access->connection_token = 0;
 }
 
 const char *z_read_record(
@@ -2620,7 +2999,7 @@ const char *z_read_record(
     int64_t low,
     int64_t high
 ) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         z_fail("NOTCONNECTED", "access location is not connected");
     }
     if (access->usage == 1) {
@@ -2645,6 +3024,9 @@ const char *z_read_record(
     }
     access->position = position + 1;
     access->out_of_file = 0;
+    if (access->association->connection_token == access->connection_token) {
+        access->association->position = access->position;
+    }
     return record;
 }
 
@@ -2656,7 +3038,7 @@ void z_write_record(
     int64_t low,
     int64_t high
 ) {
-    if (!access->connected) {
+    if (!z_access_connected(access)) {
         z_fail("NOTCONNECTED", "access location is not connected");
     }
     if (access->usage == 0) {
@@ -2673,21 +3055,368 @@ void z_write_record(
         z_file_write_line(access->path, position, record);
         access->position = position + 1;
     } else {
-        ZLines lines = z_lines_load(access->path, 1);
-        size_t length = strlen(record);
-        char *copy = (char *)malloc(length + 1);
-        if (copy == NULL) { z_fail("ALLOCATEFAIL", "out of memory"); }
-        memcpy(copy, record, length + 1);
-        z_lines_push(&lines, copy, length);
-        free(copy);
         FILE *file = fopen(access->path, "ab");
-        if (file == NULL) { z_lines_free(&lines); z_fail("WRITEFAIL", "cannot open file"); }
+        if (file == NULL) { z_fail("WRITEFAIL", "cannot open file"); }
         fputs(record, file);
         fputc('\n', file);
         fclose(file);
-        z_lines_free(&lines);
         access->position++;
     }
+    if (access->association->connection_token == access->connection_token) {
+        access->association->position = access->position;
+    }
+}
+
+static int z_hex_nibble(char value) {
+    if (value >= '0' && value <= '9') { return value - '0'; }
+    if (value >= 'a' && value <= 'f') { return value - 'a' + 10; }
+    if (value >= 'A' && value <= 'F') { return value - 'A' + 10; }
+    return -1;
+}
+
+int z_read_record_hex(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    void *out,
+    int64_t size
+) {
+    const char *line = z_read_record(access, has_index, index, low, high);
+    size_t length = strlen(line);
+    if (length == 0) {
+        if (size > 0) { memset(out, 0, (size_t)size); }
+        z_rc_release((void *)line);
+        return 0;
+    }
+    if ((int64_t)length != size * 2) {
+        z_rc_release((void *)line);
+        z_fail("READFAIL", "record size does not match record mode");
+    }
+    unsigned char *bytes = (unsigned char *)out;
+    for (int64_t index = 0; index < size; index++) {
+        int high_nibble = z_hex_nibble(line[index * 2]);
+        int low_nibble = z_hex_nibble(line[index * 2 + 1]);
+        if (high_nibble < 0 || low_nibble < 0) {
+            z_rc_release((void *)line);
+            z_fail("READFAIL", "malformed binary record");
+        }
+        bytes[index] = (unsigned char)((high_nibble << 4) | low_nibble);
+    }
+    z_rc_release((void *)line);
+    return 1;
+}
+
+void z_write_record_hex(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const void *record,
+    int64_t size,
+    int64_t low,
+    int64_t high
+) {
+    z_write_record_bytes(access, has_index, index, record, size, low, high);
+}
+
+static void z_record_buffer_reserve(ZRecordBuffer *buffer, int64_t extra) {
+    if (extra < 0 || buffer->len > INT64_MAX - extra) {
+        z_fail("WRITEFAIL", "record is too large");
+    }
+    int64_t needed = buffer->len + extra;
+    if (needed <= buffer->cap) { return; }
+    int64_t cap = buffer->cap > 0 ? buffer->cap : 32;
+    while (cap < needed) {
+        if (cap > INT64_MAX / 2) { cap = needed; break; }
+        cap *= 2;
+    }
+    unsigned char *data = (unsigned char *)realloc(buffer->data, (size_t)cap);
+    if (data == NULL) { abort(); }
+    buffer->data = data;
+    buffer->cap = cap;
+}
+
+static void z_record_buffer_bytes(ZRecordBuffer *buffer, const void *data, int64_t len) {
+    if (len == 0) { return; }
+    z_record_buffer_reserve(buffer, len);
+    memcpy(buffer->data + buffer->len, data, (size_t)len);
+    buffer->len += len;
+}
+
+void z_record_buffer_init(ZRecordBuffer *buffer) {
+    buffer->data = NULL;
+    buffer->len = 0;
+    buffer->cap = 0;
+}
+
+void z_record_buffer_free(ZRecordBuffer *buffer) {
+    free(buffer->data);
+    buffer->data = NULL;
+    buffer->len = 0;
+    buffer->cap = 0;
+}
+
+void z_record_buffer_u8(ZRecordBuffer *buffer, int value) {
+    unsigned char byte = (unsigned char)(value & 0xff);
+    z_record_buffer_bytes(buffer, &byte, 1);
+}
+
+void z_record_buffer_i32(ZRecordBuffer *buffer, int32_t value) {
+    unsigned char bytes[4];
+    uint32_t raw = (uint32_t)value;
+    for (int index = 0; index < 4; index++) {
+        bytes[index] = (unsigned char)((raw >> (index * 8)) & 0xff);
+    }
+    z_record_buffer_bytes(buffer, bytes, 4);
+}
+
+void z_record_buffer_i64(ZRecordBuffer *buffer, int64_t value) {
+    unsigned char bytes[8];
+    uint64_t raw = (uint64_t)value;
+    for (int index = 0; index < 8; index++) {
+        bytes[index] = (unsigned char)((raw >> (index * 8)) & 0xff);
+    }
+    z_record_buffer_bytes(buffer, bytes, 8);
+}
+
+void z_record_buffer_f64(ZRecordBuffer *buffer, double value) {
+    uint64_t raw = 0;
+    memcpy(&raw, &value, sizeof(raw));
+    z_record_buffer_i64(buffer, (int64_t)raw);
+}
+
+void z_record_buffer_string(ZRecordBuffer *buffer, const char *value) {
+    if (value == NULL) { value = ""; }
+    int64_t length = (int64_t)strlen(value);
+    z_record_buffer_i64(buffer, length);
+    z_record_buffer_bytes(buffer, value, length);
+}
+
+void z_record_reader_init(ZRecordReader *reader, const void *data, int64_t len) {
+    reader->data = data != NULL ? (const unsigned char *)data : (const unsigned char *)"";
+    reader->len = len > 0 ? len : 0;
+    reader->pos = 0;
+}
+
+static int z_record_reader_take(
+    ZRecordReader *reader,
+    int64_t count,
+    const unsigned char **out
+) {
+    if (count < 0) {
+        z_fail("READFAIL", "malformed binary record");
+    }
+    if (reader->len == 0) {
+        return 0;
+    }
+    if (reader->pos > reader->len || count > reader->len - reader->pos) {
+        z_fail("READFAIL", "record size does not match record mode");
+    }
+    if (out != NULL) { *out = reader->data + reader->pos; }
+    reader->pos += count;
+    return 1;
+}
+
+int z_record_reader_u8(ZRecordReader *reader) {
+    const unsigned char *bytes = NULL;
+    if (!z_record_reader_take(reader, 1, &bytes)) { return 0; }
+    return (int)bytes[0];
+}
+
+int32_t z_record_reader_i32(ZRecordReader *reader) {
+    const unsigned char *bytes = NULL;
+    if (!z_record_reader_take(reader, 4, &bytes)) { return 0; }
+    uint32_t raw = (uint32_t)bytes[0]
+        | ((uint32_t)bytes[1] << 8)
+        | ((uint32_t)bytes[2] << 16)
+        | ((uint32_t)bytes[3] << 24);
+    return (int32_t)raw;
+}
+
+int64_t z_record_reader_i64(ZRecordReader *reader) {
+    const unsigned char *bytes = NULL;
+    if (!z_record_reader_take(reader, 8, &bytes)) { return 0; }
+    uint64_t raw = 0;
+    for (int index = 0; index < 8; index++) {
+        raw |= ((uint64_t)bytes[index]) << (index * 8);
+    }
+    return (int64_t)raw;
+}
+
+double z_record_reader_f64(ZRecordReader *reader) {
+    uint64_t raw = (uint64_t)z_record_reader_i64(reader);
+    double value = 0.0;
+    memcpy(&value, &raw, sizeof(value));
+    return value;
+}
+
+static void z_record_store_string(const char **target, char *value) {
+    const char *old = *target;
+    *target = value;
+    z_string_drop(old);
+}
+
+void z_record_reader_string(ZRecordReader *reader, const char **target) {
+    const unsigned char *length_bytes = NULL;
+    if (!z_record_reader_take(reader, 8, &length_bytes)) {
+        char *empty = (char *)z_rc_alloc(1);
+        empty[0] = '\0';
+        z_record_store_string(target, empty);
+        return;
+    }
+    uint64_t raw = 0;
+    for (int index = 0; index < 8; index++) {
+        raw |= ((uint64_t)length_bytes[index]) << (index * 8);
+    }
+    if (raw > (uint64_t)INT64_MAX) {
+        z_fail("READFAIL", "record string is too long");
+    }
+    int64_t length = (int64_t)raw;
+    const unsigned char *bytes = NULL;
+    if (length > 0 && !z_record_reader_take(reader, length, &bytes)) {
+        char *empty = (char *)z_rc_alloc(1);
+        empty[0] = '\0';
+        z_record_store_string(target, empty);
+        return;
+    }
+    char *text = (char *)z_rc_alloc((size_t)length + 1);
+    if (length > 0) { memcpy(text, bytes, (size_t)length); }
+    text[length] = '\0';
+    z_record_store_string(target, text);
+}
+
+void z_record_buffer_powerset(ZRecordBuffer *buffer, const ZPowerSet *value) {
+    int64_t len = value != NULL ? (int64_t)value->len : 0;
+    z_record_buffer_i64(buffer, len);
+    for (int64_t index = 0; index < len; index++) {
+        z_record_buffer_i64(buffer, value->items[index]);
+    }
+}
+
+void z_record_buffer_ptr(ZRecordBuffer *buffer, const void *value) {
+    if (value != NULL) {
+        z_fail("WRITEFAIL", "non-null PTR record value is not supported");
+    }
+    z_record_buffer_u8(buffer, 0);
+}
+
+void z_record_reader_powerset(ZRecordReader *reader, void *target_slot) {
+    ZPowerSet *target = (ZPowerSet *)target_slot;
+    const unsigned char *length_bytes = NULL;
+    if (!z_record_reader_take(reader, 8, &length_bytes)) {
+        z_ps_drop(target);
+        return;
+    }
+    uint64_t raw = 0;
+    for (int index = 0; index < 8; index++) {
+        raw |= ((uint64_t)length_bytes[index]) << (index * 8);
+    }
+    if (raw > (uint64_t)INT64_MAX / sizeof(int64_t)) {
+        z_fail("READFAIL", "record powerset is too large");
+    }
+    int64_t count = (int64_t)raw;
+    if (count > 0 && (uint64_t)count * sizeof(int64_t) > (uint64_t)INT64_MAX) {
+        z_fail("READFAIL", "record powerset is too large");
+    }
+    if (count > 0 && reader->len > 0
+        && (uint64_t)count * sizeof(int64_t) > (uint64_t)(reader->len - reader->pos)) {
+        z_fail("READFAIL", "record size does not match record mode");
+    }
+    int64_t *items = NULL;
+    if (count > 0) {
+        items = (int64_t *)z_rc_alloc((size_t)count * sizeof(int64_t));
+        for (int64_t index = 0; index < count; index++) {
+            items[index] = z_record_reader_i64(reader);
+        }
+    }
+    z_ps_drop(target);
+    target->items = items;
+    target->len = (size_t)count;
+}
+
+const void *z_record_reader_ptr(ZRecordReader *reader) {
+    int tag = z_record_reader_u8(reader);
+    if (tag != 0) {
+        z_fail("READFAIL", "non-null PTR in record is not supported");
+    }
+    return NULL;
+}
+
+void *z_read_record_bytes(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    int64_t *out_len
+) {
+    const char *line = z_read_record(access, has_index, index, low, high);
+    size_t length = strlen(line);
+    if (length == 0) {
+        if (out_len != NULL) { *out_len = 0; }
+        z_rc_release((void *)line);
+        return NULL;
+    }
+    if ((length & 1u) != 0) {
+        z_rc_release((void *)line);
+        z_fail("READFAIL", "malformed binary record");
+    }
+    size_t size = length / 2;
+    unsigned char *bytes = (unsigned char *)z_rc_alloc(size + 1);
+    for (size_t position = 0; position < size; position++) {
+        int high_nibble = z_hex_nibble(line[position * 2]);
+        int low_nibble = z_hex_nibble(line[position * 2 + 1]);
+        if (high_nibble < 0 || low_nibble < 0) {
+            z_rc_release((void *)line);
+            z_rc_release((void *)bytes);
+            z_fail("READFAIL", "malformed binary record");
+        }
+        bytes[position] = (unsigned char)((high_nibble << 4) | low_nibble);
+    }
+    bytes[size] = 0;
+    if (out_len != NULL) { *out_len = (int64_t)size; }
+    z_rc_release((void *)line);
+    return bytes;
+}
+
+void z_write_record_bytes(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const void *record,
+    int64_t len,
+    int64_t low,
+    int64_t high
+) {
+    static const char digits[] = "0123456789abcdef";
+    if (len < 0) { z_fail("WRITEFAIL", "record is too large"); }
+    const unsigned char *bytes = (const unsigned char *)record;
+    char *line = (char *)z_rc_alloc((size_t)len * 2 + 1);
+    for (int64_t position = 0; position < len; position++) {
+        line[position * 2] = digits[(bytes[position] >> 4) & 0x0f];
+        line[position * 2 + 1] = digits[bytes[position] & 0x0f];
+    }
+    line[len * 2] = '\0';
+    z_write_record(access, has_index, index, line, low, high);
+    z_rc_release((void *)line);
+}
+
+void z_write_record_buffer(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const ZRecordBuffer *buffer,
+    int64_t low,
+    int64_t high
+) {
+    z_write_record_bytes(
+        access, has_index, index, buffer->data, buffer->len, low, high
+    );
+}
+
+void z_record_bytes_release(void *bytes) {
+    z_rc_release(bytes);
 }
 
 /* --- Text locations --------------------------------------------------- */
@@ -2800,7 +3529,7 @@ ZText z_text_from_string(const char *value) {
     size_t len = strlen(value);
     char *copy = (char *)z_rc_alloc(len + 1);
     memcpy(copy, value, len + 1);
-    ZText text = { copy, NULL, len, 0, { NULL, 0, 0, 0, 0, 0, NULL }, NULL };
+    ZText text = { copy, NULL, len, 0, { NULL, 0, 0, 0, 0, 0, 0, NULL }, NULL };
     return text;
 }
 
@@ -2813,17 +3542,45 @@ void z_text_set_access(ZText *text, ZAccess *access) {
 }
 
 int64_t z_text_usage(const ZText *text) {
-    if (text->access == NULL || !text->access->connected) {
+    if (text->access == NULL || !z_access_connected(text->access)) {
         z_fail("NOTCONNECTED", "text location is not connected");
     }
     return text->access->usage;
 }
 
 int z_text_out_of_file(const ZText *text) {
-    if (text->access == NULL || !text->access->connected) {
+    if (text->access == NULL || !z_access_connected(text->access)) {
         z_fail("NOTCONNECTED", "text location is not connected");
     }
     return text->access->out_of_file;
+}
+
+void z_connect_text_ex(
+    ZText *text,
+    ZAssociation *association,
+    int usage,
+    int where,
+    int indexed,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    int explicit_usage
+) {
+    ZAccess *access = z_text_get_access(text);
+    z_connect_access_ex(
+        access,
+        association,
+        usage,
+        where,
+        indexed,
+        has_index,
+        index,
+        low,
+        high,
+        explicit_usage
+    );
+    text->access = access;
 }
 
 void z_connect_text(
@@ -2837,19 +3594,9 @@ void z_connect_text(
     int64_t low,
     int64_t high
 ) {
-    ZAccess *access = z_text_get_access(text);
-    z_connect_access(
-        access,
-        association,
-        usage,
-        where,
-        indexed,
-        has_index,
-        index,
-        low,
-        high
+    z_connect_text_ex(
+        text, association, usage, where, indexed, has_index, index, low, high, 0
     );
-    text->access = access;
 }
 
 void z_disconnect_text(ZText *text) {
@@ -2866,7 +3613,7 @@ int z_text_begin_read(
     int64_t high,
     size_t limit
 ) {
-    if (text->access == NULL || !text->access->connected) {
+    if (text->access == NULL || !z_access_connected(text->access)) {
         if (has_index) {
             if (index < 0 || (size_t)index > limit) {
                 z_fail("TEXTFAIL", "text index is outside the text length");
@@ -2898,6 +3645,9 @@ int z_text_begin_read(
     z_rc_release((void *)record);
     access->position = position + 1;
     access->out_of_file = 0;
+    if (access->association != NULL && access->association->connection_token == access->connection_token) {
+        access->association->position = access->position;
+    }
     text->index = 0;
     return 1;
 }
@@ -2910,7 +3660,7 @@ void z_text_begin_write(
     int64_t high,
     size_t limit
 ) {
-    if (text->access == NULL || !text->access->connected) {
+    if (text->access == NULL || !z_access_connected(text->access)) {
         if (has_index) {
             if (index < 0 || (size_t)index > limit) {
                 z_fail("TEXTFAIL", "text index is outside the text length");
@@ -2935,12 +3685,15 @@ void z_text_begin_write(
 }
 
 void z_text_end_write(ZText *text) {
-    if (text->access == NULL || !text->access->connected) {
+    if (text->access == NULL || !z_access_connected(text->access)) {
         text->index = 0;
         return;
     }
     z_file_write_line(text->access->path, text->access->position, z_text_view(text));
     text->access->position++;
+    if (text->access->association != NULL && text->access->association->connection_token == text->access->connection_token) {
+        text->access->association->position = text->access->position;
+    }
 }
 
 void z_text_assign(ZText *text, const char *value, size_t limit) {

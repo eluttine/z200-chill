@@ -1,0 +1,6 @@
+M: MODULE
+  NEWMODE I = INTERFACE
+    GRANT Get;
+    Get: PROC () RETURNS (INT) END;
+  END I;
+END M;

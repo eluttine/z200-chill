@@ -1,5 +1,73 @@
 # Changelog
 
+## 1.17.0
+
+Release focus: **LLVM action completeness and conformance**.
+
+### Added
+
+- Scheduler fairness/priority guarantees in interpreter and LLVM runtime: FIFO
+  round-robin ready queues, task workers yielding between jobs, highest-priority
+  event/buffer/signal selection with FIFO ties across `RECEIVE CASE` alternatives,
+  delayed buffer-sender priority promotion, and `PRIORITY` on task component
+  procedure calls.
+- Moreta visibility/interface rules: spec-granted public components, internal
+  spec components, body-only private components, inherited internal access with
+  private hiding (fields, methods, mode aliases), `INCOMPLETE` interface
+  signatures, `REIMPLEMENT`/`FINAL` validation, abstract/assignable/final
+  consistency, public assertion procedures, base-mode call visibility checks,
+  structural mode-component matching, and grant-file component visibility/
+  procedure-attribute preservation.
+- Generalized `ACCESS` record modes beyond narrow/wide character lines:
+  scalar/range, `FLOAT`, `BOOL`, `CHAR`/`WCHAR`, `BOOLS`, sets/powersets,
+  references/rows, NULL-only `PTR`, assignable module modes, fixed structures,
+  and fixed array/multidimensional-array records in interpreter and LLVM,
+  including composite records with string/bit-string/reference/powerset/nested
+  fields, arrays of strings or structures, and explicit variable-length
+  `DYNAMIC` records, with sequential/indexed `READRECORD`/`WRITERECORD` and
+  `TEXT` line compatibility.
+- Main module body now executes as a cooperative scheduler coroutine in the
+  interpreter and LLVM runtime, with scheduler-managed delays, receive waits,
+  timers, `STOP` termination, and action-boundary interleaving.
+- Full structure tuple semantics in interpreter and LLVM: `.field`-labelled
+  tuples, grouped equivalent fields, tagged variant tuples with literal tag
+  validation and active-field checking, and tag-less variant tuple
+  alternative selection.
+- Runtime `THIS_FAIL` for `THIS` evaluated outside a process or in a task
+  location, in interpreter and LLVM.
+- Association/file model completion: explicit association attributes, `MODIFY`
+  attribute mutation parameters, `CONNECT` attribute and usage checks,
+  implicit disconnection on reconnect/dissociate, and sequential `WRITEONLY`
+  truncation in interpreter and LLVM.
+- Runtime-parameterized array and string mode arguments for `SIZE`, `UPPER`,
+  `LOWER`, and `LENGTH` in interpreter and LLVM, with runtime `RANGEFAIL`
+  checks, including unbounded `CHARS`/`WCHARS`/`BOOLS` string-mode origins.
+- Tagged and tag-less variant structure modes and parameterized structure mode
+  arguments for `SIZE`, with worst-case static layout, runtime `TAGFAIL` when
+  no alternative matches, and tag-checked runtime variant field
+  access/assignment for tagged variants.
+- LLVM multiple assignment for aggregate array and record targets.
+- LLVM `GOTO` out of nested cleanup scopes: `BEGIN`, labelled actions, loops,
+  timing actions, and handled blocks now unwind their cleanup, handlers, and
+  deadlines before branching.
+
+### Fixed
+
+- LLVM statement-list cleanup marks around labelled actions no longer break
+  dominance for jumps into a label.
+
+### Known limitations
+
+- The cooperative scheduler remains single-threaded and does not provide OS-thread
+  parallelism or full timeoutable-process semantics.
+- Moreta dispatch remains static by declared mode, and grant schema 1 does not
+  serialize cross-package `BASED_ON`/abstract/final/assignable metadata.
+- Generalized record modes exclude variant-structure, dynamic parameterized,
+  non-null `PTR`, abstract/non-assignable moreta, and non-value fields.
+- Nested `REF`/`ROW` modes, full storage-lifetime semantics, and full piecewise
+  remote execution remain outside the documented subset.
+- The C backend remains a frozen maintenance-only sequential fallback.
+
 ## 1.16.0
 
 Release focus: **C backend freeze and remaining action syntax**.

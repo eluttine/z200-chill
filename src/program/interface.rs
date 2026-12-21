@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use super::{ExportEntry, ExportKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ExternalType {
     Builtin(Type),
     Mode(String),
@@ -25,6 +26,12 @@ pub enum ExternalType {
     MultiArray {
         dims: Vec<crate::types::ArrayDimension>,
         element: Box<ExternalType>,
+    },
+    Access {
+        indexed: bool,
+        index: Option<crate::types::ArrayDimension>,
+        dynamic: bool,
+        record: Box<ExternalType>,
     },
 }
 
@@ -56,7 +63,7 @@ pub enum ModeComponentInfo {
     Var {
         name: String,
         ty: ExternalType,
-        public: bool,
+        visibility: crate::modes::ComponentVisibility,
     },
     Proc {
         name: String,
@@ -65,12 +72,16 @@ pub enum ModeComponentInfo {
         result: Option<ExternalType>,
         constructor: bool,
         destructor: bool,
-        public: bool,
+        visibility: crate::modes::ComponentVisibility,
+        reimplement: bool,
+        final_proc: bool,
+        incomplete: bool,
+        assertions: bool,
     },
     Mode {
         name: String,
         ty: ExternalType,
-        public: bool,
+        visibility: crate::modes::ComponentVisibility,
     },
 }
 
@@ -125,6 +136,12 @@ pub fn portable_type(ty: Type, modes: &ModeTable) -> ExternalType {
         Type::MultiArray(array) => ExternalType::MultiArray {
             dims: array.dimensions().to_vec(),
             element: Box::new(portable_type(array.element.ty(), modes)),
+        },
+        Type::Access(access) => ExternalType::Access {
+            indexed: access.indexed,
+            index: access.index,
+            dynamic: access.dynamic,
+            record: Box::new(portable_type(access.record.to_type(), modes)),
         },
         other => ExternalType::Builtin(other),
     }
@@ -194,6 +211,7 @@ pub fn add_external_modes(
                         package_name: mode.package_name.clone(),
                         module_name: mode.module_name.clone(),
                         fields: Vec::new(),
+                        variant: None,
                         forbidden: HashSet::new(),
                     });
                     definitions.push(mode);
@@ -235,7 +253,7 @@ pub fn add_external_modes(
                         implements: Vec::new(),
                         abstract_mode: matches!(
                             mode.kind,
-                            ModeInfoKind::Region | ModeInfoKind::Task
+                            ModeInfoKind::Region | ModeInfoKind::Task | ModeInfoKind::Interface
                         ),
                         final_mode: false,
                         assignable: false,
@@ -292,15 +310,15 @@ pub fn add_external_modes(
         let mut components = Vec::with_capacity(mode.components.len());
         for component in &mode.components {
             match component {
-                ModeComponentInfo::Var { name, ty, public } => {
+                ModeComponentInfo::Var {
+                    name,
+                    ty,
+                    visibility,
+                } => {
                     components.push(crate::modes::MoretaComponent::Var {
                         name: name.clone(),
                         ty: resolve_external_type(ty, &ids)?,
-                        visibility: if *public {
-                            crate::modes::ComponentVisibility::Public
-                        } else {
-                            crate::modes::ComponentVisibility::Internal
-                        },
+                        visibility: *visibility,
                     });
                 }
                 ModeComponentInfo::Proc {
@@ -310,7 +328,11 @@ pub fn add_external_modes(
                     result,
                     constructor,
                     destructor,
-                    public,
+                    visibility,
+                    reimplement,
+                    final_proc,
+                    incomplete,
+                    assertions,
                 } => {
                     let params = params
                         .iter()
@@ -332,22 +354,22 @@ pub fn add_external_modes(
                         constructor: *constructor,
                         destructor: *destructor,
                         implemented: false,
-                        visibility: if *public {
-                            crate::modes::ComponentVisibility::Public
-                        } else {
-                            crate::modes::ComponentVisibility::Internal
-                        },
+                        reimplement: *reimplement,
+                        final_proc: *final_proc,
+                        incomplete: *incomplete,
+                        assertions: *assertions,
+                        visibility: *visibility,
                     });
                 }
-                ModeComponentInfo::Mode { name, ty, public } => {
+                ModeComponentInfo::Mode {
+                    name,
+                    ty,
+                    visibility,
+                } => {
                     components.push(crate::modes::MoretaComponent::Mode {
                         name: name.clone(),
                         ty: resolve_external_type(ty, &ids)?,
-                        visibility: if *public {
-                            crate::modes::ComponentVisibility::Public
-                        } else {
-                            crate::modes::ComponentVisibility::Internal
-                        },
+                        visibility: *visibility,
                     });
                 }
             }
@@ -542,6 +564,24 @@ fn resolve_external_type(ty: &ExternalType, ids: &ExternalModeIds) -> Result<Typ
                 return Err("unsupported multidimensional array shape".to_owned());
             };
             Ok(Type::MultiArray(array))
+        }
+        ExternalType::Access {
+            indexed,
+            index,
+            dynamic,
+            record,
+        } => {
+            let record = resolve_external_type(record, ids)?;
+            let Some(record) = crate::types::AccessRecord::from_type(record) else {
+                return Err("unsupported ACCESS record mode".to_owned());
+            };
+            Ok(Type::Access(crate::types::AccessType {
+                indexed: *indexed,
+                index: *index,
+                wide: record.wide(),
+                dynamic: *dynamic,
+                record,
+            }))
         }
     }
 }

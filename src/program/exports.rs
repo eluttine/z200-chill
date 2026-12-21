@@ -206,7 +206,7 @@ pub fn exports(program: &Program) -> Result<Vec<ExportInfo>, Error> {
                             } => ModeComponentInfo::Var {
                                 name: name.clone(),
                                 ty: portable_type(*ty, &modes),
-                                public: *visibility == crate::modes::ComponentVisibility::Public,
+                                visibility: *visibility,
                             },
                             crate::modes::MoretaComponent::Proc {
                                 name,
@@ -214,6 +214,10 @@ pub fn exports(program: &Program) -> Result<Vec<ExportInfo>, Error> {
                                 constructor,
                                 destructor,
                                 visibility,
+                                reimplement,
+                                final_proc,
+                                incomplete,
+                                assertions,
                                 ..
                             } => ModeComponentInfo::Proc {
                                 name: name.clone(),
@@ -226,7 +230,11 @@ pub fn exports(program: &Program) -> Result<Vec<ExportInfo>, Error> {
                                 result: signature.result.map(|ty| portable_type(ty, &modes)),
                                 constructor: *constructor,
                                 destructor: *destructor,
-                                public: *visibility == crate::modes::ComponentVisibility::Public,
+                                visibility: *visibility,
+                                reimplement: *reimplement,
+                                final_proc: *final_proc,
+                                incomplete: *incomplete,
+                                assertions: *assertions,
                             },
                             crate::modes::MoretaComponent::Mode {
                                 name,
@@ -235,7 +243,7 @@ pub fn exports(program: &Program) -> Result<Vec<ExportInfo>, Error> {
                             } => ModeComponentInfo::Mode {
                                 name: name.clone(),
                                 ty: portable_type(*ty, &modes),
-                                public: *visibility == crate::modes::ComponentVisibility::Public,
+                                visibility: *visibility,
                             },
                         })
                         .collect();

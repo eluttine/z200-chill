@@ -172,6 +172,11 @@ pub enum Expr {
         ty: Type,
         span: Span,
     },
+    ModeArgument {
+        origin: Type,
+        bounds: Vec<Node>,
+        span: Span,
+    },
     TextIo {
         kind: crate::builtins::TextIo,
         target: String,
@@ -196,7 +201,7 @@ pub enum Expr {
         span: Span,
     },
     StructLiteral {
-        values: Vec<Node>,
+        values: Vec<(Vec<String>, Node)>,
         ty: Type,
         span: Span,
     },
@@ -249,6 +254,7 @@ pub enum Expr {
         args: Vec<Node>,
         passing: Vec<Passing>,
         targets: Vec<Option<AssignTarget>>,
+        priority: Option<Node>,
         ty: Option<Type>,
         span: Span,
     },
@@ -261,7 +267,7 @@ pub enum Expr {
         usage: Option<Node>,
         where_expr: Option<Node>,
         value: Option<Node>,
-        modify_failed: bool,
+        modify_params: Vec<Node>,
         ty: Option<Type>,
         span: Span,
     },
@@ -297,6 +303,7 @@ impl Expr {
             | Self::Index { span, .. }
             | Self::Builtin { span, .. }
             | Self::ModeValue { span, .. }
+            | Self::ModeArgument { span, .. }
             | Self::TextIo { span, .. }
             | Self::TextIndex { span, .. }
             | Self::TextSub { span, .. }
@@ -357,6 +364,7 @@ impl Expr {
             | Self::TextIndex { ty, .. }
             | Self::TextSub { ty, .. } => *ty,
             Self::ModeValue { ty, .. } => Some(*ty),
+            Self::ModeArgument { origin, .. } => Some(*origin),
             Self::TextIo { .. } => None,
         }
     }
@@ -1523,6 +1531,11 @@ impl Lowerer<'_> {
             let ty = self.check.types.get(&span).copied();
 
             let lowered = match self.check.resolutions.get(&span) {
+                Some(ApplyResolution::ModeArgument(origin)) => Rc::new(Expr::ModeArgument {
+                    origin: *origin,
+                    bounds: args,
+                    span,
+                }),
                 Some(ApplyResolution::Conversion(kind)) => {
                     let ty = ty.ok_or_else(|| {
                         Error::new(span, "internal: conversion has no checked mode")
@@ -1815,7 +1828,11 @@ impl Lowerer<'_> {
                         usage: usage_node,
                         where_expr: where_node,
                         value,
-                        modify_failed: *op == AssociationOp::Modify && !rest.is_empty(),
+                        modify_params: if *op == AssociationOp::Modify {
+                            rest.clone()
+                        } else {
+                            Vec::new()
+                        },
                         ty,
                         span,
                     })
@@ -2148,6 +2165,7 @@ impl Lowerer<'_> {
             AstExpr::MethodCall {
                 base,
                 args,
+                priority,
                 span: call_span,
                 ..
             } => {
@@ -2190,6 +2208,10 @@ impl Lowerer<'_> {
                     .iter()
                     .map(|arg| self.lower_expr(arg))
                     .collect::<Result<Vec<_>, _>>()?;
+                let priority = match priority {
+                    Some(priority) => Some(self.lower_expr(priority)?),
+                    None => None,
+                };
                 Rc::new(Expr::MethodCall {
                     object,
                     deref,
@@ -2197,6 +2219,7 @@ impl Lowerer<'_> {
                     args,
                     passing: passing.clone(),
                     targets,
+                    priority,
                     ty: *result,
                     span: *call_span,
                 })
@@ -2265,10 +2288,25 @@ impl Lowerer<'_> {
                     }));
                 }
                 if matches!(checked, Type::Struct(_)) {
+                    let mapping =
+                        self.check
+                            .struct_tuples
+                            .get(&span)
+                            .cloned()
+                            .ok_or_else(|| {
+                                Error::new(span, "internal: structure tuple has no field mapping")
+                            })?;
+                    if mapping.len() != elements.len() {
+                        return Err(Error::new(
+                            span,
+                            "internal: structure tuple field mapping length mismatch",
+                        ));
+                    }
                     let values = elements
                         .iter()
-                        .map(|element| self.lower_expr(&element.value))
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .zip(mapping)
+                        .map(|(element, fields)| Ok((fields, self.lower_expr(&element.value)?)))
+                        .collect::<Result<Vec<_>, Error>>()?;
                     let lowered = Rc::new(Expr::StructLiteral {
                         values,
                         ty: checked,

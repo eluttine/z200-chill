@@ -1,0 +1,43 @@
+M: MODULE
+  NEWMODE Point = STRUCT(x INT, y LONG_INT);
+  DCL fi ACCESS (0:3) INT;
+  DCL fp ACCESS (0:3) Point;
+  DCL v INT;
+  DCL p, q Point;
+  DCL a ASSOCIATION;
+
+  ASSOCIATE(a, "/tmp/z200c-general-records.bin");
+  IF EXISTING(a) THEN DELETE(a); FI;
+  CREATE(a);
+  CONNECT(fi, a);
+  WRITERECORD(fi, 10);
+  WRITERECORD(fi, 20);
+  WRITERECORD(fi, -30);
+  DISCONNECT(fi);
+  CONNECT(fi, a, READONLY, FIRST);
+  READRECORD(fi, 0, v); ASSERT v = 10;
+  READRECORD(fi, 1, v); ASSERT v = 20;
+  READRECORD(fi, 2, v); ASSERT v = -30;
+  v := READRECORD(fi, 1);
+  ASSERT v = 20;
+  DISCONNECT(fi);
+  DELETE(a);
+  DISSOCIATE(a);
+
+  ASSOCIATE(a, "/tmp/z200c-general-points.bin");
+  IF EXISTING(a) THEN DELETE(a); FI;
+  CREATE(a);
+  CONNECT(fp, a);
+  WRITERECORD(fp, [7, 9000000000]);
+  WRITERECORD(fp, [8, -5]);
+  DISCONNECT(fp);
+  CONNECT(fp, a, READONLY, FIRST);
+  READRECORD(fp, 0, p);
+  ASSERT p.x = 7 AND p.y = 9000000000;
+  q := READRECORD(fp, 1);
+  ASSERT q.x = 8 AND q.y = -5;
+  DISCONNECT(fp);
+  DELETE(a);
+  DISSOCIATE(a);
+  WRITELINE("general records ok");
+END M;

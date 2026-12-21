@@ -56,15 +56,21 @@ are noted where they matter.
   operations, including the `ABS`, `PRED`, `SUCC`, `NUM`, `CARD`, `MAX`, `MIN`,
   `LENGTH` for strings, text, events, and buffers, layout-based `SIZE`,
   `UPPER`/`LOWER` for integer, float, char, string, array, and indexed text
-  modes, `EOLN`, `WAIT`, `EXPIRED`, `INTTIME`, named and inline mode arguments
-  for `SIZE`/`UPPER`/`LOWER`/`LENGTH`, and floating-point math predefined
-  routines.
-- Assignments, including multiple assignment (`a, b := value`), all standard
+  modes, `EOLN`, `WAIT`, `EXPIRED`, `INTTIME`, named, inline, and
+  runtime-parameterized array/string mode arguments for
+  `SIZE`/`UPPER`/`LOWER`/`LENGTH`, including unbounded `CHARS`/`WCHARS`/`BOOLS`
+  origins, tagged variant-structure mode arguments for `SIZE`, tagged variant
+  field runtime access/assignment (`TAGFAIL`), and tag-less parameterized
+  structure mode arguments, and floating-point math predefined routines.
+- Assignments, including multiple assignment (`a, b := value`, including
+  aggregate array/record targets), structure tuples (positional and `.field`
+  labelled, including tagged and tag-less variant compositions), all standard
   compound assignment operators (`:=`, `+:=`, `-:=`, `*:=`, `/:=`, `//:=`,
   `OR:=`, `XOR:=`, `AND:=`, `MOD:=`, `REM:=`, `**:=`), and array/slice/field
   targets.
 - Control flow: `IF`, `CASE`, `DO WHILE`, `DO FOR`, `DO FOR EVER`, `EXIT`,
-  `GOTO` (interpreter and LLVM same-scope), `BEGIN`, labelled actions.
+  `GOTO` (interpreter and LLVM, including leaving nested cleanup scopes),
+  `BEGIN`, labelled actions.
 - Procedures and calls:
   - `IN`, `OUT`, `INOUT`, `LOC`,
   - `RETURNS`, `RESULT`, `RETURN`,
@@ -77,7 +83,8 @@ are noted where they matter.
   - package and grant-file dependencies.
 - Exceptions:
   - `CAUSE`, `ASSERT`, action handlers, `ELSE`,
-  - exception lists and implicit runtime failures.
+  - exception lists and implicit runtime failures,
+  - `THIS_FAIL` when `THIS` executes outside a process or in a task location.
 - Generics:
   - procedure/module/region/process/moreta-mode templates over `MODE`, `SYN`,
     and `PROC`.
@@ -144,8 +151,6 @@ The following are not part of the current conformance claim:
 - GNU CHILL compiler compatibility or GNU dialect acceptance;
 - full Z.200 file/association modelling;
 - complete moreta visibility/inheritance rules beyond the documented subset;
-- priority/fairness guarantees for the cooperative scheduler;
-- running the main module body as a coroutine;
 - stable public LLVM runtime ABI;
 - production-level performance guarantees;
 - full debug-info/DWARF emission.

@@ -876,21 +876,95 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_field_def(&mut self) -> Result<FieldDef, Error> {
+        let (field_name, field_span) = self.expect_identifier()?;
+        let mode = self.parse_mode_ref()?;
+        let end = mode.span.end;
+        Ok(FieldDef {
+            name: field_name,
+            mode,
+            span: Span::new(self.source, field_span.start, end),
+        })
+    }
+
+    fn parse_variant_field_list(&mut self) -> Result<Vec<FieldDef>, Error> {
+        let mut fields = Vec::new();
+        while matches!(self.kind(), Some(TokenKind::Identifier(_))) {
+            fields.push(self.parse_field_def()?);
+            if self.at_comma() {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(fields)
+    }
+
+    fn parse_variant_field_def(&mut self) -> Result<crate::ast::VariantFieldDef, Error> {
+        let start = self.current_span();
+        self.expect_keyword(Keyword::Case)?;
+        let mut tags = Vec::new();
+        if !self.at_keyword(Keyword::Of) {
+            loop {
+                let (tag, _) = self.expect_identifier()?;
+                tags.push(tag);
+                if self.at_comma() {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_keyword(Keyword::Of)?;
+        let mut alternatives = Vec::new();
+        while self.at_lparen() {
+            let alt_start = self.current_span();
+            let mut labels = vec![self.parse_case_labels()?];
+            while self.at_comma() && self.kind_at(1) == Some(&TokenKind::LParen) {
+                self.advance();
+                labels.push(self.parse_case_labels()?);
+            }
+            self.expect_colon()?;
+            let fields = self.parse_variant_field_list()?;
+            alternatives.push(crate::ast::VariantFieldAlternative {
+                labels,
+                fields,
+                span: Span::new(self.source, alt_start.start, self.current_span().start),
+            });
+        }
+        let mut else_fields = Vec::new();
+        let mut else_present = false;
+        if self.at_keyword(Keyword::Else) {
+            else_present = true;
+            self.advance();
+            else_fields = self.parse_variant_field_list()?;
+        }
+        let end = self.expect_keyword(Keyword::Esac)?;
+        Ok(crate::ast::VariantFieldDef {
+            tags,
+            alternatives,
+            else_fields,
+            else_present,
+            span: Span::new(self.source, start.start, end.end),
+        })
+    }
+
     fn parse_mode_body(&mut self, name: &str) -> Result<ModeDefinitionBody, Error> {
         let body = if self.at_keyword(Keyword::Struct) {
             self.advance();
             self.expect_lparen()?;
-            let mut fields = Vec::new();
+            let mut items = Vec::new();
+            let mut has_variant = false;
             if !self.at_rparen() {
                 loop {
-                    let (field_name, field_span) = self.expect_identifier()?;
-                    let mode = self.parse_mode_ref()?;
-                    let end = mode.span.end;
-                    fields.push(FieldDef {
-                        name: field_name,
-                        mode,
-                        span: Span::new(self.source, field_span.start, end),
-                    });
+                    if self.at_keyword(Keyword::Case) {
+                        has_variant = true;
+                        items.push(crate::ast::StructItem::Variant(
+                            self.parse_variant_field_def()?,
+                        ));
+                    } else {
+                        items.push(crate::ast::StructItem::Fixed(self.parse_field_def()?));
+                    }
                     if self.at_comma() {
                         self.advance();
                     } else {
@@ -899,7 +973,18 @@ impl<'a> Parser<'a> {
                 }
             }
             self.expect_rparen()?;
-            ModeDefinitionBody::Struct(fields)
+            if has_variant {
+                ModeDefinitionBody::VariantStruct(items)
+            } else {
+                let fields = items
+                    .into_iter()
+                    .map(|item| match item {
+                        crate::ast::StructItem::Fixed(field) => field,
+                        crate::ast::StructItem::Variant(_) => unreachable!(),
+                    })
+                    .collect();
+                ModeDefinitionBody::Struct(fields)
+            }
         } else if self.at_keyword(Keyword::Set) {
             self.advance();
             self.expect_lparen()?;
@@ -1314,7 +1399,8 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
-        let (_constructor, _destructor, _reimplement) = self.parse_component_attributes();
+        let (_constructor, _destructor, _reimplement, _incomplete, _final_proc) =
+            self.parse_component_attributes();
         let (pre, post) = self.parse_proc_conditions()?;
         self.expect_semicolon()?;
         let declarations = self.parse_declarations(false, false)?;
@@ -1347,6 +1433,8 @@ impl<'a> Parser<'a> {
                 constructor: false,
                 destructor: false,
                 reimplement: false,
+                incomplete: false,
+                final_proc: false,
                 pre,
                 post,
                 declarations,
@@ -1468,10 +1556,12 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_component_attributes(&mut self) -> (bool, bool, bool) {
+    fn parse_component_attributes(&mut self) -> (bool, bool, bool, bool, bool) {
         let mut constructor = false;
         let mut destructor = false;
         let mut reimplement = false;
+        let mut incomplete = false;
+        let mut final_proc = false;
         loop {
             if self.at_keyword(Keyword::Constr) {
                 self.advance();
@@ -1482,13 +1572,19 @@ impl<'a> Parser<'a> {
             } else if self.at_keyword(Keyword::Reimplement) {
                 self.advance();
                 reimplement = true;
+            } else if self.at_keyword(Keyword::Incomplete) {
+                self.advance();
+                incomplete = true;
+            } else if self.at_keyword(Keyword::Final) {
+                self.advance();
+                final_proc = true;
             } else if self.at_keyword(Keyword::Inline) || self.at_keyword(Keyword::Simple) {
                 self.advance();
             } else {
                 break;
             }
         }
-        (constructor, destructor, reimplement)
+        (constructor, destructor, reimplement, incomplete, final_proc)
     }
 
     fn parse_process(&mut self) -> Result<ProcessDef, Error> {
@@ -1535,7 +1631,8 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
-        let (constructor, destructor, reimplement) = self.parse_component_attributes();
+        let (constructor, destructor, reimplement, incomplete, final_proc) =
+            self.parse_component_attributes();
         let (pre, post) = self.parse_proc_conditions()?;
 
         self.expect_semicolon()?;
@@ -1567,6 +1664,8 @@ impl<'a> Parser<'a> {
             constructor,
             destructor,
             reimplement,
+            incomplete,
+            final_proc,
             pre,
             post,
             declarations,
@@ -1583,7 +1682,8 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Proc)?;
         let params = self.parse_formal_params()?;
         let (result, exceptions) = self.parse_result_and_exceptions()?;
-        let (constructor, destructor, reimplement) = self.parse_component_attributes();
+        let (constructor, destructor, reimplement, incomplete, final_proc) =
+            self.parse_component_attributes();
 
         self.expect_keyword(Keyword::End)?;
         if let Some(TokenKind::Identifier(trailing)) = self.kind() {
@@ -1605,6 +1705,8 @@ impl<'a> Parser<'a> {
             constructor,
             destructor,
             reimplement,
+            incomplete,
+            final_proc,
             span: Span::new(self.source, start.start, end.end),
         })
     }
@@ -1742,7 +1844,7 @@ impl<'a> Parser<'a> {
                 string_length: None,
                 varying: false,
                 access: false,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -1791,13 +1893,12 @@ impl<'a> Parser<'a> {
                 self.expect_rparen()?;
             }
             let record = self.parse_mode_ref()?;
-            if !matches!(record.name.as_str(), "CHARS" | "WCHARS") || !record.arrays.is_empty() {
-                return Err(Error::coded(
-                    "E0205",
-                    record.span,
-                    "ACCESS record mode must be a character string mode",
-                ));
-            }
+            let dynamic = if self.at_keyword(Keyword::Dynamic) {
+                self.advance();
+                true
+            } else {
+                false
+            };
             return Ok(ModeRef {
                 name: "ACCESS".to_owned(),
                 arrays: Vec::new(),
@@ -1805,13 +1906,13 @@ impl<'a> Parser<'a> {
                 varying: false,
                 access: true,
                 range: None,
-                access_wide: record.name == "WCHARS",
+                access_dynamic: dynamic,
                 powerset: false,
                 reference: false,
                 row: false,
                 element_reference: false,
                 element_row: false,
-                buffer_element: None,
+                buffer_element: Some(Box::new(record.clone())),
                 access_indexed,
                 access_index,
                 span: Span::new(self.source, start.start, record.span.end),
@@ -1839,7 +1940,7 @@ impl<'a> Parser<'a> {
                 varying: false,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: true,
                 reference: false,
                 row: false,
@@ -1900,7 +2001,7 @@ impl<'a> Parser<'a> {
                 varying: element.varying,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: element.powerset,
                 reference: false,
                 row: false,
@@ -1964,7 +2065,7 @@ impl<'a> Parser<'a> {
                 varying,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -2024,7 +2125,7 @@ impl<'a> Parser<'a> {
                 varying: true,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -2062,7 +2163,7 @@ impl<'a> Parser<'a> {
                 varying: false,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -2095,7 +2196,7 @@ impl<'a> Parser<'a> {
                 varying: false,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -2140,7 +2241,7 @@ impl<'a> Parser<'a> {
             varying: false,
             access: false,
             range: None,
-            access_wide: false,
+            access_dynamic: false,
             powerset: false,
             reference: false,
             row: false,
@@ -3225,28 +3326,48 @@ impl<'a> Parser<'a> {
         }
         if self.at_lparen() {
             if let Expr::Field { base, field, span } = expr {
-                self.advance();
-                let mut args = Vec::new();
-                if !self.at_rparen() {
-                    loop {
-                        args.push(self.parse_expr()?);
-                        if self.at_comma() {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                let end = self.expect_rparen()?;
-                return Ok(Expr::MethodCall {
-                    base,
-                    method: field,
-                    args,
-                    span: Span::new(self.source, span.start, end.end),
-                });
+                return self.parse_method_call(base, field, span);
             }
         }
         Ok(expr)
+    }
+
+    fn parse_method_call(
+        &mut self,
+        base: Box<Expr>,
+        field: String,
+        span: Span,
+    ) -> Result<Expr, Error> {
+        self.advance();
+        let mut args = Vec::new();
+        if !self.at_rparen() {
+            loop {
+                args.push(self.parse_expr()?);
+                if self.at_comma() {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        let end = self.expect_rparen()?;
+        let priority = if self.at_keyword(Keyword::Priority) {
+            self.advance();
+            Some(Box::new(self.parse_expr()?))
+        } else {
+            None
+        };
+        let call_end = priority
+            .as_ref()
+            .map(|expr| expr.span().end)
+            .unwrap_or(end.end);
+        Ok(Expr::MethodCall {
+            base,
+            method: field.into_boxed_str(),
+            args,
+            priority,
+            span: Span::new(self.source, span.start, call_end),
+        })
     }
 
     fn parse_primary_base(&mut self) -> Result<Expr, Error> {
@@ -3572,27 +3693,51 @@ impl<'a> Parser<'a> {
                 };
                 self.advance();
                 let mut elements = Vec::new();
-                let mut labelled = None;
+                let mut labelled: Option<u8> = None;
                 if self.kind() != Some(&closing) {
                     loop {
                         let entry_start = self.current_span();
-                        let labels = if self.tuple_label_follows() {
+                        let (labels, fields) = if matches!(self.kind(), Some(TokenKind::Dot)) {
+                            let mut names = Vec::new();
+                            loop {
+                                self.advance(); // '.'
+                                let (name, _) = self.expect_identifier()?;
+                                names.push(name);
+                                if self.at_comma()
+                                    && matches!(self.kind_at(1), Some(TokenKind::Dot))
+                                {
+                                    self.advance();
+                                } else {
+                                    break;
+                                }
+                            }
+                            self.expect_colon()?;
+                            (None, Some(names))
+                        } else if self.tuple_label_follows() {
                             let labels = self.parse_case_labels()?;
                             self.expect_colon()?;
-                            Some(labels)
+                            (Some(labels), None)
                         } else {
-                            None
+                            (None, None)
                         };
-                        let is_labelled = labels.is_some();
+                        let kind = if labels.is_some() {
+                            1
+                        } else if fields.is_some() {
+                            2
+                        } else {
+                            0
+                        };
                         if let Some(expected) = labelled {
-                            if expected != is_labelled {
-                                return Err(self.error_here_code(
-                                    "E0206",
-                                    "array tuple entries must be all labelled or all unlabelled",
-                                ));
+                            if expected != kind {
+                                let message = if expected == 2 || kind == 2 {
+                                    "tuple entries must use a consistent labelling style"
+                                } else {
+                                    "array tuple entries must be all labelled or all unlabelled"
+                                };
+                                return Err(self.error_here_code("E0206", message));
                             }
                         } else {
-                            labelled = Some(is_labelled);
+                            labelled = Some(kind);
                         }
                         let value = self.parse_expr()?;
                         let range_end = if self.at_colon() {
@@ -3607,6 +3752,7 @@ impl<'a> Parser<'a> {
                             .unwrap_or(value.span().end);
                         elements.push(ArrayTupleElement {
                             labels,
+                            fields,
                             range_end,
                             span: Span::new(self.source, entry_start.start, end),
                             value,

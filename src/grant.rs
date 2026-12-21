@@ -81,6 +81,24 @@ pub struct GrantComponent {
     pub destructor: bool,
     #[serde(default = "default_public")]
     pub public: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<GrantComponentVisibility>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reimplement: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_proc: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assertions: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GrantComponentVisibility {
+    Public,
+    Internal,
+    Private,
 }
 
 fn default_public() -> bool {
@@ -242,6 +260,11 @@ impl GrantFile {
                                     destructor: false,
                                     public: *visibility
                                         == crate::modes::ComponentVisibility::Public,
+                                    visibility: grant_visibility(*visibility),
+                                    reimplement: false,
+                                    final_proc: false,
+                                    incomplete: false,
+                                    assertions: false,
                                 },
                                 crate::modes::MoretaComponent::Proc {
                                     name,
@@ -249,6 +272,10 @@ impl GrantFile {
                                     constructor,
                                     destructor,
                                     visibility,
+                                    reimplement,
+                                    final_proc,
+                                    incomplete,
+                                    assertions,
                                     ..
                                 } => GrantComponent {
                                     name: name.clone(),
@@ -276,6 +303,11 @@ impl GrantFile {
                                     destructor: *destructor,
                                     public: *visibility
                                         == crate::modes::ComponentVisibility::Public,
+                                    visibility: grant_visibility(*visibility),
+                                    reimplement: *reimplement,
+                                    final_proc: *final_proc,
+                                    incomplete: *incomplete,
+                                    assertions: *assertions,
                                 },
                                 crate::modes::MoretaComponent::Mode {
                                     name,
@@ -295,6 +327,11 @@ impl GrantFile {
                                     destructor: false,
                                     public: *visibility
                                         == crate::modes::ComponentVisibility::Public,
+                                    visibility: grant_visibility(*visibility),
+                                    reimplement: false,
+                                    final_proc: false,
+                                    incomplete: false,
+                                    assertions: false,
                                 },
                             })
                             .collect(),
@@ -431,7 +468,10 @@ impl GrantFile {
                         Ok(program::ModeComponentInfo::Var {
                             name: component.name.clone(),
                             ty: parse_external_type(ty, &definitions)?,
-                            public: component.public,
+                            visibility: parse_grant_visibility(
+                                component.visibility,
+                                component.public,
+                            ),
                         })
                     }
                     GrantComponentKind::Procedure => {
@@ -466,7 +506,14 @@ impl GrantFile {
                             result,
                             constructor: component.constructor,
                             destructor: component.destructor,
-                            public: component.public,
+                            visibility: parse_grant_visibility(
+                                component.visibility,
+                                component.public,
+                            ),
+                            reimplement: component.reimplement,
+                            final_proc: component.final_proc,
+                            incomplete: component.incomplete,
+                            assertions: component.assertions,
                         })
                     }
                     GrantComponentKind::Mode => {
@@ -479,7 +526,10 @@ impl GrantFile {
                         Ok(program::ModeComponentInfo::Mode {
                             name: component.name.clone(),
                             ty: parse_external_type(ty, &definitions)?,
-                            public: component.public,
+                            visibility: parse_grant_visibility(
+                                component.visibility,
+                                component.public,
+                            ),
                         })
                     }
                 })
@@ -682,6 +732,29 @@ fn validate_external_type(ty: &program::ExternalType) -> Result<(), String> {
     }
 }
 
+fn grant_visibility(
+    visibility: crate::modes::ComponentVisibility,
+) -> Option<GrantComponentVisibility> {
+    match visibility {
+        crate::modes::ComponentVisibility::Public => None,
+        crate::modes::ComponentVisibility::Internal => Some(GrantComponentVisibility::Internal),
+        crate::modes::ComponentVisibility::Private => Some(GrantComponentVisibility::Private),
+    }
+}
+
+fn parse_grant_visibility(
+    visibility: Option<GrantComponentVisibility>,
+    public: bool,
+) -> crate::modes::ComponentVisibility {
+    match visibility {
+        Some(GrantComponentVisibility::Public) => crate::modes::ComponentVisibility::Public,
+        Some(GrantComponentVisibility::Internal) => crate::modes::ComponentVisibility::Internal,
+        Some(GrantComponentVisibility::Private) => crate::modes::ComponentVisibility::Private,
+        None if public => crate::modes::ComponentVisibility::Public,
+        None => crate::modes::ComponentVisibility::Internal,
+    }
+}
+
 fn parse_external_type(
     name: &str,
     definitions: &std::collections::HashMap<String, &GrantMode>,
@@ -754,31 +827,23 @@ fn parse_external_type(
             types::PowerSetType { member },
         )));
     }
-    if name == "ACCESS CHARS" || name == "ACCESS WCHARS" {
-        return Ok(program::ExternalType::Builtin(Type::Access(
-            types::AccessType {
-                indexed: false,
-                index: None,
-                wide: name.ends_with("WCHARS"),
-            },
-        )));
+    if let Some(rest) = name.strip_prefix("ACCESS ") {
+        let (record, dynamic) = parse_access_record_name(rest.trim(), name, definitions)?;
+        return Ok(program::ExternalType::Access {
+            indexed: false,
+            index: None,
+            dynamic,
+            record: Box::new(record),
+        });
     }
     if let Some(rest) = name.strip_prefix("ACCESS(") {
         let (index, suffix) = rest
             .split_once(')')
             .ok_or_else(|| format!("invalid access mode `{name}` in grant file"))?;
-        let wide = match suffix.trim() {
-            "CHARS" => false,
-            "WCHARS" => true,
-            _ => return Err(format!("invalid access record mode in `{name}`")),
-        };
+        let (record, dynamic) = parse_access_record_name(suffix.trim(), name, definitions)?;
         let index = index.trim();
-        let access = if index == "INT" || index == "SHORT_INT" || index == "LONG_INT" {
-            types::AccessType {
-                indexed: true,
-                index: None,
-                wide,
-            }
+        let index = if index == "INT" || index == "SHORT_INT" || index == "LONG_INT" {
+            None
         } else {
             let (low, high) = index
                 .split_once(':')
@@ -791,13 +856,17 @@ fn parse_external_type(
                 .trim()
                 .parse::<i128>()
                 .map_err(|_| format!("invalid access index upper bound in `{name}`"))?;
-            types::AccessType {
-                indexed: true,
-                index: Some(types::ArrayDimension { low, high }),
-                wide,
+            if low > high {
+                return Err(format!("invalid access index bounds in `{name}`"));
             }
+            Some(types::ArrayDimension { low, high })
         };
-        return Ok(program::ExternalType::Builtin(Type::Access(access)));
+        return Ok(program::ExternalType::Access {
+            indexed: true,
+            index,
+            dynamic,
+            record: Box::new(record),
+        });
     }
     if let Some(rest) = name.strip_prefix("BUFFER(") {
         let (length, element) = rest
@@ -924,6 +993,25 @@ fn parse_external_type(
     Err(format!("unsupported mode `{name}` in grant file"))
 }
 
+fn parse_access_record_name(
+    suffix: &str,
+    name: &str,
+    definitions: &std::collections::HashMap<String, &GrantMode>,
+) -> Result<(program::ExternalType, bool), String> {
+    let (record_name, dynamic) = if let Some(record) = suffix.strip_suffix(" DYNAMIC") {
+        (record.trim(), true)
+    } else if suffix == "DYNAMIC" {
+        return Err(format!("invalid access record mode in `{name}`"));
+    } else {
+        (suffix.trim(), false)
+    };
+    if record_name.is_empty() {
+        return Err(format!("invalid access record mode in `{name}`"));
+    }
+    let record = parse_external_type(record_name, definitions)?;
+    Ok((record, dynamic))
+}
+
 fn parse_text_mode_body(
     rest: &str,
     name: &str,
@@ -986,6 +1074,22 @@ fn external_type_name(ty: &program::ExternalType) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("ARRAY({bounds}) {}", external_type_name(element))
+        }
+        program::ExternalType::Access {
+            indexed,
+            index,
+            dynamic,
+            record,
+        } => {
+            let record = external_type_name(record);
+            let dynamic = if *dynamic { " DYNAMIC" } else { "" };
+            if !indexed {
+                format!("ACCESS {record}{dynamic}")
+            } else if let Some(index) = index {
+                format!("ACCESS({}:{}) {record}{dynamic}", index.low, index.high)
+            } else {
+                format!("ACCESS(INT) {record}{dynamic}")
+            }
         }
     }
 }
@@ -1093,13 +1197,14 @@ fn type_name(ty: Type) -> String {
             }
         ),
         Type::Access(access) => {
-            let record = if access.wide { "WCHARS" } else { "CHARS" };
+            let record = type_name(access.record.to_type());
+            let dynamic = if access.dynamic { " DYNAMIC" } else { "" };
             if !access.indexed {
-                format!("ACCESS {record}")
+                format!("ACCESS {record}{dynamic}")
             } else if let Some(index) = access.index {
-                format!("ACCESS({}:{}) {record}", index.low, index.high)
+                format!("ACCESS({}:{}) {record}{dynamic}", index.low, index.high)
             } else {
-                format!("ACCESS(INT) {record}")
+                format!("ACCESS(INT) {record}{dynamic}")
             }
         }
         Type::ArrayTuple | Type::DynamicArray { .. } => "ARRAY".to_owned(),
@@ -1398,30 +1503,86 @@ END M;
                 indexed: false,
                 index: None,
                 wide: false,
+                dynamic: false,
+                record: types::AccessRecord::Scalar(types::Scalar::String),
             },
             types::AccessType {
                 indexed: true,
                 index: None,
                 wide: false,
+                dynamic: false,
+                record: types::AccessRecord::Scalar(types::Scalar::String),
             },
             types::AccessType {
                 indexed: false,
                 index: None,
                 wide: true,
+                dynamic: false,
+                record: types::AccessRecord::Scalar(types::Scalar::WString),
             },
             types::AccessType {
                 indexed: true,
                 index: Some(types::ArrayDimension { low: 0, high: 3 }),
                 wide: true,
+                dynamic: false,
+                record: types::AccessRecord::Scalar(types::Scalar::WString),
             },
         ] {
-            let ty = Type::Access(access);
-            let text = type_name(ty);
+            let text = external_type_name(&program::ExternalType::Access {
+                indexed: access.indexed,
+                index: access.index,
+                dynamic: access.dynamic,
+                record: Box::new(program::ExternalType::Builtin(access.record.to_type())),
+            });
             assert_eq!(
                 parse_external_type(&text, &std::collections::HashMap::new()).unwrap(),
-                program::ExternalType::Builtin(ty)
+                program::ExternalType::Access {
+                    indexed: access.indexed,
+                    index: access.index,
+                    dynamic: access.dynamic,
+                    record: Box::new(program::ExternalType::Builtin(access.record.to_type(),)),
+                }
             );
         }
+    }
+
+    #[test]
+    fn generalized_access_record_types_round_trip() {
+        let symbol = "pkg!M!Point".to_owned();
+        let mode = GrantMode {
+            name: "Point".to_owned(),
+            implements: Vec::new(),
+            module: Some("M".to_owned()),
+            package: Some("pkg".to_owned()),
+            kind: GrantModeKind::Struct,
+            fields: vec![
+                GrantField {
+                    name: "x".to_owned(),
+                    mode: "INT".to_owned(),
+                },
+                GrantField {
+                    name: "y".to_owned(),
+                    mode: "LONG_INT".to_owned(),
+                },
+            ],
+            elements: Vec::new(),
+            components: Vec::new(),
+        };
+        let mut definitions = std::collections::HashMap::new();
+        definitions.insert(symbol.clone(), &mode);
+        let ty = program::ExternalType::Access {
+            indexed: true,
+            index: Some(types::ArrayDimension { low: 0, high: 3 }),
+            dynamic: true,
+            record: Box::new(program::ExternalType::Array {
+                low: 1,
+                high: 2,
+                element: Box::new(program::ExternalType::Mode(symbol)),
+            }),
+        };
+        let text = external_type_name(&ty);
+        assert_eq!(text, "ACCESS(0:3) ARRAY(1:2) pkg!M!Point DYNAMIC");
+        assert_eq!(parse_external_type(&text, &definitions).unwrap(), ty);
     }
 
     #[test]
@@ -1700,6 +1861,9 @@ END M;
         assert!(mode.components.iter().any(|component| {
             component.name == "Get" && component.kind == GrantComponentKind::Procedure
         }));
+        assert!(mode.components.iter().all(|component| {
+            !component.public && component.visibility == Some(GrantComponentVisibility::Private)
+        }));
 
         let parsed = GrantFile::from_toml(&grant.to_toml().unwrap()).unwrap();
         let interface = parsed.to_interface().unwrap();
@@ -1873,7 +2037,7 @@ M: MODULE
   GRANT I, P;
   NEWMODE I = INTERFACE
     GRANT Get;
-    Get: PROC () RETURNS (INT) END;
+    Get: PROC () RETURNS (INT) INCOMPLETE END;
   END I;
   NEWMODE P = MODULE SPEC
     GRANT Get;
@@ -1896,6 +2060,11 @@ END M;
         let grant = GrantFile::from_package(&manifest, &program).unwrap();
         let interface = grant.modes.iter().find(|mode| mode.name == "I").unwrap();
         assert_eq!(interface.kind, GrantModeKind::Interface);
+        assert!(interface.components.iter().any(|component| {
+            component.name == "Get"
+                && component.kind == GrantComponentKind::Procedure
+                && component.incomplete
+        }));
         let implementation = grant.modes.iter().find(|mode| mode.name == "P").unwrap();
         assert_eq!(implementation.implements.len(), 1);
         let interface_info = GrantFile::from_toml(&grant.to_toml().unwrap())

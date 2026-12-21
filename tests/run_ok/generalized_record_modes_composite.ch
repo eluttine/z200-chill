@@ -1,0 +1,40 @@
+M: MODULE
+  DCL fa ACCESS (0:2) ARRAY (1:3) INT;
+  DCL a1, a2 ARRAY (1:3) INT;
+  DCL fs ACCESS (0:2) CHARS(5) VARYING;
+  DCL s1, s2 CHARS(5) VARYING;
+  DCL a ASSOCIATION;
+
+  ASSOCIATE(a, "/tmp/z200c-general-arr.bin");
+  IF EXISTING(a) THEN DELETE(a); FI;
+  CREATE(a);
+  CONNECT(fa, a);
+  a1 := [1, 2, 3];
+  WRITERECORD(fa, a1);
+  a1 := [4, 5, 6];
+  WRITERECORD(fa, a1);
+  DISCONNECT(fa);
+  CONNECT(fa, a, READONLY, FIRST);
+  READRECORD(fa, 0, a2);
+  ASSERT a2(1) = 1 AND a2(2) = 2 AND a2(3) = 3;
+  a2 := READRECORD(fa, 1);
+  ASSERT a2(1) = 4 AND a2(2) = 5 AND a2(3) = 6;
+  DISCONNECT(fa);
+  DELETE(a);
+  DISSOCIATE(a);
+
+  ASSOCIATE(a, "/tmp/z200c-general-str.bin");
+  IF EXISTING(a) THEN DELETE(a); FI;
+  CREATE(a);
+  CONNECT(fs, a);
+  s1 := "hello";
+  WRITERECORD(fs, s1);
+  DISCONNECT(fs);
+  CONNECT(fs, a, READONLY, FIRST);
+  READRECORD(fs, 0, s2);
+  ASSERT s2 = "hello";
+  DISCONNECT(fs);
+  DELETE(a);
+  DISSOCIATE(a);
+  WRITELINE("general records 2 ok");
+END M;

@@ -1,6 +1,311 @@
 use super::*;
 
 impl<'a> Interpreter<'a> {
+    fn dynamic_mode_bound(
+        &mut self,
+        origin: Type,
+        bound: &ir::Node,
+        span: Span,
+    ) -> Result<i128, Error> {
+        let raw = self.eval_ir(bound)?;
+        let (value, _) = self.expect_int(raw, bound.span())?;
+        match origin {
+            Type::Array(array) => {
+                if value < array.low || value > array.high {
+                    return Err(Error::exception(
+                        "RANGEFAIL",
+                        span,
+                        format!(
+                            "RANGEFAIL: array mode bound {value} is outside {}:{}",
+                            array.low, array.high
+                        ),
+                    ));
+                }
+            }
+            Type::BoundedString { length, .. } | Type::WBoundedString { length, .. } => {
+                if value < 0 || value > length as i128 {
+                    return Err(Error::exception(
+                        "RANGEFAIL",
+                        span,
+                        format!("RANGEFAIL: string mode length {value} is outside 0:{length}"),
+                    ));
+                }
+            }
+            Type::BoundedBits { length, .. } => {
+                if value < 0 || value > length as i128 {
+                    return Err(Error::exception(
+                        "RANGEFAIL",
+                        span,
+                        format!("RANGEFAIL: string mode length {value} is outside 0:{length}"),
+                    ));
+                }
+            }
+            Type::String | Type::WString | Type::Bits => {
+                if value < 0 {
+                    return Err(Error::exception(
+                        "RANGEFAIL",
+                        span,
+                        format!("RANGEFAIL: string mode length {value} is negative"),
+                    ));
+                }
+            }
+            other => {
+                return Err(Error::coded(
+                    "E0507",
+                    span,
+                    format!("mode `{}` is not parameterizable", other.describe()),
+                ))
+            }
+        }
+        Ok(value)
+    }
+
+    fn variant_selected_types(
+        &mut self,
+        id: crate::types::ModeId,
+        bounds: &[ir::Node],
+        span: Span,
+    ) -> Result<Vec<Type>, Error> {
+        let variant = self
+            .modes
+            .get(id)
+            .variant
+            .clone()
+            .ok_or_else(|| Error::coded("E0500", span, "internal: missing variant mode"))?;
+        let tagless = variant.tag_fields.is_empty();
+        let expected_count = variant.parameter_count().ok_or_else(|| {
+            Error::coded(
+                "E0404",
+                span,
+                "variant structure mode is not parameterizable",
+            )
+        })?;
+        if expected_count != bounds.len() {
+            return Err(Error::coded(
+                "E0404",
+                span,
+                format!(
+                    "variant structure mode expects {expected_count} value(s), found {}",
+                    bounds.len()
+                ),
+            ));
+        }
+        let mut tag_values = Vec::with_capacity(bounds.len());
+        if tagless {
+            for bound in bounds {
+                tag_values.push(self.eval_ir(bound)?);
+            }
+        } else {
+            for (bound, tag) in bounds.iter().zip(&variant.tag_fields) {
+                let value = self.eval_ir(bound)?;
+                let value = self.convert(value, tag.ty, bound.span())?;
+                tag_values.push(value);
+            }
+        }
+        let mut cursor = 0usize;
+        let mut selected = Vec::new();
+        for item in &variant.items {
+            match item {
+                crate::modes::VariantItem::Fixed(info) => selected.push(info.ty),
+                crate::modes::VariantItem::Variant(index) => {
+                    let occurrence = &variant.occurrences[*index];
+                    let mut chosen = None;
+                    if occurrence.tags.is_empty() {
+                        let count = occurrence
+                            .alternatives
+                            .first()
+                            .map(|alternative| alternative.labels.len())
+                            .unwrap_or(0);
+                        let values = &tag_values[cursor..cursor + count];
+                        cursor += count;
+                        for alternative in &occurrence.alternatives {
+                            if alternative.labels.len() != count {
+                                continue;
+                            }
+                            let matches = alternative.labels.iter().zip(values.iter()).all(
+                                |(labels, value)| {
+                                    labels
+                                        .iter()
+                                        .any(|label| variant_label_matches(*label, value))
+                                },
+                            );
+                            if matches {
+                                chosen = Some(&alternative.fields);
+                                break;
+                            }
+                        }
+                    } else {
+                        for alternative in &occurrence.alternatives {
+                            if alternative.labels.len() != occurrence.tags.len() {
+                                continue;
+                            }
+                            let mut matches = true;
+                            for (position, tag_name) in occurrence.tags.iter().enumerate() {
+                                let Some(tag_index) = variant
+                                    .tag_fields
+                                    .iter()
+                                    .position(|field| &field.name == tag_name)
+                                else {
+                                    matches = false;
+                                    break;
+                                };
+                                let value = &tag_values[tag_index];
+                                if !alternative.labels[position]
+                                    .iter()
+                                    .any(|label| variant_label_matches(*label, value))
+                                {
+                                    matches = false;
+                                    break;
+                                }
+                            }
+                            if matches {
+                                chosen = Some(&alternative.fields);
+                                break;
+                            }
+                        }
+                    }
+                    if chosen.is_none() && occurrence.else_present {
+                        chosen = Some(&occurrence.else_fields);
+                    }
+                    let Some(fields) = chosen else {
+                        return Err(Error::exception(
+                            "TAGFAIL",
+                            span,
+                            format!(
+                                "TAGFAIL: no variant alternative matches in `{}`",
+                                self.modes.get(id).name
+                            ),
+                        ));
+                    };
+                    selected.extend(fields.iter().map(|field| field.ty));
+                }
+            }
+        }
+        Ok(selected)
+    }
+
+    fn check_variant_field_present(
+        &self,
+        value: &Value,
+        ty: Type,
+        field: &str,
+        span: Span,
+    ) -> Result<(), Error> {
+        let Type::Struct(id) = ty else {
+            return Ok(());
+        };
+        let Some(variant) = self.modes.get(id).variant.as_ref() else {
+            return Ok(());
+        };
+        let Some(requirement) = variant.field_requirement(field) else {
+            return Ok(());
+        };
+        let Value::Struct(fields) = value else {
+            return Ok(());
+        };
+        let occurrence = &variant.occurrences[requirement.occurrence];
+        if occurrence.tags.is_empty() {
+            return Ok(());
+        }
+        let mut tag_values = Vec::with_capacity(variant.tag_fields.len());
+        for tag in &variant.tag_fields {
+            let Some((_, tag_value)) = fields.iter().find(|(name, _)| name == &tag.name) else {
+                return Err(Error::exception(
+                    "TAGFAIL",
+                    span,
+                    format!("TAGFAIL: tag field `{}` is missing", tag.name),
+                ));
+            };
+            if matches!(tag_value, Value::Undefined) {
+                return Err(Error::exception(
+                    "TAGFAIL",
+                    span,
+                    format!("TAGFAIL: tag field `{}` is undefined", tag.name),
+                ));
+            }
+            tag_values.push(tag_value);
+        }
+        let mut selected = None;
+        for (index, alternative) in occurrence.alternatives.iter().enumerate() {
+            if alternative.labels.len() != occurrence.tags.len() {
+                continue;
+            }
+            let mut matches = true;
+            for (position, tag_name) in occurrence.tags.iter().enumerate() {
+                let Some(tag_index) = variant
+                    .tag_fields
+                    .iter()
+                    .position(|field| &field.name == tag_name)
+                else {
+                    matches = false;
+                    break;
+                };
+                if !alternative.labels[position]
+                    .iter()
+                    .any(|label| variant_label_matches(*label, tag_values[tag_index]))
+                {
+                    matches = false;
+                    break;
+                }
+            }
+            if matches {
+                selected = Some(index);
+                break;
+            }
+        }
+        let present = if requirement.is_else {
+            occurrence.else_present && selected.is_none()
+        } else {
+            selected == requirement.alternative
+        };
+        if present {
+            Ok(())
+        } else {
+            Err(Error::exception(
+                "TAGFAIL",
+                span,
+                format!("TAGFAIL: variant field `{field}` is not active"),
+            ))
+        }
+    }
+
+    pub(super) fn check_variant_path_present(
+        &self,
+        value: &Value,
+        ty: Type,
+        path: &[String],
+        span: Span,
+    ) -> Result<(), Error> {
+        let mut current_value = value.clone();
+        let mut current_ty = ty;
+        for field in path {
+            self.check_variant_field_present(&current_value, current_ty, field, span)?;
+            let Type::Struct(id) = current_ty else {
+                break;
+            };
+            let Some(info) = self
+                .modes
+                .get(id)
+                .fields
+                .iter()
+                .find(|info| &info.name == field)
+            else {
+                break;
+            };
+            current_ty = info.ty;
+            if let Value::Struct(fields) = &current_value {
+                current_value = fields
+                    .iter()
+                    .find(|(name, _)| name == field)
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or(Value::Undefined);
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn eval_ir(&mut self, expr: &ir::Expr) -> Result<Value, Error> {
         match expr {
             ir::Expr::Integer {
@@ -29,13 +334,18 @@ impl<'a> Interpreter<'a> {
                 *span,
                 "a mode name cannot be used as a value",
             )),
+            ir::Expr::ModeArgument { span, .. } => Err(Error::coded(
+                "E0507",
+                *span,
+                "a mode argument cannot be used as a value",
+            )),
             ir::Expr::Null { .. } => Ok(Value::Ref(None)),
             ir::Expr::This { span, .. } => {
-                if self.process_id == usize::MAX {
-                    return Err(Error::coded(
-                        "E0500",
+                if self.process_id == usize::MAX || self.is_task_process {
+                    return Err(Error::exception(
+                        "THIS_FAIL",
                         *span,
-                        "THIS is only valid inside a process",
+                        "THIS_FAIL: THIS cannot be evaluated outside a process or in a task location",
                     ));
                 }
                 Ok(Value::Instance(self.process_id))
@@ -376,6 +686,39 @@ impl<'a> Interpreter<'a> {
                                 "LENGTH requires an argument",
                             ));
                         };
+                        if let ir::Expr::ModeArgument {
+                            origin,
+                            bounds,
+                            span: arg_span,
+                        } = arg.as_ref()
+                        {
+                            let bound = bounds.first().ok_or_else(|| {
+                                Error::coded("E0507", *arg_span, "mode argument has no bound")
+                            })?;
+                            let value = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
+                            let length = match origin {
+                                Type::String
+                                | Type::WString
+                                | Type::Bits
+                                | Type::BoundedString { .. }
+                                | Type::WBoundedString { .. }
+                                | Type::BoundedBits { .. } => value,
+                                other => {
+                                    return Err(Error::coded(
+                                        "E0507",
+                                        *span,
+                                        format!(
+                                            "LENGTH does not support parameterized {}",
+                                            other.describe()
+                                        ),
+                                    ))
+                                }
+                            };
+                            return Ok(Value::Int {
+                                value: length,
+                                kind: None,
+                            });
+                        }
                         let ty = arg.ty().ok_or_else(|| {
                             Error::coded("E0500", *span, "LENGTH argument has no mode")
                         })?;
@@ -390,6 +733,7 @@ impl<'a> Interpreter<'a> {
                                 length as i128
                             }
                             Type::Text { length, .. } if is_mode => length as i128,
+                            Type::BoundedBits { length, .. } if is_mode => length as i128,
                             _ if is_mode => {
                                 return Err(Error::coded(
                                     "E0507",
@@ -399,14 +743,17 @@ impl<'a> Interpreter<'a> {
                             }
                             _ => {
                                 let value = self.eval_ir(arg)?;
-                                let Value::String(value) = value else {
-                                    return Err(Error::coded(
-                                        "E0507",
-                                        *span,
-                                        "LENGTH requires a string or text value",
-                                    ));
-                                };
-                                value.chars().count() as i128
+                                match value {
+                                    Value::String(value) => value.chars().count() as i128,
+                                    Value::Bits(value) => value.chars().count() as i128,
+                                    _ => {
+                                        return Err(Error::coded(
+                                            "E0507",
+                                            *span,
+                                            "LENGTH requires a string or text value",
+                                        ))
+                                    }
+                                }
                             }
                         };
                         Ok(Value::Int { value, kind: None })
@@ -437,6 +784,98 @@ impl<'a> Interpreter<'a> {
                         let Some(arg) = args.first() else {
                             return Err(Error::coded("E0507", *span, "SIZE requires an argument"));
                         };
+                        if let ir::Expr::ModeArgument {
+                            origin,
+                            bounds,
+                            span: arg_span,
+                        } = arg.as_ref()
+                        {
+                            let size = match origin {
+                                Type::Array(array) => {
+                                    let bound = bounds.first().ok_or_else(|| {
+                                        Error::coded(
+                                            "E0507",
+                                            *arg_span,
+                                            "mode argument has no bound",
+                                        )
+                                    })?;
+                                    let value =
+                                        self.dynamic_mode_bound(*origin, bound, *arg_span)?;
+                                    let element = self.type_size(array.element.ty()).ok_or_else(
+                                        || {
+                                            Error::coded(
+                                                "E0507",
+                                                *span,
+                                                format!(
+                                                    "SIZE does not support parameterized {} elements",
+                                                    array.element.ty().describe()
+                                                ),
+                                            )
+                                        },
+                                    )?;
+                                    let count = value - array.low + 1;
+                                    let count = u64::try_from(count).map_err(|_| {
+                                        Error::exception(
+                                            "RANGEFAIL",
+                                            *arg_span,
+                                            "RANGEFAIL: invalid parameterized array bounds",
+                                        )
+                                    })?;
+                                    element.checked_mul(count).ok_or_else(|| {
+                                        Error::coded("E0502", *span, "SIZE overflow")
+                                    })?
+                                }
+                                Type::String
+                                | Type::WString
+                                | Type::Bits
+                                | Type::BoundedString { .. }
+                                | Type::WBoundedString { .. }
+                                | Type::BoundedBits { .. } => {
+                                    let bound = bounds.first().ok_or_else(|| {
+                                        Error::coded(
+                                            "E0507",
+                                            *arg_span,
+                                            "mode argument has no bound",
+                                        )
+                                    })?;
+                                    let _ = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
+                                    self.type_size(*origin).ok_or_else(|| {
+                                        Error::coded(
+                                            "E0507",
+                                            *span,
+                                            format!("SIZE does not support {}", origin.describe()),
+                                        )
+                                    })?
+                                }
+                                Type::Struct(id) => {
+                                    let fields =
+                                        self.variant_selected_types(*id, bounds, *arg_span)?;
+                                    self.struct_layout(fields.into_iter())
+                                        .map(|(size, _)| size)
+                                        .ok_or_else(|| {
+                                            Error::coded(
+                                                "E0507",
+                                                *span,
+                                                "SIZE does not support this variant structure",
+                                            )
+                                        })?
+                                }
+                                other => {
+                                    return Err(Error::coded(
+                                        "E0507",
+                                        *span,
+                                        format!(
+                                            "SIZE does not support parameterized {}",
+                                            other.describe()
+                                        ),
+                                    ))
+                                }
+                            };
+                            return Ok(Value::Int {
+                                value: i128::from(size),
+                                kind: None,
+                            });
+                        }
                         let ty = arg.ty().ok_or_else(|| {
                             Error::coded("E0500", *span, "SIZE argument has no mode")
                         })?;
@@ -460,6 +899,53 @@ impl<'a> Interpreter<'a> {
                                 "UPPER/LOWER require an argument",
                             ));
                         };
+                        if let ir::Expr::ModeArgument {
+                            origin,
+                            bounds,
+                            span: arg_span,
+                        } = arg.as_ref()
+                        {
+                            let bound = bounds.first().ok_or_else(|| {
+                                Error::coded("E0507", *arg_span, "mode argument has no bound")
+                            })?;
+                            let value = self.dynamic_mode_bound(*origin, bound, *arg_span)?;
+                            let upper = matches!(builtin, crate::builtins::Builtin::Upper);
+                            let result = match origin {
+                                Type::Array(array) => {
+                                    if upper {
+                                        value
+                                    } else {
+                                        array.low
+                                    }
+                                }
+                                Type::String
+                                | Type::WString
+                                | Type::Bits
+                                | Type::BoundedString { .. }
+                                | Type::WBoundedString { .. }
+                                | Type::BoundedBits { .. } => {
+                                    if upper {
+                                        value
+                                    } else {
+                                        1
+                                    }
+                                }
+                                other => {
+                                    return Err(Error::coded(
+                                        "E0507",
+                                        *span,
+                                        format!(
+                                            "UPPER/LOWER does not support parameterized {}",
+                                            other.describe()
+                                        ),
+                                    ))
+                                }
+                            };
+                            return Ok(Value::Int {
+                                value: result,
+                                kind: None,
+                            });
+                        }
                         let ty = arg.ty().ok_or_else(|| {
                             Error::coded("E0500", *span, "UPPER/LOWER argument has no mode")
                         })?;
@@ -494,7 +980,8 @@ impl<'a> Interpreter<'a> {
                             Type::Char => Value::Char(if upper { '\u{10FFFF}' } else { '\0' }),
                             Type::WChar => Value::Char(if upper { '\u{FFFF}' } else { '\0' }),
                             Type::BoundedString { length, .. }
-                            | Type::WBoundedString { length, .. } => Value::Int {
+                            | Type::WBoundedString { length, .. }
+                            | Type::BoundedBits { length, .. } => Value::Int {
                                 value: if upper { length as i128 } else { 1 },
                                 kind: None,
                             },
@@ -1015,23 +1502,47 @@ impl<'a> Interpreter<'a> {
                         "structure literal has no structure mode",
                     ));
                 };
-                let fields = self.modes.get(*id).fields.clone();
-                if values.len() != fields.len() {
-                    return Err(Error::coded(
-                        "E0507",
-                        expr.span(),
-                        "structure literal field count mismatch",
-                    ));
-                }
-                let mut lowered = Vec::with_capacity(values.len());
-                for (node, field) in values.iter().zip(fields) {
+                let mode = self.modes.get(*id).clone();
+                let mut fields = mode
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.clone(), Value::Undefined))
+                    .collect::<Vec<_>>();
+                for (names, node) in values {
+                    let Some(first) = names.first() else {
+                        return Err(Error::coded(
+                            "E0507",
+                            node.span(),
+                            "structure literal entry has no field",
+                        ));
+                    };
+                    let info = mode
+                        .fields
+                        .iter()
+                        .find(|field| &field.name == first)
+                        .ok_or_else(|| {
+                            Error::coded(
+                                "E0507",
+                                node.span(),
+                                format!("unknown field `{first}` in structure literal"),
+                            )
+                        })?;
                     let value = self.eval_ir(node)?;
-                    lowered.push((
-                        field.name.clone(),
-                        self.convert(value, field.ty, node.span())?,
-                    ));
+                    let value = self.convert(value, info.ty, node.span())?;
+                    for name in names {
+                        if let Some((_, slot)) = fields.iter_mut().find(|(field, _)| field == name)
+                        {
+                            *slot = value.clone();
+                        } else {
+                            return Err(Error::coded(
+                                "E0507",
+                                node.span(),
+                                format!("unknown field `{name}` in structure literal"),
+                            ));
+                        }
+                    }
                 }
-                Ok(Value::Struct(lowered))
+                Ok(Value::Struct(fields))
             }
             ir::Expr::ArrayLiteral { values, array, .. } => {
                 let element = array.element.ty();
@@ -1064,10 +1575,26 @@ impl<'a> Interpreter<'a> {
                 args,
                 passing,
                 targets,
+                priority,
                 span,
                 ..
             } => {
                 let call_args = self.prepare_call_args(args, passing, targets, *span)?;
+                let priority = match priority {
+                    Some(priority) => {
+                        let value = self.eval_ir(priority)?;
+                        let (value, _) = self.expect_int(value, priority.span())?;
+                        if value < 0 {
+                            return Err(Error::coded(
+                                "E0500",
+                                priority.span(),
+                                "task call priority must be non-negative",
+                            ));
+                        }
+                        value
+                    }
+                    None => 0,
+                };
                 if object == "<deref>" {
                     let Some(reference) = deref else {
                         return Err(Error::coded(
@@ -1086,7 +1613,8 @@ impl<'a> Interpreter<'a> {
                         .expect("deref method scope")
                         .vars
                         .insert(temp.clone(), Rc::new(RefCell::new(Var::new(ty, value))));
-                    let result = self.call_method(&temp, *proc_span, call_args, *span, false);
+                    let result =
+                        self.call_method(&temp, *proc_span, call_args, priority, *span, false);
                     let updated = self
                         .locals
                         .last_mut()
@@ -1122,7 +1650,8 @@ impl<'a> Interpreter<'a> {
                         .expect("local scope")
                         .vars
                         .insert(temp.clone(), Rc::clone(&temp_cell));
-                    let result = self.call_method(&temp, *proc_span, call_args, *span, false);
+                    let result =
+                        self.call_method(&temp, *proc_span, call_args, priority, *span, false);
                     let updated = self
                         .locals
                         .last_mut()
@@ -1136,7 +1665,7 @@ impl<'a> Interpreter<'a> {
                     self.refresh_self_locals(id, *span)?;
                     result
                 } else {
-                    self.call_method(object, *proc_span, call_args, *span, true)
+                    self.call_method(object, *proc_span, call_args, priority, *span, true)
                 }
             }
             ir::Expr::Association {
@@ -1148,7 +1677,7 @@ impl<'a> Interpreter<'a> {
                 usage,
                 where_expr,
                 value,
-                modify_failed,
+                modify_params,
                 ty,
                 span,
             } => self.exec_association(
@@ -1160,7 +1689,7 @@ impl<'a> Interpreter<'a> {
                 usage.as_ref(),
                 where_expr.as_ref(),
                 value.as_ref(),
-                *modify_failed,
+                modify_params,
                 *ty,
                 *span,
             ),
@@ -1378,6 +1907,9 @@ impl<'a> Interpreter<'a> {
                 }
                 let result = (|| {
                     let value = self.eval_ir(base)?;
+                    if let Some(base_ty) = base.ty() {
+                        self.check_variant_field_present(&value, base_ty, field, *span)?;
+                    }
                     read_field(value, field, *span)
                 })();
                 if let Some(object) = object {
@@ -1417,5 +1949,12 @@ impl<'a> Interpreter<'a> {
                 }
             },
         }
+    }
+}
+
+fn variant_label_matches(label: crate::ast::CaseLabel, value: &Value) -> bool {
+    match label {
+        crate::ast::CaseLabel::Any | crate::ast::CaseLabel::Else => true,
+        other => explicit_label_matches(other, value),
     }
 }

@@ -222,6 +222,7 @@ pub enum MoretaKind {
 #[derive(Debug, Clone)]
 pub enum ModeDefinitionBody {
     Struct(Vec<FieldDef>),
+    VariantStruct(Vec<StructItem>),
     Set(Vec<SetElement>),
     Moreta {
         kind: MoretaKind,
@@ -265,6 +266,28 @@ pub struct FieldDef {
 }
 
 #[derive(Debug, Clone)]
+pub enum StructItem {
+    Fixed(FieldDef),
+    Variant(VariantFieldDef),
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantFieldDef {
+    pub tags: Vec<String>,
+    pub alternatives: Vec<VariantFieldAlternative>,
+    pub else_fields: Vec<FieldDef>,
+    pub else_present: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantFieldAlternative {
+    pub labels: Vec<Vec<CaseLabel>>,
+    pub fields: Vec<FieldDef>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct ProcSignature {
     pub name: String,
     pub params: Vec<Param>,
@@ -273,6 +296,8 @@ pub struct ProcSignature {
     pub constructor: bool,
     pub destructor: bool,
     pub reimplement: bool,
+    pub incomplete: bool,
+    pub final_proc: bool,
     pub span: Span,
 }
 
@@ -379,7 +404,7 @@ pub struct ModeRef {
     /// `RANGE(low:high)` bounds, when this is a range mode reference.
     pub range: Option<ArrayBounds>,
     /// True when ACCESS uses a WCHARS record mode.
-    pub access_wide: bool,
+    pub access_dynamic: bool,
     pub span: Span,
 }
 
@@ -432,6 +457,8 @@ pub struct ProcDef {
     pub constructor: bool,
     pub destructor: bool,
     pub reimplement: bool,
+    pub incomplete: bool,
+    pub final_proc: bool,
     pub pre: Option<Box<Expr>>,
     pub post: Option<Box<Expr>>,
     pub declarations: Vec<Declaration>,
@@ -619,6 +646,8 @@ pub struct CaseAlternative {
 pub struct ArrayTupleElement {
     /// `None` for an unlabelled tuple entry.
     pub labels: Option<Vec<CaseLabel>>,
+    /// Structure tuple field labels: `.field` or `.field1, .field2`.
+    pub fields: Option<Vec<String>>,
     pub value: Expr,
     /// Powerset range upper bound, as in `[low:high]`.
     pub range_end: Option<Box<Expr>>,
@@ -637,6 +666,7 @@ pub enum CaseLabel {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum DoControl {
     None,
     While(Expr),
@@ -777,8 +807,9 @@ pub enum Expr {
     /// A component procedure call `object.method(...)`.
     MethodCall {
         base: Box<Expr>,
-        method: String,
+        method: Box<str>,
         args: Vec<Expr>,
+        priority: Option<Box<Expr>>,
         span: Span,
     },
     /// An array slice: `a(lower : upper)` or `a(first UP size)`.

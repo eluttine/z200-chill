@@ -84,6 +84,7 @@ pub enum ApplyResolution {
         value: i128,
     },
     Mode(Type),
+    ModeArgument(Type),
     Method {
         proc_span: Span,
         result: Option<Type>,
@@ -113,6 +114,8 @@ pub struct CheckResult {
     pub resolutions: HashMap<Span, ApplyResolution>,
     /// Concrete indices assigned by each entry of a labelled array tuple.
     pub labelled_tuples: HashMap<Span, Vec<Vec<i128>>>,
+    /// Resolved field names assigned by each entry of a structure tuple.
+    pub struct_tuples: HashMap<Span, Vec<Vec<String>>>,
     /// Module-level symbols brought in through `SEIZE`.
     pub imports: HashMap<(usize, String), ImportedSymbol>,
 }
@@ -171,6 +174,7 @@ pub fn analyze_with_externals(
                 types: HashMap::new(),
                 resolutions: HashMap::new(),
                 labelled_tuples: HashMap::new(),
+                struct_tuples: HashMap::new(),
                 imports: HashMap::new(),
             };
         }
@@ -183,6 +187,7 @@ pub fn analyze_with_externals(
                 types: HashMap::new(),
                 resolutions: HashMap::new(),
                 labelled_tuples: HashMap::new(),
+                struct_tuples: HashMap::new(),
                 imports: HashMap::new(),
             };
         }
@@ -221,7 +226,6 @@ pub fn analyze_with_externals(
             .map(|mode| mode.name.clone())
             .collect(),
         current_moreta: None,
-        in_process: false,
         current_package_name: None,
         current_module_name: None,
         labels: Vec::new(),
@@ -231,6 +235,7 @@ pub fn analyze_with_externals(
         resolutions: HashMap::new(),
         exception_sets: Vec::new(),
         labelled_tuples: HashMap::new(),
+        struct_tuples: HashMap::new(),
         imports: HashMap::new(),
     };
     checker.scopes.push(Scope::default());
@@ -265,6 +270,7 @@ pub fn analyze_with_externals(
         types: checker.types,
         resolutions: checker.resolutions,
         labelled_tuples: checker.labelled_tuples,
+        struct_tuples: checker.struct_tuples,
         imports: checker.imports,
     }
 }
@@ -275,6 +281,7 @@ fn external_error(message: String) -> CheckResult {
         types: HashMap::new(),
         resolutions: HashMap::new(),
         labelled_tuples: HashMap::new(),
+        struct_tuples: HashMap::new(),
         imports: HashMap::new(),
     }
 }
@@ -329,7 +336,6 @@ struct Checker {
     /// module, so a redundant SEIZE is accepted.
     global_modes: HashSet<String>,
     current_moreta: Option<types::MoretaId>,
-    in_process: bool,
     current_package_name: Option<String>,
     current_module_name: Option<String>,
     labels: Vec<String>,
@@ -341,6 +347,7 @@ struct Checker {
     /// checked. A new set is pushed around procedure/module bodies and handlers.
     exception_sets: Vec<HashSet<String>>,
     labelled_tuples: HashMap<Span, Vec<Vec<i128>>>,
+    struct_tuples: HashMap<Span, Vec<Vec<String>>>,
     imports: HashMap<(usize, String), ImportedSymbol>,
 }
 
@@ -1126,6 +1133,13 @@ impl Checker {
                             "REIMPLEMENT is not supported yet",
                         ));
                     }
+                    if proc_def.incomplete {
+                        return Err(Error::coded(
+                            "E0409",
+                            proc_def.span,
+                            "INCOMPLETE is only valid for component procedure signatures",
+                        ));
+                    }
                     let signature = self.signature_from_params(
                         &proc_def.params,
                         &proc_def.result,
@@ -1179,7 +1193,7 @@ impl Checker {
                             varying: false,
                             access: false,
                             range: None,
-                            access_wide: false,
+                            access_dynamic: false,
                             powerset: false,
                             reference: false,
                             row: false,
@@ -1210,7 +1224,7 @@ impl Checker {
                         varying: false,
                         access: false,
                         range: None,
-                        access_wide: false,
+                        access_dynamic: false,
                         powerset: false,
                         reference: false,
                         row: false,
@@ -1456,8 +1470,6 @@ impl Checker {
     }
 
     fn check_process(&mut self, process_def: &ProcessDef) -> Result<(), Error> {
-        let previous_in_process = self.in_process;
-        self.in_process = true;
         self.scopes.push(Scope::default());
         let result = (|| {
             let mut seen = HashSet::new();
@@ -1504,7 +1516,6 @@ impl Checker {
             Ok(())
         })();
         self.scopes.pop();
-        self.in_process = previous_in_process;
         result
     }
 
@@ -1789,15 +1800,193 @@ impl Checker {
         })
     }
 
-    fn mode_argument(&mut self, arg: &Expr) -> Option<Type> {
+    fn mode_argument(&mut self, arg: &Expr) -> Result<Option<Type>, Error> {
         if let Expr::ModeLiteral { mode, span } = arg {
-            let ty = self.resolve_mode(mode).ok()?;
+            let Some(ty) = self.resolve_mode(mode).ok() else {
+                return Ok(None);
+            };
             self.types.insert(*span, ty);
             self.resolutions.insert(*span, ApplyResolution::Mode(ty));
-            return Some(ty);
+            return Ok(Some(ty));
+        }
+        if let Expr::Apply { name, args, span } = arg {
+            let mode_ref = ModeRef {
+                name: name.clone(),
+                arrays: Vec::new(),
+                string_length: None,
+                varying: false,
+                access: false,
+                powerset: false,
+                reference: false,
+                row: false,
+                element_reference: false,
+                element_row: false,
+                buffer_element: None,
+                access_indexed: false,
+                access_index: None,
+                range: None,
+                access_dynamic: false,
+                span: *span,
+            };
+            let Ok(origin) = self.resolve_mode(&mode_ref) else {
+                return Ok(None);
+            };
+            if matches!(
+                origin,
+                Type::Array(_)
+                    | Type::String
+                    | Type::WString
+                    | Type::Bits
+                    | Type::BoundedString { .. }
+                    | Type::WBoundedString { .. }
+                    | Type::BoundedBits { .. }
+            ) {
+                if args.len() != 1 {
+                    return Err(Error::coded(
+                        "E0400",
+                        *span,
+                        "parameterized array/string mode argument requires one bound expression",
+                    ));
+                }
+                let bound_ty = self.check_expr(&args[0])?;
+                if !bound_ty.is_int() {
+                    return Err(Error::coded(
+                        "E0404",
+                        args[0].span(),
+                        format!(
+                            "mode argument bound must be an integer, found {}",
+                            bound_ty.describe()
+                        ),
+                    ));
+                }
+                self.types.insert(*span, origin);
+                self.resolutions
+                    .insert(*span, ApplyResolution::ModeArgument(origin));
+                return Ok(Some(origin));
+            }
+            if let Type::Struct(id) = origin {
+                let Some(variant) = self.modes.get(id).variant.clone() else {
+                    return Ok(None);
+                };
+                if variant.tag_fields.is_empty() {
+                    let Some(expected_count) = variant.tagless_class_count() else {
+                        return Err(Error::coded(
+                            "E0404",
+                            *span,
+                            "tag-less variant structure mode is not parameterizable",
+                        ));
+                    };
+                    if args.len() != expected_count {
+                        return Err(Error::coded(
+                            "E0400",
+                            *span,
+                            format!(
+                                "tag-less variant structure mode argument expects {} value(s), found {}",
+                                expected_count,
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let mut slot_kinds = Vec::with_capacity(expected_count);
+                    for occurrence in &variant.occurrences {
+                        let count = occurrence
+                            .alternatives
+                            .first()
+                            .map(|alternative| alternative.labels.len())
+                            .unwrap_or(0);
+                        for position in 0..count {
+                            let mut kind: Option<u8> = None;
+                            for alternative in &occurrence.alternatives {
+                                for label in &alternative.labels[position] {
+                                    let label_kind = match label {
+                                        crate::ast::CaseLabel::Bool(_) => Some(0u8),
+                                        crate::ast::CaseLabel::Char(_)
+                                        | crate::ast::CaseLabel::CharRange { .. } => Some(1),
+                                        crate::ast::CaseLabel::Value(_)
+                                        | crate::ast::CaseLabel::Range { .. } => Some(2),
+                                        crate::ast::CaseLabel::Any
+                                        | crate::ast::CaseLabel::Else => None,
+                                    };
+                                    if let Some(label_kind) = label_kind {
+                                        match kind {
+                                            None => kind = Some(label_kind),
+                                            Some(existing) if existing == label_kind => {}
+                                            Some(_) => {
+                                                return Err(Error::coded(
+                                                    "E0404",
+                                                    *span,
+                                                    "tag-less variant alternative labels have incompatible modes",
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            slot_kinds.push(kind);
+                        }
+                    }
+                    for (arg, kind) in args.iter().zip(slot_kinds) {
+                        let arg_ty = self.check_expr(arg)?;
+                        let compatible = match kind {
+                            Some(0) => arg_ty == Type::Bool,
+                            Some(1) => arg_ty == Type::Char || arg_ty == Type::WChar,
+                            Some(2) => arg_ty.is_int(),
+                            None => {
+                                arg_ty.is_int()
+                                    || matches!(arg_ty, Type::Bool | Type::Char | Type::WChar)
+                            }
+                            _ => false,
+                        };
+                        if !compatible {
+                            return Err(Error::coded(
+                                "E0404",
+                                arg.span(),
+                                format!(
+                                    "mode argument value of mode {} is incompatible with its case label class",
+                                    arg_ty.describe()
+                                ),
+                            ));
+                        }
+                    }
+                } else {
+                    if args.len() != variant.tag_fields.len() {
+                        return Err(Error::coded(
+                            "E0400",
+                            *span,
+                            format!(
+                                "variant structure mode argument expects {} tag value(s), found {}",
+                                variant.tag_fields.len(),
+                                args.len()
+                            ),
+                        ));
+                    }
+                    for (arg, tag) in args.iter().zip(&variant.tag_fields) {
+                        let arg_ty = self.check_expr(arg)?;
+                        self.ensure_assignable(tag.ty, arg_ty, arg.span())?;
+                        if let Some((low, high)) = tag_range(tag.ty) {
+                            if let Some(value) = constant_int(arg) {
+                                if value < low || value > high {
+                                    return Err(Error::coded(
+                                        "E0404",
+                                        arg.span(),
+                                        format!(
+                                            "mode argument tag value {value} is outside {low}:{high}"
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                self.types.insert(*span, origin);
+                self.resolutions
+                    .insert(*span, ApplyResolution::ModeArgument(origin));
+                return Ok(Some(origin));
+            }
+            return Ok(None);
         }
         let Expr::Name { name, span } = arg else {
-            return None;
+            return Ok(None);
         };
         let mode_ref = ModeRef {
             name: name.clone(),
@@ -1814,13 +2003,15 @@ impl Checker {
             access_indexed: false,
             access_index: None,
             range: None,
-            access_wide: false,
+            access_dynamic: false,
             span: *span,
         };
-        let ty = self.resolve_mode(&mode_ref).ok()?;
+        let Some(ty) = self.resolve_mode(&mode_ref).ok() else {
+            return Ok(None);
+        };
         self.types.insert(*span, ty);
         self.resolutions.insert(*span, ApplyResolution::Mode(ty));
-        Some(ty)
+        Ok(Some(ty))
     }
 
     fn resolve_mode(&self, mode: &ModeRef) -> Result<Type, Error> {
@@ -1891,7 +2082,7 @@ impl Checker {
                 varying: mode.varying,
                 access: mode.access,
                 range: None,
-                access_wide: mode.access_wide,
+                access_dynamic: mode.access_dynamic,
                 powerset: mode.powerset,
                 reference: mode.element_reference,
                 row: mode.element_row,
@@ -1933,6 +2124,45 @@ impl Checker {
             return Ok(Type::PowerSet(crate::types::PowerSetType { member }));
         }
         if mode.access {
+            let record_ref = mode
+                .buffer_element
+                .as_deref()
+                .ok_or_else(|| Error::coded("E0400", mode.span, "ACCESS requires a record mode"))?;
+            let record_ty = self.resolve_mode(record_ref)?;
+            let record = crate::types::AccessRecord::from_type(record_ty).ok_or_else(|| {
+                Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "ACCESS record mode is not supported: {}",
+                        record_ty.describe()
+                    ),
+                )
+            })?;
+            if !record.is_line_string()
+                && !crate::modes::access_record_supported(record, &self.modes)
+            {
+                return Err(Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "ACCESS record mode contains unsupported fields: {}",
+                        record_ty.describe()
+                    ),
+                ));
+            }
+            if mode.access_dynamic
+                && !crate::modes::access_record_variable_length(record, &self.modes)
+            {
+                return Err(Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "DYNAMIC ACCESS record mode must be variable-length: {}",
+                        record_ty.describe()
+                    ),
+                ));
+            }
             return Ok(Type::Access(crate::types::AccessType {
                 indexed: mode.access_indexed,
                 index: mode
@@ -1941,7 +2171,9 @@ impl Checker {
                         low: bounds.low,
                         high: bounds.high,
                     }),
-                wide: mode.access_wide,
+                wide: record.wide(),
+                dynamic: mode.access_dynamic,
+                record,
             }));
         }
         if let Some(length) = mode.string_length {
@@ -2115,11 +2347,28 @@ impl Checker {
 
     fn component_visible(&self, id: types::MoretaId, name: &str) -> bool {
         let mode = self.modes.get_moreta(id);
-        mode.module == self.current_module
-            || matches!(
-                self.modes.moreta_visibility(id, name),
-                Some(crate::modes::ComponentVisibility::Public)
-            )
+        let Some(visibility) = self.modes.moreta_visibility(id, name) else {
+            return false;
+        };
+        let hidden_inherited = mode.inherited_private.contains(name);
+        if let Some(current) = self.current_moreta {
+            if hidden_inherited && (current == id || self.modes.moreta_is_base_of(current, id)) {
+                return false;
+            }
+            if current == id {
+                return true;
+            }
+            match visibility {
+                crate::modes::ComponentVisibility::Public => true,
+                crate::modes::ComponentVisibility::Internal => {
+                    self.modes.moreta_is_base_of(current, id)
+                }
+                crate::modes::ComponentVisibility::Private => false,
+            }
+        } else {
+            mode.module == self.current_module
+                || visibility == crate::modes::ComponentVisibility::Public
+        }
     }
 
     fn lookup_signal(&self, name: &str) -> Option<Vec<Type>> {
@@ -2346,10 +2595,18 @@ impl Checker {
                     base,
                     method,
                     args,
+                    priority,
                     span: call_span,
                 } = callee
                 {
-                    let result = self.check_method_call(base, method, args, *call_span, false)?;
+                    let result = self.check_method_call(
+                        base,
+                        method,
+                        args,
+                        priority.as_deref(),
+                        *call_span,
+                        false,
+                    )?;
                     self.types.insert(*call_span, result.unwrap_or(Type::Bool));
                     Ok(())
                 } else {
@@ -3224,6 +3481,7 @@ impl Checker {
         base: &Expr,
         method: &str,
         args: &[Expr],
+        priority: Option<&Expr>,
         span: Span,
         require_result: bool,
     ) -> Result<Option<Type>, Error> {
@@ -3236,12 +3494,44 @@ impl Checker {
                 "method call requires a module-mode object",
             ));
         };
+        if self.current_moreta.is_some_and(|current| {
+            self.modes
+                .get_moreta(current)
+                .inherited_private
+                .contains(method)
+        }) {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                format!("private inherited component `{method}` is not visible in a derived mode"),
+            ));
+        }
         if !self.component_visible(id, method) {
             return Err(Error::coded(
                 "E0400",
                 span,
                 format!("component `{method}` is not public"),
             ));
+        }
+        if let Some(priority) = priority {
+            if self.modes.get_moreta(id).kind != crate::ast::MoretaKind::Task {
+                return Err(Error::coded(
+                    "E0400",
+                    priority.span(),
+                    "PRIORITY is only valid on a call to a task mode component procedure",
+                ));
+            }
+            let priority_ty = self.check_expr(priority)?;
+            if !priority_ty.is_int() {
+                return Err(Error::coded(
+                    "E0404",
+                    priority.span(),
+                    format!(
+                        "task call PRIORITY requires an integer, found {}",
+                        priority_ty.describe()
+                    ),
+                ));
+            }
         }
         let Some((signature, proc_span)) = self.modes.moreta_proc(id, method) else {
             return Err(Error::coded(
@@ -3330,9 +3620,12 @@ impl Checker {
     fn check_field(&mut self, base: &Expr, field: &str, span: Span) -> Result<Type, Error> {
         let base_ty = self.check_expr(base)?;
         if let Type::Moreta(id) = base_ty {
-            if self.current_moreta == Some(id)
-                && self.modes.get_moreta(id).inherited_private.contains(field)
-            {
+            if self.current_moreta.is_some_and(|current| {
+                self.modes
+                    .get_moreta(current)
+                    .inherited_private
+                    .contains(field)
+            }) {
                 return Err(Error::coded(
                     "E0400",
                     span,
@@ -3499,16 +3792,7 @@ impl Checker {
             }
             Expr::Bits { .. } => Ok(Type::Bits),
             Expr::Null { .. } => Ok(Type::Null),
-            Expr::This { span } => {
-                if !self.in_process {
-                    return Err(Error::coded(
-                        "E0400",
-                        *span,
-                        "THIS is only valid inside a process",
-                    ));
-                }
-                Ok(Type::Instance)
-            }
+            Expr::This { .. } => Ok(Type::Instance),
             Expr::Start {
                 process,
                 args,
@@ -3913,9 +4197,10 @@ impl Checker {
                 base,
                 method,
                 args,
+                priority,
                 span,
             } => self
-                .check_method_call(base, method, args, *span, true)
+                .check_method_call(base, method, args, priority.as_deref(), *span, true)
                 .map(|result| result.expect("require_result method always has a type")),
             Expr::ArraySlice {
                 name,
@@ -4211,7 +4496,7 @@ impl Checker {
                 varying: false,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -4238,6 +4523,13 @@ impl Checker {
                         format!("`{mode_name}` is not a base mode of the current mode"),
                     ));
                 }
+            }
+            if !self.component_visible(base_id, proc_name) {
+                return Err(Error::coded(
+                    "E0400",
+                    span,
+                    format!("component `{proc_name}` is not visible in `{mode_name}`"),
+                ));
             }
             let Some((signature, _)) = self.modes.moreta_proc(base_id, proc_name) else {
                 return Err(Error::coded(
@@ -4509,39 +4801,38 @@ impl Checker {
                     None
                 }
                 AssociationOp::ReadRecord => {
-                    let Some(access) = args.first() else {
+                    let Some(access_arg) = args.first() else {
                         return Err(Error::coded(
                             "E0400",
                             span,
                             "READRECORD takes an access location",
                         ));
                     };
-                    let access = access_type(self, access)?;
+                    let access = access_type(self, access_arg)?;
+                    let record_ty = access.record.to_type();
+                    let target_compatible =
+                        |checker: &mut Checker, target: &Expr| -> Result<(), Error> {
+                            if !matches!(target, Expr::Name { .. }) {
+                                return Err(Error::coded(
+                                    "E0400",
+                                    target.span(),
+                                    "READRECORD target must be a location",
+                                ));
+                            }
+                            let target_ty = checker.check_expr(target)?;
+                            checker.ensure_assignable(target_ty, record_ty, target.span())
+                        };
                     if access.indexed {
                         match args {
                             [_, _] => {
                                 let second_ty = self.check_expr(&args[1])?;
                                 if second_ty.is_int() {
                                     has_index = true;
-                                    Some(if access.wide {
-                                        Type::WString
-                                    } else {
-                                        Type::String
-                                    })
-                                } else if (if access.wide {
-                                    is_wide_string_type(second_ty)
+                                    Some(record_ty)
                                 } else {
-                                    is_narrow_string_type(second_ty)
-                                }) && matches!(args[1], Expr::Name { .. })
-                                {
+                                    target_compatible(self, &args[1])?;
                                     has_target = true;
                                     None
-                                } else {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        args[1].span(),
-                                        "READRECORD argument must be an index or CHARS location",
-                                    ));
                                 }
                             }
                             [_, _, _] => {
@@ -4553,31 +4844,14 @@ impl Checker {
                                         "READRECORD index must be an integer",
                                     ));
                                 }
-                                let Expr::Name { .. } = &args[2] else {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        args[2].span(),
-                                        "READRECORD target must be a CHARS location",
-                                    ));
-                                };
-                                let target_ty = self.check_expr(&args[2])?;
-                                if !(if access.wide {
-                                    is_wide_string_type(target_ty)
-                                } else {
-                                    is_narrow_string_type(target_ty)
-                                }) {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        args[2].span(),
-                                        "READRECORD target must be a CHARS location",
-                                    ));
-                                }
+                                target_compatible(self, &args[2])?;
                                 has_index = true;
                                 has_target = true;
                                 None
                             }
                             _ => {
-                                return Err(Error::coded("E0400", 
+                                return Err(Error::coded(
+                                    "E0400",
                                     span,
                                     "READRECORD takes an access, optional index, and optional target",
                                 ));
@@ -4585,31 +4859,9 @@ impl Checker {
                         }
                     } else {
                         match args {
-                            [_] => Some(if access.wide {
-                                Type::WString
-                            } else {
-                                Type::String
-                            }),
+                            [_] => Some(record_ty),
                             [_, target] => {
-                                let Expr::Name { .. } = target else {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        target.span(),
-                                        "READRECORD target must be a CHARS location",
-                                    ));
-                                };
-                                let target_ty = self.check_expr(target)?;
-                                if !(if access.wide {
-                                    is_wide_string_type(target_ty)
-                                } else {
-                                    is_narrow_string_type(target_ty)
-                                }) {
-                                    return Err(Error::coded(
-                                        "E0400",
-                                        target.span(),
-                                        "READRECORD target must be a CHARS location",
-                                    ));
-                                }
+                                target_compatible(self, target)?;
                                 has_target = true;
                                 None
                             }
@@ -4632,6 +4884,7 @@ impl Checker {
                         ));
                     }
                     let access = access_type(self, &args[0])?;
+                    let record_ty = access.record.to_type();
                     let value = if args.len() == 3 {
                         if !access.indexed {
                             return Err(Error::coded(
@@ -4653,18 +4906,8 @@ impl Checker {
                     } else {
                         &args[1]
                     };
-                    let value_ty = self.check_expr(value)?;
-                    if !(if access.wide {
-                        is_wide_string_type(value_ty)
-                    } else {
-                        is_narrow_string_type(value_ty)
-                    }) {
-                        return Err(Error::coded(
-                            "E0400",
-                            value.span(),
-                            "WRITERECORD value must be CHARS",
-                        ));
-                    }
+                    let value_ty = self.check_expr_for_mode(value, record_ty)?;
+                    self.ensure_assignable(record_ty, value_ty, value.span())?;
                     None
                 }
             };
@@ -4725,6 +4968,8 @@ impl Checker {
                         indexed: false,
                         index: None,
                         wide: false,
+                        dynamic: false,
+                        record: crate::types::AccessRecord::Scalar(crate::types::Scalar::String),
                     },
                 ))),
                 TextSubOp::GetRecord => Some(Type::Ref(if wide {
@@ -5165,12 +5410,13 @@ impl Checker {
                             "LENGTH takes exactly one argument",
                         ));
                     }
-                    let ty = if let Some(ty) = self.mode_argument(&args[0]) {
+                    let ty = if let Some(ty) = self.mode_argument(&args[0])? {
                         ty
                     } else {
                         self.check_expr(&args[0])?
                     };
                     if !(is_string_type(ty)
+                        || is_bits_type(ty)
                         || matches!(
                             ty,
                             Type::Text { .. } | Type::Event { .. } | Type::Buffer { .. }
@@ -5216,7 +5462,7 @@ impl Checker {
                             "SIZE takes exactly one argument",
                         ));
                     }
-                    if self.mode_argument(&args[0]).is_none() {
+                    if self.mode_argument(&args[0])?.is_none() {
                         self.check_expr(&args[0])?;
                     }
                     Some(Type::IntLiteral)
@@ -5229,7 +5475,7 @@ impl Checker {
                             "UPPER/LOWER take exactly one argument",
                         ));
                     }
-                    let ty = if let Some(ty) = self.mode_argument(&args[0]) {
+                    let ty = if let Some(ty) = self.mode_argument(&args[0])? {
                         ty
                     } else {
                         self.check_expr(&args[0])?
@@ -5240,8 +5486,12 @@ impl Checker {
                             Type::Float
                                 | Type::Char
                                 | Type::WChar
+                                | Type::String
+                                | Type::WString
                                 | Type::BoundedString { .. }
                                 | Type::WBoundedString { .. }
+                                | Type::Bits
+                                | Type::BoundedBits { .. }
                                 | Type::Array(_)
                                 | Type::MultiArray(_)
                         )
@@ -5605,6 +5855,367 @@ impl Checker {
         Ok(())
     }
 
+    fn check_structure_tuple(
+        &mut self,
+        id: crate::types::ModeId,
+        elements: &[ArrayTupleElement],
+        span: Span,
+    ) -> Result<Vec<Vec<String>>, Error> {
+        let mode = self.modes.get(id).clone();
+        let has_labels = elements.iter().any(|element| element.labels.is_some());
+        let has_fields = elements.iter().any(|element| element.fields.is_some());
+        if has_labels && has_fields {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                "structure tuple entries must use a consistent labelling style",
+            ));
+        }
+        if has_labels {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                "structure tuple labels must use `.field` names",
+            ));
+        }
+        if self.modes.get(id).variant.is_none() {
+            if has_fields {
+                return self.check_labelled_fixed_structure_tuple(&mode, elements, span);
+            }
+            let fields = mode.fields.clone();
+            if elements.len() != fields.len() {
+                return Err(Error::coded(
+                    "E0400",
+                    span,
+                    format!(
+                        "structure literal has {} element(s), but the target structure has {}",
+                        elements.len(),
+                        fields.len()
+                    ),
+                ));
+            }
+            for (item, field) in elements.iter().zip(&fields) {
+                let item_ty = self.check_expr_for_mode(&item.value, field.ty)?;
+                self.ensure_assignable(field.ty, item_ty, item.value.span())?;
+                self.check_constant_range(&item.value, field.ty)?;
+            }
+            return Ok(fields.into_iter().map(|field| vec![field.name]).collect());
+        }
+        let variant = mode.variant.clone().expect("variant mode");
+        if has_fields {
+            return self.check_labelled_variant_tuple(&mode, &variant, elements, span);
+        }
+        if variant.tag_fields.is_empty() {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                "tag-less variant structure tuple must use `.field` labels",
+            ));
+        }
+        let mut tag_values = std::collections::HashMap::new();
+        let mut active_fields: Vec<crate::modes::FieldInfo> = Vec::new();
+        for item in &variant.items {
+            match item {
+                crate::modes::VariantItem::Fixed(info) => {
+                    let position = active_fields.len();
+                    if variant.tag_fields.iter().any(|tag| tag.name == info.name) {
+                        let element = elements.get(position).ok_or_else(|| {
+                            Error::coded(
+                                "E0400",
+                                span,
+                                format!(
+                                    "structure tuple has too few values for field `{}`",
+                                    info.name
+                                ),
+                            )
+                        })?;
+                        let value = tuple_discrete_value(&element.value).ok_or_else(|| {
+                            Error::coded(
+                                "E0400",
+                                element.value.span(),
+                                format!(
+                                    "tag field `{}` must be initialized with a discrete literal expression",
+                                    info.name
+                                ),
+                            )
+                        })?;
+                        tag_values.insert(info.name.clone(), value);
+                    }
+                    active_fields.push(info.clone());
+                }
+                crate::modes::VariantItem::Variant(index) => {
+                    let occurrence = &variant.occurrences[*index];
+                    let fields =
+                        select_tagged_variant_fields(&variant, occurrence, &tag_values, span)?;
+                    active_fields.extend(fields);
+                }
+            }
+        }
+        if elements.len() != active_fields.len() {
+            return Err(Error::coded(
+                "E0400",
+                span,
+                format!(
+                    "structure tuple has {} element(s), but the selected variant composition has {} fields",
+                    elements.len(),
+                    active_fields.len()
+                ),
+            ));
+        }
+        for (item, field) in elements.iter().zip(&active_fields) {
+            let item_ty = self.check_expr_for_mode(&item.value, field.ty)?;
+            self.ensure_assignable(field.ty, item_ty, item.value.span())?;
+            self.check_constant_range(&item.value, field.ty)?;
+        }
+        Ok(active_fields
+            .into_iter()
+            .map(|field| vec![field.name])
+            .collect())
+    }
+
+    fn check_structure_tuple_value(
+        &mut self,
+        value: &Expr,
+        fields: &[crate::modes::FieldInfo],
+        span: Span,
+    ) -> Result<(), Error> {
+        let first = fields
+            .first()
+            .ok_or_else(|| Error::coded("E0400", span, "structure tuple entry has no field"))?;
+        if fields.iter().any(|field| field.ty != first.ty) {
+            return Err(Error::coded(
+                "E0400",
+                value.span(),
+                "fields sharing a structure tuple value must have equivalent modes",
+            ));
+        }
+        let item_ty = self.check_expr_for_mode(value, first.ty)?;
+        self.ensure_assignable(first.ty, item_ty, value.span())?;
+        self.check_constant_range(value, first.ty)?;
+        Ok(())
+    }
+
+    fn check_labelled_fixed_structure_tuple(
+        &mut self,
+        mode: &crate::modes::StructMode,
+        elements: &[ArrayTupleElement],
+        span: Span,
+    ) -> Result<Vec<Vec<String>>, Error> {
+        let mut mentioned = HashSet::new();
+        for item in elements {
+            let Some(names) = &item.fields else {
+                return Err(Error::coded(
+                    "E0400",
+                    item.span,
+                    "structure tuple entries must use a consistent labelling style",
+                ));
+            };
+            for name in names {
+                if !mentioned.insert(name.clone()) {
+                    return Err(Error::coded(
+                        "E0400",
+                        item.span,
+                        format!(
+                            "field `{name}` is specified more than once in the structure tuple"
+                        ),
+                    ));
+                }
+                if !mode.fields.iter().any(|field| &field.name == name) {
+                    return Err(Error::coded(
+                        "E0400",
+                        item.span,
+                        format!("unknown field `{name}` in structure tuple"),
+                    ));
+                }
+            }
+        }
+        for field in &mode.fields {
+            if !mentioned.contains(&field.name) {
+                return Err(Error::coded(
+                    "E0400",
+                    span,
+                    format!("structure tuple does not specify field `{}`", field.name),
+                ));
+            }
+        }
+        let mut mapping = Vec::with_capacity(elements.len());
+        for item in elements {
+            let names = item.fields.as_ref().expect("labelled fields");
+            let mut infos = Vec::new();
+            for name in names {
+                infos.push(
+                    mode.fields
+                        .iter()
+                        .find(|field| &field.name == name)
+                        .cloned()
+                        .expect("checked field"),
+                );
+            }
+            self.check_structure_tuple_value(&item.value, &infos, item.span)?;
+            mapping.push(names.clone());
+        }
+        Ok(mapping)
+    }
+
+    fn check_labelled_variant_tuple(
+        &mut self,
+        mode: &crate::modes::StructMode,
+        variant: &crate::modes::VariantMode,
+        elements: &[ArrayTupleElement],
+        span: Span,
+    ) -> Result<Vec<Vec<String>>, Error> {
+        let mut entry_by_field: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (index, item) in elements.iter().enumerate() {
+            let Some(names) = &item.fields else {
+                return Err(Error::coded(
+                    "E0400",
+                    item.span,
+                    "structure tuple entries must use a consistent labelling style",
+                ));
+            };
+            for name in names {
+                if !mode.fields.iter().any(|field| &field.name == name) {
+                    return Err(Error::coded(
+                        "E0400",
+                        item.span,
+                        format!("unknown field `{name}` in structure tuple"),
+                    ));
+                }
+                if entry_by_field.insert(name.clone(), index).is_some() {
+                    return Err(Error::coded(
+                        "E0400",
+                        item.span,
+                        format!(
+                            "field `{name}` is specified more than once in the structure tuple"
+                        ),
+                    ));
+                }
+            }
+        }
+        if variant.tag_fields.is_empty() {
+            for item in &variant.items {
+                if let crate::modes::VariantItem::Fixed(field) = item {
+                    if !entry_by_field.contains_key(&field.name) {
+                        return Err(Error::coded(
+                            "E0400",
+                            span,
+                            format!("structure tuple does not specify field `{}`", field.name),
+                        ));
+                    }
+                }
+            }
+            for occurrence in &variant.occurrences {
+                let mentioned: HashSet<&str> = occurrence
+                    .alternatives
+                    .iter()
+                    .flat_map(|alternative| alternative.fields.iter())
+                    .chain(occurrence.else_fields.iter())
+                    .filter_map(|field| {
+                        entry_by_field
+                            .get_key_value(&field.name)
+                            .map(|(name, _)| name.as_str())
+                    })
+                    .collect();
+                let matches_alternative = occurrence.alternatives.iter().any(|alternative| {
+                    let names: HashSet<&str> = alternative
+                        .fields
+                        .iter()
+                        .map(|field| field.name.as_str())
+                        .collect();
+                    names == mentioned
+                });
+                let matches_else = occurrence.else_present && {
+                    let names: HashSet<&str> = occurrence
+                        .else_fields
+                        .iter()
+                        .map(|field| field.name.as_str())
+                        .collect();
+                    names == mentioned
+                };
+                if !matches_alternative && !matches_else {
+                    return Err(Error::coded(
+                        "E0400",
+                        span,
+                        "tag-less variant tuple must specify all fields of one alternative in each CASE field",
+                    ));
+                }
+            }
+        } else {
+            let mut tag_values = std::collections::HashMap::new();
+            for tag in &variant.tag_fields {
+                let Some(index) = entry_by_field.get(&tag.name).copied() else {
+                    return Err(Error::coded(
+                        "E0400",
+                        span,
+                        format!("structure tuple does not specify tag field `{}`", tag.name),
+                    ));
+                };
+                let value = tuple_discrete_value(&elements[index].value).ok_or_else(|| {
+                    Error::coded(
+                        "E0400",
+                        elements[index].value.span(),
+                        format!(
+                            "tag field `{}` must be initialized with a discrete literal expression",
+                            tag.name
+                        ),
+                    )
+                })?;
+                tag_values.insert(tag.name.clone(), value);
+            }
+            let mut active = Vec::new();
+            for item in &variant.items {
+                match item {
+                    crate::modes::VariantItem::Fixed(field) => active.push(field.name.clone()),
+                    crate::modes::VariantItem::Variant(index) => {
+                        let fields = select_tagged_variant_fields(
+                            variant,
+                            &variant.occurrences[*index],
+                            &tag_values,
+                            span,
+                        )?;
+                        active.extend(fields.into_iter().map(|field| field.name));
+                    }
+                }
+            }
+            for field in &active {
+                if !entry_by_field.contains_key(field) {
+                    return Err(Error::coded(
+                        "E0400",
+                        span,
+                        format!("structure tuple does not specify field `{field}`"),
+                    ));
+                }
+            }
+            for name in entry_by_field.keys() {
+                if !active.contains(name) {
+                    return Err(Error::coded(
+                        "E0400",
+                        span,
+                        format!("field `{name}` is not active in the selected variant composition"),
+                    ));
+                }
+            }
+        }
+        let mut mapping = Vec::with_capacity(elements.len());
+        for item in elements {
+            let names = item.fields.as_ref().expect("labelled fields");
+            let mut infos = Vec::new();
+            for name in names {
+                infos.push(
+                    mode.fields
+                        .iter()
+                        .find(|field| &field.name == name)
+                        .cloned()
+                        .expect("checked field"),
+                );
+            }
+            self.check_structure_tuple_value(&item.value, &infos, item.span)?;
+            mapping.push(names.clone());
+        }
+        Ok(mapping)
+    }
+
     /// Check a value expression in a context where the target mode is known.
     /// This is what gives array tuples their element and bounds modes.
     fn check_expr_for_mode(&mut self, value: &Expr, target: Type) -> Result<Type, Error> {
@@ -5632,33 +6243,15 @@ impl Checker {
             return Ok(target);
         }
         if let Type::Struct(id) = target {
-            if elements
-                .iter()
-                .any(|item| item.labels.is_some() || item.range_end.is_some())
-            {
+            if elements.iter().any(|item| item.range_end.is_some()) {
                 return Err(Error::coded(
                     "E0400",
                     *span,
-                    "structure literals do not accept labels or ranges",
+                    "structure literals do not accept ranges",
                 ));
             }
-            let fields = self.modes.get(id).fields.clone();
-            if elements.len() != fields.len() {
-                return Err(Error::coded(
-                    "E0400",
-                    *span,
-                    format!(
-                        "structure literal has {} element(s), but the target structure has {}",
-                        elements.len(),
-                        fields.len()
-                    ),
-                ));
-            }
-            for (item, field) in elements.iter().zip(fields) {
-                let item_ty = self.check_expr_for_mode(&item.value, field.ty)?;
-                self.ensure_assignable(field.ty, item_ty, item.value.span())?;
-                self.check_constant_range(&item.value, field.ty)?;
-            }
+            let mapping = self.check_structure_tuple(id, elements, *span)?;
+            self.struct_tuples.insert(*span, mapping);
             self.types.insert(*span, target);
             return Ok(target);
         }
@@ -6018,6 +6611,16 @@ fn is_wide_string_type(ty: Type) -> bool {
     )
 }
 
+fn tag_range(ty: Type) -> Option<(i128, i128)> {
+    match ty {
+        Type::Range { low, high } => Some((low, high)),
+        Type::Bool => Some((0, 1)),
+        Type::Char => Some((0, 255)),
+        Type::WChar => Some((0, 65_535)),
+        _ => None,
+    }
+}
+
 fn is_string_type(ty: Type) -> bool {
     is_narrow_string_type(ty) || is_wide_string_type(ty)
 }
@@ -6079,6 +6682,96 @@ fn arrays_compatible(left: Type, right: Type) -> bool {
         ) => left_low == right_low && left_element == right_element,
         _ => false,
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TupleDiscreteValue {
+    Int(i128),
+    Bool(bool),
+    Char(char),
+}
+
+fn tuple_discrete_value(expr: &Expr) -> Option<TupleDiscreteValue> {
+    match expr {
+        Expr::Integer { value, .. } => Some(TupleDiscreteValue::Int(*value)),
+        Expr::Bool { value, .. } => Some(TupleDiscreteValue::Bool(*value)),
+        Expr::Char { value, .. } | Expr::WideChar { value, .. } => {
+            Some(TupleDiscreteValue::Char(*value))
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            operand,
+            ..
+        } => match tuple_discrete_value(operand)? {
+            TupleDiscreteValue::Int(value) => value.checked_neg().map(TupleDiscreteValue::Int),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn tuple_label_matches(label: &CaseLabel, value: TupleDiscreteValue) -> bool {
+    match (label, value) {
+        (CaseLabel::Value(expected), TupleDiscreteValue::Int(actual)) => *expected == actual,
+        (CaseLabel::Range { low, high }, TupleDiscreteValue::Int(actual)) => {
+            *low <= actual && actual <= *high
+        }
+        (CaseLabel::Bool(expected), TupleDiscreteValue::Bool(actual)) => *expected == actual,
+        (CaseLabel::Char(expected), TupleDiscreteValue::Char(actual)) => *expected == actual,
+        (CaseLabel::CharRange { low, high }, TupleDiscreteValue::Char(actual)) => {
+            *low <= actual && actual <= *high
+        }
+        (CaseLabel::Any | CaseLabel::Else, _) => true,
+        _ => false,
+    }
+}
+
+fn select_tagged_variant_fields(
+    variant: &crate::modes::VariantMode,
+    occurrence: &crate::modes::VariantFieldInfo,
+    tag_values: &std::collections::HashMap<String, TupleDiscreteValue>,
+    span: Span,
+) -> Result<Vec<crate::modes::FieldInfo>, Error> {
+    let mut chosen = None;
+    for alternative in &occurrence.alternatives {
+        if alternative.labels.len() != occurrence.tags.len() {
+            continue;
+        }
+        let mut matches = true;
+        for (position, tag_name) in occurrence.tags.iter().enumerate() {
+            let Some(value) = tag_values.get(tag_name) else {
+                return Err(Error::coded(
+                    "E0400",
+                    span,
+                    format!(
+                        "tag field `{tag_name}` must be initialized before selecting the variant"
+                    ),
+                ));
+            };
+            if !alternative.labels[position]
+                .iter()
+                .any(|label| tuple_label_matches(label, *value))
+            {
+                matches = false;
+                break;
+            }
+        }
+        if matches {
+            chosen = Some(alternative.fields.clone());
+            break;
+        }
+    }
+    if chosen.is_none() && occurrence.else_present {
+        chosen = Some(occurrence.else_fields.clone());
+    }
+    let _ = variant;
+    chosen.ok_or_else(|| {
+        Error::coded(
+            "E0400",
+            span,
+            "no variant alternative matches the tuple tag values",
+        )
+    })
 }
 
 pub(crate) fn constant_int(expr: &Expr) -> Option<i128> {

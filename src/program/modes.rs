@@ -128,6 +128,7 @@ pub(super) fn build_modes(program: &Program) -> Result<ModeBuildResult, Error> {
         }
         top_maps[index] = local;
     }
+    finalize_variant_structs(&mut table)?;
     detect_structure_cycles(&table)?;
 
     Ok((table, top_maps, span_maps, moreta_sources, global))
@@ -296,7 +297,11 @@ fn predeclare_struct_modes(
         let Declaration::Mode(mode_def) = declaration else {
             continue;
         };
-        if !matches!(mode_def.body, crate::ast::ModeDefinitionBody::Struct(_)) {
+        if !matches!(
+            mode_def.body,
+            crate::ast::ModeDefinitionBody::Struct(_)
+                | crate::ast::ModeDefinitionBody::VariantStruct(_)
+        ) {
             continue;
         }
         let id = ModeId(table.modes.len());
@@ -309,6 +314,7 @@ fn predeclare_struct_modes(
             package_name: top_package_name.clone(),
             module_name: module_name.clone(),
             fields: Vec::new(),
+            variant: None,
             forbidden: std::collections::HashSet::new(),
         });
         predeclared.insert(mode_def.name.clone(), id);
@@ -367,6 +373,51 @@ fn detect_structure_cycles(table: &ModeTable) -> Result<(), Error> {
     Ok(())
 }
 
+fn resolve_struct_field_defs(
+    fields: &[crate::ast::FieldDef],
+    resolution: &HashMap<String, Type>,
+    names: &mut HashSet<String>,
+) -> Result<Vec<FieldInfo>, Error> {
+    let mut infos = Vec::with_capacity(fields.len());
+    for field in fields {
+        if !names.insert(field.name.clone()) {
+            return Err(Error::new(
+                field.span,
+                format!("duplicate field `{}`", field.name),
+            ));
+        }
+        let ty = resolve_mode_with(&field.mode, resolution)?;
+        infos.push(FieldInfo {
+            name: field.name.clone(),
+            ty,
+        });
+    }
+    Ok(infos)
+}
+
+fn finalize_variant_structs(table: &mut ModeTable) -> Result<(), Error> {
+    for id in 0..table.modes.len() {
+        let Some(variant) = table.modes[id].variant.clone() else {
+            continue;
+        };
+        let mut flat = Vec::new();
+        for item in &variant.items {
+            match item {
+                crate::modes::VariantItem::Fixed(info) => flat.push(info.clone()),
+                crate::modes::VariantItem::Variant(index) => {
+                    let occurrence = &variant.occurrences[*index];
+                    for alternative in &occurrence.alternatives {
+                        flat.extend(alternative.fields.iter().cloned());
+                    }
+                    flat.extend(occurrence.else_fields.iter().cloned());
+                }
+            }
+        }
+        table.modes[id].fields = flat;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_mode_definition(
     mode_def: &crate::ast::ModeDefinition,
@@ -398,6 +449,7 @@ fn build_mode_definition(
                     package_name: top_package_name.clone(),
                     module_name: module_name.clone(),
                     fields: Vec::new(),
+                    variant: None,
                     forbidden: std::collections::HashSet::new(),
                 });
                 id
@@ -421,6 +473,120 @@ fn build_mode_definition(
                 });
             }
             table.modes[id.0].fields = field_infos;
+            Type::Struct(id)
+        }
+        crate::ast::ModeDefinitionBody::VariantStruct(items) => {
+            let id = if mode_path.is_none() {
+                predeclared.get(&mode_def.name).copied()
+            } else {
+                None
+            }
+            .unwrap_or_else(|| {
+                let id = ModeId(table.modes.len());
+                table.modes.push(StructMode {
+                    name: mode_def.name.clone(),
+                    path: mode_path.clone(),
+                    span: Some(mode_def.span),
+                    package: top_package,
+                    module: top,
+                    package_name: top_package_name.clone(),
+                    module_name: module_name.clone(),
+                    fields: Vec::new(),
+                    variant: None,
+                    forbidden: std::collections::HashSet::new(),
+                });
+                id
+            });
+            let ty = Type::Struct(id);
+            resolution.insert(mode_def.name.clone(), ty);
+
+            let mut names = HashSet::new();
+            let mut fixed_seen: HashMap<String, FieldInfo> = HashMap::new();
+            let mut variant_items = Vec::new();
+            let mut occurrences = Vec::new();
+            let mut tag_names = HashSet::new();
+            for item in items {
+                match item {
+                    crate::ast::StructItem::Fixed(field) => {
+                        let mut infos = resolve_struct_field_defs(
+                            std::slice::from_ref(field),
+                            resolution,
+                            &mut names,
+                        )?;
+                        let info = infos.pop().expect("fixed field info");
+                        fixed_seen.insert(info.name.clone(), info.clone());
+                        variant_items.push(crate::modes::VariantItem::Fixed(info));
+                    }
+                    crate::ast::StructItem::Variant(variant) => {
+                        for tag in &variant.tags {
+                            let Some(tag_field) = fixed_seen.get(tag) else {
+                                return Err(Error::new(
+                                    variant.span,
+                                    format!(
+                                        "variant tag `{tag}` must be a fixed field defined before the CASE field"
+                                    ),
+                                ));
+                            };
+                            if !(tag_field.ty.is_int()
+                                || matches!(tag_field.ty, Type::Bool | Type::Char | Type::WChar))
+                            {
+                                return Err(Error::new(
+                                    variant.span,
+                                    format!("variant tag `{tag}` must have a discrete mode"),
+                                ));
+                            }
+                            tag_names.insert(tag.clone());
+                        }
+                        let mut alternatives = Vec::new();
+                        for alternative in &variant.alternatives {
+                            if !variant.tags.is_empty()
+                                && alternative.labels.len() != variant.tags.len()
+                            {
+                                return Err(Error::new(
+                                    alternative.span,
+                                    "variant alternative must provide one case label list per tag",
+                                ));
+                            }
+                            let fields = resolve_struct_field_defs(
+                                &alternative.fields,
+                                resolution,
+                                &mut names,
+                            )?;
+                            alternatives.push(crate::modes::VariantAlternativeInfo {
+                                labels: alternative.labels.clone(),
+                                fields,
+                            });
+                        }
+                        let else_fields = resolve_struct_field_defs(
+                            &variant.else_fields,
+                            resolution,
+                            &mut names,
+                        )?;
+                        let index = occurrences.len();
+                        occurrences.push(crate::modes::VariantFieldInfo {
+                            tags: variant.tags.clone(),
+                            alternatives,
+                            else_fields,
+                            else_present: variant.else_present,
+                        });
+                        variant_items.push(crate::modes::VariantItem::Variant(index));
+                    }
+                }
+            }
+            let tag_fields = variant_items
+                .iter()
+                .filter_map(|item| match item {
+                    crate::modes::VariantItem::Fixed(info) if tag_names.contains(&info.name) => {
+                        Some(info.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            table.modes[id.0].variant = Some(crate::modes::VariantMode {
+                items: variant_items,
+                occurrences,
+                tag_fields,
+            });
             Type::Struct(id)
         }
         crate::ast::ModeDefinitionBody::Set(elements) => {
@@ -481,7 +647,7 @@ fn build_mode_definition(
                     varying: false,
                     access: false,
                     range: None,
-                    access_wide: false,
+                    access_dynamic: false,
                     powerset: false,
                     reference: false,
                     row: false,
@@ -565,6 +731,9 @@ fn build_mode_definition(
                 .collect();
             for (alias, ty, visibility) in inherited_mode_aliases {
                 if !components.iter().any(|component| component.name() == alias) {
+                    if visibility == ComponentVisibility::Private {
+                        inherited_private.insert(alias.clone());
+                    }
                     components.push(crate::modes::MoretaComponent::Mode {
                         name: alias,
                         ty,
@@ -580,7 +749,7 @@ fn build_mode_definition(
                     varying: false,
                     access: false,
                     range: None,
-                    access_wide: false,
+                    access_dynamic: false,
                     powerset: false,
                     reference: false,
                     row: false,
@@ -623,7 +792,7 @@ fn build_mode_definition(
             }
             let is_interface = *kind == crate::ast::MoretaKind::Interface;
             let visibility_for = |name: &str| {
-                if is_interface || public_names.contains(name) {
+                if is_interface || (public_names.contains(name) && spec_components.contains(name)) {
                     ComponentVisibility::Public
                 } else if spec_components.contains(name) {
                     ComponentVisibility::Internal
@@ -676,6 +845,10 @@ fn build_mode_definition(
                             destructor: proc_def.destructor,
                             visibility: visibility_for(&proc_def.name),
                             implemented: true,
+                            reimplement: proc_def.reimplement,
+                            final_proc: proc_def.final_proc,
+                            incomplete: proc_def.incomplete,
+                            assertions: proc_def.pre.is_some() || proc_def.post.is_some(),
                         });
                     }
                     Declaration::ProcSignature(signature) => {
@@ -701,6 +874,10 @@ fn build_mode_definition(
                             destructor: signature.destructor,
                             visibility: visibility_for(&signature.name),
                             implemented: false,
+                            reimplement: signature.reimplement,
+                            final_proc: signature.final_proc,
+                            incomplete: signature.incomplete,
+                            assertions: false,
                         });
                     }
                     Declaration::Visibility(_) => {}
@@ -825,6 +1002,199 @@ fn build_mode_definition(
                     }
                 }
             }
+            let declared_proc_names: HashSet<String> = declarations
+                .iter()
+                .filter_map(|declaration| match declaration {
+                    Declaration::Proc(proc_def) => Some(proc_def.name.clone()),
+                    Declaration::ProcSignature(signature) => Some(signature.name.clone()),
+                    _ => None,
+                })
+                .collect();
+            if is_interface && !implements.is_empty() {
+                return Err(Error::new(
+                    mode_def.span,
+                    "an interface mode cannot use IMPLEMENTS",
+                ));
+            }
+            let immediate_bases: Vec<types::MoretaId> = base_ids
+                .iter()
+                .chain(interface_ids.iter())
+                .copied()
+                .collect();
+            for component in &components {
+                let crate::modes::MoretaComponent::Proc {
+                    name,
+                    signature,
+                    constructor,
+                    destructor,
+                    visibility,
+                    implemented,
+                    reimplement,
+                    final_proc,
+                    incomplete,
+                    assertions,
+                    ..
+                } = component
+                else {
+                    continue;
+                };
+                if is_interface {
+                    if *constructor || *destructor {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "interface mode `{}` cannot declare constructor or destructor `{name}`",
+                                mode_def.name
+                            ),
+                        ));
+                    }
+                    if !*incomplete {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "interface procedure component `{name}` must specify INCOMPLETE"
+                            ),
+                        ));
+                    }
+                    if *reimplement {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "interface procedure component `{name}` must not specify REIMPLEMENT"
+                            ),
+                        ));
+                    }
+                }
+                if *incomplete && *implemented {
+                    return Err(Error::new(
+                        mode_def.span,
+                        format!(
+                            "incomplete procedure component `{name}` must not have a body definition"
+                        ),
+                    ));
+                }
+                if *incomplete && *visibility != ComponentVisibility::Public {
+                    return Err(Error::new(
+                        mode_def.span,
+                        format!("INCOMPLETE procedure component `{name}` must be public"),
+                    ));
+                }
+                if *final_proc && *visibility == ComponentVisibility::Private {
+                    return Err(Error::new(
+                        mode_def.span,
+                        format!("FINAL procedure component `{name}` must not be private"),
+                    ));
+                }
+                if *assertions && *visibility != ComponentVisibility::Public {
+                    return Err(Error::new(
+                        mode_def.span,
+                        format!(
+                            "procedure component `{name}` with PRE/POST assertions must be public"
+                        ),
+                    ));
+                }
+                if *reimplement {
+                    if *visibility != ComponentVisibility::Public {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!("REIMPLEMENT procedure component `{name}` must be public"),
+                        ));
+                    }
+                    if *constructor || *destructor {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "constructor or destructor `{name}` must not specify REIMPLEMENT"
+                            ),
+                        ));
+                    }
+                    let base_match = immediate_bases.iter().find_map(|base| {
+                        let candidate = table.moreta_component_inherited(*base, name)?;
+                        match candidate {
+                            crate::modes::MoretaComponent::Proc {
+                                signature: candidate_signature,
+                                constructor: false,
+                                destructor: false,
+                                visibility: ComponentVisibility::Public,
+                                final_proc,
+                                ..
+                            } if candidate_signature == signature => Some((*base, *final_proc)),
+                            _ => None,
+                        }
+                    });
+                    let Some((_base, base_final)) = base_match else {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "REIMPLEMENT procedure `{name}` in mode `{}` requires a matching public base procedure",
+                                mode_def.name
+                            ),
+                        ));
+                    };
+                    if base_final {
+                        return Err(Error::new(
+                            mode_def.span,
+                            format!(
+                                "cannot reimplement FINAL procedure `{name}` in mode `{}`",
+                                mode_def.name
+                            ),
+                        ));
+                    }
+                } else if declared_proc_names.contains(name) {
+                    for base in &immediate_bases {
+                        if let Some(crate::modes::MoretaComponent::Proc {
+                            final_proc: true,
+                            visibility: ComponentVisibility::Public,
+                            ..
+                        }) = table.moreta_component_inherited(*base, name)
+                        {
+                            return Err(Error::new(
+                                mode_def.span,
+                                format!(
+                                    "cannot override FINAL procedure `{name}` in mode `{}`",
+                                    mode_def.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            let has_incomplete = components.iter().any(|component| {
+                matches!(
+                    component,
+                    crate::modes::MoretaComponent::Proc {
+                        incomplete: true,
+                        ..
+                    }
+                )
+            });
+            if has_incomplete && !*abstract_attr && !is_interface {
+                return Err(Error::new(
+                    mode_def.span,
+                    format!(
+                        "module mode `{}` with incomplete components must specify ABSTRACT",
+                        mode_def.name
+                    ),
+                ));
+            }
+            if has_incomplete && *final_attr {
+                return Err(Error::new(
+                    mode_def.span,
+                    format!(
+                        "FINAL mode `{}` must not contain incomplete components",
+                        mode_def.name
+                    ),
+                ));
+            }
+            if *abstract_attr && *assignable {
+                return Err(Error::new(
+                    mode_def.span,
+                    format!(
+                        "mode `{}` cannot be both ABSTRACT and ASSIGNABLE",
+                        mode_def.name
+                    ),
+                ));
+            }
             for (interface_name, interface_id) in &required_interfaces {
                 for component in &table.moretas[interface_id.0].components {
                     let ok = match component {
@@ -850,11 +1220,15 @@ fn build_mode_definition(
                                 crate::modes::MoretaComponent::Proc {
                                     name: candidate_name,
                                     signature: candidate_signature,
-                                    implemented: true,
+                                    constructor: false,
+                                    destructor: false,
+                                    implemented,
+                                    incomplete,
                                     visibility,
                                     ..
                                 } if candidate_name == name
                                     && candidate_signature == signature
+                                    && (*implemented || *incomplete)
                                     && *visibility == ComponentVisibility::Public
                             )
                         }),
@@ -936,6 +1310,8 @@ pub(crate) fn resolve_mode_with(
                 mode.span,
                 "POWERSET member mode must be a scalar mode",
             )
+        } else if mode.access {
+            Error::new(mode.span, "ACCESS record mode is not supported")
         } else {
             Error::new(
                 mode.span,
@@ -954,16 +1330,70 @@ fn structurally_equivalent(left: Type, right: Type, table: &crate::modes::ModeTa
     }
     match (left, right) {
         (Type::Struct(left_id), Type::Struct(right_id)) => {
-            let left_fields = &table.get(left_id).fields;
-            let right_fields = &table.get(right_id).fields;
+            let left_mode = table.get(left_id);
+            let right_mode = table.get(right_id);
+            if left_mode.variant.is_some() || right_mode.variant.is_some() {
+                return false;
+            }
+            let left_fields = &left_mode.fields;
+            let right_fields = &right_mode.fields;
             left_fields.len() == right_fields.len()
                 && left_fields.iter().zip(right_fields).all(|(left, right)| {
                     left.name == right.name && structurally_equivalent(left.ty, right.ty, table)
                 })
         }
+        (Type::Set(left_id), Type::Set(right_id)) => {
+            let mut left_elements = table.get_set(left_id).elements.clone();
+            let mut right_elements = table.get_set(right_id).elements.clone();
+            left_elements.sort_by_key(|(_, value)| *value);
+            right_elements.sort_by_key(|(_, value)| *value);
+            left_elements.len() == right_elements.len()
+                && left_elements
+                    .iter()
+                    .zip(&right_elements)
+                    .all(|(left, right)| left.1 == right.1)
+        }
         (Type::Array(left), Type::Array(right)) => {
             left.low == right.low
                 && left.high == right.high
+                && structurally_equivalent(left.element.ty(), right.element.ty(), table)
+        }
+        (Type::MultiArray(left), Type::MultiArray(right)) => {
+            left.dimensions() == right.dimensions()
+                && structurally_equivalent(left.element.ty(), right.element.ty(), table)
+        }
+        (Type::Ref(left), Type::Ref(right)) => {
+            ref_targets_structurally_equivalent(left, right, table)
+        }
+        (Type::Row(left), Type::Row(right)) => {
+            ref_targets_structurally_equivalent(left, right, table)
+        }
+        _ => false,
+    }
+}
+
+fn ref_targets_structurally_equivalent(
+    left: types::RefTarget,
+    right: types::RefTarget,
+    table: &crate::modes::ModeTable,
+) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left, right) {
+        (types::RefTarget::Struct(left), types::RefTarget::Struct(right)) => {
+            structurally_equivalent(Type::Struct(left), Type::Struct(right), table)
+        }
+        (types::RefTarget::Set(left), types::RefTarget::Set(right)) => {
+            structurally_equivalent(Type::Set(left), Type::Set(right), table)
+        }
+        (types::RefTarget::Array(left), types::RefTarget::Array(right)) => {
+            left.low == right.low
+                && left.high == right.high
+                && structurally_equivalent(left.element.ty(), right.element.ty(), table)
+        }
+        (types::RefTarget::MultiArray(left), types::RefTarget::MultiArray(right)) => {
+            left.dimensions() == right.dimensions()
                 && structurally_equivalent(left.element.ty(), right.element.ty(), table)
         }
         _ => false,

@@ -44,7 +44,7 @@ subset, not that it is standards-complete.
 | 2.4 | Comments | ✅ | ✅ | ✅ | ✅ | `--` and `/* … */` |
 | 2.5 | Format effectors | ✅ | ✅ | ✅ | ✅ | Source is UTF-8 |
 | 2.6 | Compiler directives | ✅ | ✅ | ✅ | ✅ | Directive clauses are skipped as trivia, which is standards-correct |
-| 2.7 | Names and defining occurrences | 🟡 | ✅ | ✅ | ✅ | Visibility follows the frozen moreta/module subset |
+| 2.7 | Names and defining occurrences | 🟡 | ✅ | ✅ | ✅ | Module/grant/seize visibility plus public/internal/private moreta component visibility with inherited internal access and private hiding |
 
 ## 3. Modes and classes
 
@@ -62,9 +62,9 @@ subset, not that it is standards-complete.
 | 3.10 | Synchronization modes | ✅ | ✅ | ✅ | ❌ | `EVENT`, `BUFFER`, signals |
 | 3.11 | Input-output modes | 🟡 | ✅ | ✅ | 🟡 | `TEXT`, `ACCESS`, `ASSOCIATION` simplified |
 | 3.12 | Timing modes | ✅ | ✅ | ✅ | ✅ | `TIME`, `DURATION` |
-| 3.13 | Composite modes | ✅ | ✅ | ✅ | ✅ | Arrays, multidimensional arrays, structures, slices |
-| 3.14 | Dynamic modes | 🟡 | ✅ | ✅ | ✅ | `DYNAMIC` surface accepted; semantics simplified |
-| 3.15 | Moreta modes | 🟡 | ✅ | ✅ | ❌ | Module/region/task/interface subset |
+| 3.13 | Composite modes | 🟡 | 🟡 | 🟡 | 🟡 | Arrays, multidimensional arrays, fixed structures, and slices supported; tagged and tag-less variant structure modes support worst-case layout, parameterized `SIZE` mode arguments, tagged/tag-less variant tuples (unlabelled and `.field`-labelled), and tag-checked field read/write (`TAGFAIL`) for tagged variants |
+| 3.14 | Dynamic modes | 🟡 | ✅ | ✅ | ✅ | `DYNAMIC` surface accepted; runtime-parameterized array/string and tagged variant-structure mode arguments supported in predefined routines; dynamic mode locations remain simplified |
+| 3.15 | Moreta modes | 🟡 | ✅ | ✅ | ❌ | Module/region/task/interface subset; interface `INCOMPLETE` requirements, `REIMPLEMENT`/`FINAL` validation, abstract/assignable consistency, and inherited component visibility are enforced; static dispatch and the grant-schema cross-package subset remain |
 
 ## 4. Locations and their accesses
 
@@ -86,14 +86,14 @@ subset, not that it is standards-complete.
 | Clause | Area | Status | I | L | C | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 6.1 | General | ✅ | ✅ | ✅ | ✅ | |
-| 6.2 | Assignment action | 🟡 | ✅ | 🟡 | 🟡 | Multiple assignment works in interpreter and LLVM for scalar/string/text/powerset/access targets; LLVM aggregate array/record targets pending; compound assignments complete in interpreter/LLVM; C backend frozen |
+| 6.2 | Assignment action | ✅ | ✅ | ✅ | 🟡 | Multiple assignment works in interpreter and LLVM for scalar, string, text, powerset, access, array, and record targets; compound assignments complete in interpreter/LLVM; C backend frozen |
 | 6.3 | If action | ✅ | ✅ | ✅ | ✅ | |
 | 6.4 | Case action | ✅ | ✅ | ✅ | ✅ | Multiple selectors |
 | 6.5 | Do action | ✅ | ✅ | ✅ | ✅ | `DO WHILE`, `DO FOR`, `DO FOR EVER` |
 | 6.6 | Exit action | ✅ | ✅ | ✅ | ✅ | Labelled exits |
 | 6.7 | Call action | ✅ | ✅ | ✅ | ✅ | |
 | 6.8 | Result and return action | ✅ | ✅ | ✅ | ✅ | |
-| 6.9 | Goto action | 🟡 | ✅ | 🟡 | ❌ | Interpreter supports GOTO across nested blocks; LLVM supports same cleanup-scope targets (flat/conditional) and rejects cross-scope jumps; C backend frozen |
+| 6.9 | Goto action | ✅ | ✅ | ✅ | ❌ | Interpreter and LLVM support GOTO within and out of nested cleanup scopes (including loops, timing actions, and handled blocks); jumps into nested or sibling scopes are rejected; C backend frozen |
 | 6.10 | Assert action | ✅ | ✅ | ✅ | ✅ | |
 | 6.11 | Empty action | ✅ | ✅ | ✅ | ✅ | |
 | 6.12 | Cause action | ✅ | ✅ | ✅ | ✅ | |
@@ -104,16 +104,16 @@ subset, not that it is standards-complete.
 | 6.17 | Delay case action | ✅ | ✅ | ✅ | ❌ | |
 | 6.18 | Send action | ✅ | ✅ | ✅ | ❌ | Signals and buffers |
 | 6.19 | Receive case action | ✅ | ✅ | ✅ | ❌ | `RECEIVE CASE`, `RECEIVE CASE SET` |
-| 6.20 | CHILL built-in routine calls | ✅ | ✅ | ✅ | 🟡 | All Appendix III.2 routines in interpreter/LLVM; C backend supports scalar value/math, powerset CARD/MAX/MIN, SIZE/UPPER/LOWER, EOLN, and string/mode LENGTH; association/file attributes remain simplified |
+| 6.20 | CHILL built-in routine calls | ✅ | ✅ | ✅ | 🟡 | All Appendix III.2 routines in interpreter/LLVM; runtime-parameterized array/string mode arguments (including unbounded `CHARS`/`WCHARS`/`BOOLS` origins) supported for SIZE/UPPER/LOWER/LENGTH; tagged and tag-less variant-structure mode arguments supported for SIZE; C backend supports scalar value/math, powerset CARD/MAX/MIN, SIZE/UPPER/LOWER, EOLN, and string/mode LENGTH; association/file attributes remain simplified |
 
 ## 7. Input and output
 
 | Clause | Area | Status | I | L | C | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| 7.1 | I/O reference model | 🟡 | ✅ | ✅ | 🟡 | Simplified host-file model; see [association-file-design.md](association-file-design.md) |
-| 7.2 | Association values | 🟡 | ✅ | ✅ | 🟡 | Path + attribute subset |
-| 7.3 | Access values | 🟡 | ✅ | ✅ | 🟡 | Line-record oriented |
-| 7.4 | Built-in routines for I/O | 🟡 | ✅ | ✅ | 🟡 | `READTEXT`, `WRITETEXT`, index helpers; not the whole surface |
+| 7.1 | I/O reference model | 🟡 | ✅ | ✅ | 🟡 | Explicit line-record host-file model with attribute checks, connection ownership, implicit disconnection, and truncation; see [association-file-design.md](association-file-design.md) |
+| 7.2 | Association values | 🟡 | ✅ | ✅ | 🟡 | Explicit readable/writeable/indexable/sequencible/variable attributes and `MODIFY` mutation; arbitrary record/file models remain out of scope |
+| 7.3 | Access values | 🟡 | ✅ | ✅ | 🟡 | Connection tokens, usage/outoffile attributes, sequential/indexed line records, generalized scalar/string/set/powerset/ref/module-mode/structure/array record modes, and explicit `DYNAMIC` variable-length records; variant/dynamic parameterized record modes, non-null `PTR`, and non-value composite fields remain out of scope |
+| 7.4 | Built-in routines for I/O | 🟡 | ✅ | ✅ | 🟡 | `READTEXT`, `WRITETEXT`, `READRECORD`/`WRITERECORD`, index helpers, association attributes and modification; composite records with string/bit-string/reference/powerset/module-mode/nested structure/array fields and variable-length `DYNAMIC` records are supported |
 | 7.5 | Text input output | 🟡 | ✅ | ✅ | 🟡 | Phased model in [text.md](text.md) |
 
 ## 8. Exception handling
@@ -122,7 +122,7 @@ subset, not that it is standards-complete.
 | --- | --- | --- | --- | --- | --- | --- |
 | 8.1 | General | ✅ | ✅ | ✅ | ✅ | |
 | 8.2 | Handlers | ✅ | ✅ | ✅ | ✅ | Action handlers, `ELSE` |
-| 8.3 | Handler identification | 🟡 | ✅ | ✅ | ✅ | Name matching; deeper rules not audited |
+| 8.3 | Handler identification | 🟡 | ✅ | ✅ | ✅ | Name matching; deeper rules not audited; `THIS_FAIL` raised for task/outside-process `THIS` |
 
 ## 9. Time supervision
 
@@ -144,7 +144,7 @@ subset, not that it is standards-complete.
 | 10.5 | Process specifications and definitions | ✅ | ✅ | ✅ | ❌ | |
 | 10.6 | Modules | ✅ | ✅ | ✅ | ✅ | `SPEC`/`BODY` |
 | 10.7 | Regions | ✅ | ✅ | ✅ | ❌ | |
-| 10.8 | Program | 🟡 | ✅ | ✅ | ✅ | Main module body is not a coroutine |
+| 10.8 | Program | ✅ | ✅ | ✅ | 🟡 | Main module body runs as a cooperative scheduler coroutine; C backend remains sequential |
 | 10.9 | Storage allocation and lifetime | 🟡 | ✅ | ✅ | 🟡 | `GETSTACK` treated like `ALLOCATE` |
 | 10.10 | Constructs for piecewise programming | 🟡 | ✅ | ✅ | 🟡 | Contexts, remote pieces, grant/seize subset |
 | 10.11 | Genericity | ✅ | ✅ | ✅ | ✅ | `MODE`, `SYN`, `PROC` generics |
@@ -153,10 +153,10 @@ subset, not that it is standards-complete.
 
 | Clause | Area | Status | I | L | C | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| 11.1 | Processes, tasks, threads and definitions | 🟡 | ✅ | ✅ | ❌ | Cooperative processes/tasks; no OS threads |
+| 11.1 | Processes, tasks, threads and definitions | 🟡 | ✅ | ✅ | ❌ | Cooperative processes/tasks with FIFO round-robin fairness and task-call priorities; no OS threads |
 | 11.2 | Mutual exclusion and regions | ✅ | ✅ | ✅ | ❌ | Region locking |
-| 11.3 | Delaying of a thread | ✅ | ✅ | ✅ | ❌ | |
-| 11.4 | Re-activation of a thread | ✅ | ✅ | ✅ | ❌ | Signals, buffers, events |
+| 11.3 | Delaying of a thread | ✅ | ✅ | ✅ | ❌ | Event/wait priorities: highest priority first, FIFO ties |
+| 11.4 | Re-activation of a thread | ✅ | ✅ | ✅ | ❌ | Signals, buffers, events; priority ordering across `RECEIVE CASE` alternatives and delayed buffer senders |
 | 11.5 | Signal definition statements | ✅ | ✅ | ✅ | ❌ | |
 | 11.6 | Completion of region and task locations | ✅ | ✅ | ✅ | ❌ | Task shutdown |
 
@@ -165,7 +165,7 @@ subset, not that it is standards-complete.
 | Clause | Area | Status | I | L | C | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 12.1 | Mode rules | 🟡 | ✅ | ✅ | ✅ | Documented subset |
-| 12.2 | Visibility and name binding | 🟡 | ✅ | ✅ | ✅ | Deeper moreta visibility not implemented |
+| 12.2 | Visibility and name binding | 🟡 | ✅ | ✅ | ✅ | Module/grant/seize rules plus public/internal/private moreta component visibility, inherited internal access, inherited private hiding, base-mode call checks, and interface component rules; full cross-package visibility graph remains simplified |
 | 12.3 | Case selection | ✅ | ✅ | ✅ | ✅ | |
 | 12.4 | Definition and summary of semantic categories | ➖ | ➖ | ➖ | ➖ | Reference |
 
@@ -199,7 +199,7 @@ Counts are a quick snapshot, not a conformance score:
 - ✅ complete for the supported subset: core modes, actions, procedures,
   modules, exceptions, arrays, processes, regions, signals.
 - 🟡 partial/simplified: I/O and association/access, text, predefined routines,
-  moreta visibility, references/dynamic modes, storage, piecewise programming,
+  references/dynamic modes, storage, piecewise programming,
   semantics rules, implementation options.
 - ❌ missing: compiler directives, goto action, full timeoutable processes,
   some concurrency surface in the C backend.
@@ -209,11 +209,9 @@ Counts are a quick snapshot, not a conformance score:
 1. **Input/output, association, and access model** (7.1–7.5) — largest subsystem.
 2. **Standard predefined routines and attributes** (6.20, 13.1, Appendix III).
 3. **Compiler directives** (2.6).
-4. **Moreta visibility, inheritance, and interface rules** (3.15, 12.2).
-5. **Scheduler guarantees, timeoutable processes, main-body coroutine**
-   (9.2, 10.8, 11.1).
-6. **References, dynamic modes, storage lifetimes** (3.7, 3.14, 10.9).
-7. **Conformance evidence**: map every row to fixtures and audit Appendix IV
+4. **Timeoutable process model** (9.2, 11.1).
+5. **References, dynamic modes, storage lifetimes** (3.7, 3.14, 10.9).
+6. **Conformance evidence**: map every row to fixtures and audit Appendix IV
    examples.
 
 ## Maintenance rule

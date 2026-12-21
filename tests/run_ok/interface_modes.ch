@@ -2,8 +2,8 @@
 M: MODULE
   NEWMODE ValueHolder = INTERFACE
     GRANT SetValue, GetValue;
-    SetValue: PROC (n INT) END;
-    GetValue: PROC () RETURNS (INT) END;
+    SetValue: PROC (n INT) INCOMPLETE END;
+    GetValue: PROC () RETURNS (INT) INCOMPLETE END;
   END ValueHolder;
 
   NEWMODE Box = MODULE SPEC BASED_ON ValueHolder

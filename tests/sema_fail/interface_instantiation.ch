@@ -1,6 +1,6 @@
 M: MODULE
   NEWMODE I = INTERFACE
-    P: PROC () END;
+    P: PROC () INCOMPLETE END;
   END I;
   DCL value I;
 END M;

@@ -56,11 +56,16 @@ silently skipped.
 - [x] All Appendix III.2 predefined routines (`INTTIME` completes the list).
 - [x] Freeze C backend supported subset and keep `tests/native_run_ok.txt` gate.
 - [x] Procedure `PRE`/`POST` conditions (`PREFAIL`/`POSTFAIL`).
-- [ ] Runtime-parameterized mode arguments and unbounded string bounds.
-- [ ] Remaining exception names (`TAGFAIL`, `THIS_FAIL`).
-- [ ] LLVM `GOTO` across nested cleanup scopes.
+- [x] Runtime-parameterized array/string mode arguments.
+- [x] Unbounded string mode bounds.
+- [x] Tagged variant-structure parameterized mode arguments (`SIZE`).
+- [x] Tagged variant field runtime access/assignment (`TAGFAIL`).
+- [x] Tag-less parameterized structure modes (`SIZE`).
+- [x] `TAGFAIL` for unmatched parameterized variant structure alternatives.
+- [x] `THIS_FAIL` runtime path for task locations and outside-process `THIS`.
 - [x] Improve process/runtime diagnostics for deadlocks and step-limited runs.
 - [x] Package/installation story for the compiler and runtime.
+- [x] Full structure/variant tuple semantics.
 - [ ] More seed examples covering interface inheritance, undefined tracking, and
       concurrency edge cases.
 
@@ -68,8 +73,9 @@ silently skipped.
 
 These require design updates before implementation:
 
-- [ ] Moreta visibility/interface rules beyond the frozen 1.0 model.
-- [ ] Richer association/file models beyond line records.
-- [ ] Scheduler fairness/priority guarantees.
-- [ ] Main module body as a coroutine.
+- [x] Moreta visibility/interface rules beyond the frozen 1.0 model (component visibility inheritance/hiding, interface `INCOMPLETE`/`REIMPLEMENT`/`FINAL` rules, abstract/final/assignable consistency, grant visibility flags; static dispatch and cross-package `BASED_ON` metadata remain).
+- [x] Association attribute model, `MODIFY` mutation, connection ownership, and truncation.
+- [x] Generalized association/file record modes beyond line records (scalar, strings/bit strings, sets/powersets, references/rows, NULL-only PTR, assignable module modes, fixed/nested structure/array composites, explicit variable-length DYNAMIC; variant/dynamic parameterized records and non-value fields excluded).
+- [x] Scheduler fairness/priority guarantees (FIFO round-robin fairness, task-worker yielding, event/signal/buffer/delayed-sender priorities, cross-alternative receive priority, task call `PRIORITY`).
+- [x] Main module body as a coroutine.
 - [ ] Additional Z.200 conformance outside the documented subset.

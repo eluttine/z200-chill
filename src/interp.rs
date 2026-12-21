@@ -258,16 +258,6 @@ fn resume_process(
     Ok(())
 }
 
-fn pump_one_ready_process(scheduler: &Rc<RefCell<ScheduleState>>) -> Result<(), Error> {
-    expire_timed_waiters(scheduler);
-    let Some(runnable) = scheduler.borrow_mut().ready.pop_front() else {
-        return Ok(());
-    };
-    let result = resume_process(scheduler, runnable);
-    CURRENT_YIELDER.with(|slot| slot.set(std::ptr::null()));
-    result
-}
-
 pub fn run_checked(
     program: &Program,
     profile: WidthProfile,
@@ -351,6 +341,12 @@ pub fn run_checked(
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(1);
+    let max_process_steps = std::env::var("Z200C_MAX_PROCESS_STEPS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0);
+    let mut process_steps = 0usize;
+    let mut step_limit_reached = false;
     let scheduler = Rc::new(RefCell::new(ScheduleState::default()));
     let mut interpreter = Interpreter {
         profile,
@@ -379,6 +375,7 @@ pub fn run_checked(
             .collect(),
         process_id: usize::MAX,
         process_name: String::new(),
+        is_task_process: false,
         region_depths: HashMap::new(),
         object_depths: HashMap::new(),
         deadline: None,
@@ -411,8 +408,72 @@ pub fn run_checked(
         }
         interpreter.active_module = index;
         interpreter.initialize_declarations(&module.declarations)?;
-        if interpreter.run_module(module)? {
-            main_stopped = true;
+        let mut child = Box::new(interpreter.fork_for_process(index, interpreter.active_scope_key));
+        let main_done = Rc::new(Cell::new(false));
+        let main_done_slot = Rc::clone(&main_done);
+        let yielder = Rc::new(Cell::new(std::ptr::null()));
+        let yielder_slot = Rc::clone(&yielder);
+        let coroutine = unsafe {
+            Coroutine::with_stack_unchecked(
+                DefaultStack::new(8 * 1024 * 1024).expect("main coroutine stack"),
+                move |current: &Yielder<ProcessInput, ProcessYield>, input: ProcessInput| {
+                    let _ = input;
+                    yielder_slot.set(current as *const _);
+                    CURRENT_YIELDER.with(|slot| slot.set(current as *const _));
+                    let result = child.run_module(module).map(|_| ());
+                    main_done_slot.set(true);
+                    result
+                },
+            )
+        };
+        let id = {
+            let mut state = scheduler.borrow_mut();
+            let id = state.next_process_id;
+            state.next_process_id += 1;
+            state.live_processes.insert(id);
+            state.process_names.insert(id, String::new());
+            state.ready.push_back(Runnable {
+                input: ProcessInput::None,
+                entry: ProcessEntry {
+                    id,
+                    coroutine,
+                    yielder,
+                },
+            });
+            id
+        };
+        let _ = id;
+        loop {
+            if scheduler.borrow().terminated {
+                main_stopped = true;
+                break;
+            }
+            if main_done.get() {
+                break;
+            }
+            if max_process_steps.is_some_and(|limit| process_steps >= limit) {
+                step_limit_reached = true;
+                break;
+            }
+            expire_timed_waiters(&scheduler);
+            if scheduler.borrow().ready.is_empty() {
+                if let Some(deadline) = next_timed_deadline(&scheduler) {
+                    let now = Instant::now();
+                    if deadline > now {
+                        std::thread::sleep(deadline - now);
+                    }
+                    expire_timed_waiters(&scheduler);
+                }
+            }
+            let Some(runnable) = scheduler.borrow_mut().ready.pop_front() else {
+                break;
+            };
+            resume_process(&scheduler, runnable)?;
+            CURRENT_YIELDER.with(|slot| slot.set(std::ptr::null()));
+            process_steps += 1;
+        }
+        CURRENT_YIELDER.with(|slot| slot.set(std::ptr::null()));
+        if main_stopped || step_limit_reached {
             break;
         }
     }
@@ -424,13 +485,7 @@ pub fn run_checked(
         return Ok(());
     }
 
-    let max_process_steps = std::env::var("Z200C_MAX_PROCESS_STEPS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0);
-    let mut process_steps = 0usize;
-    let mut step_limit_reached = false;
-    loop {
+    while !step_limit_reached {
         if max_process_steps.is_some_and(|limit| process_steps >= limit) {
             step_limit_reached = true;
             break;
@@ -559,8 +614,16 @@ enum Value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AssociationState {
     path: String,
+    associated: bool,
     existing: bool,
+    readable: bool,
+    writeable: bool,
     indexable: bool,
+    sequencible: bool,
+    variable: bool,
+    connection_token: Option<u64>,
+    next_token: u64,
+    position: i128,
 }
 
 #[derive(Debug, Clone)]
@@ -569,9 +632,11 @@ struct AccessState {
     association_name: Option<String>,
     indexed: bool,
     index_range: Option<types::ArrayDimension>,
+    record: types::AccessRecord,
     position: i128,
     usage: i128,
     out_of_file: bool,
+    connection_token: u64,
 }
 
 impl PartialEq for AccessState {
@@ -633,6 +698,12 @@ impl Var {
                 indexed: false,
                 index: None,
                 wide: false,
+                dynamic: false,
+                record: types::AccessRecord::Scalar(if wide {
+                    types::Scalar::WString
+                } else {
+                    types::Scalar::String
+                }),
             });
             let access = Rc::new(RefCell::new(Self::new(access_ty, Value::Access(None))));
             Self {
@@ -709,6 +780,7 @@ struct ReachBinding<'a> {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum ReachKind<'a> {
     Var(VarCell),
     Proc(ProcRef<'a>),
@@ -793,6 +865,7 @@ type ReceiverSlot = Rc<RefCell<Option<ProcessEntry>>>;
 struct TaskJob {
     proc_span: Span,
     args: Vec<Value>,
+    priority: i128,
 }
 
 struct EventWaiter {
@@ -867,13 +940,7 @@ struct ScheduleState {
     region_waiters: HashMap<usize, Vec<(Option<Instant>, ProcessEntry)>>,
     object_owner: HashMap<usize, usize>,
     object_waiters: HashMap<usize, Vec<(Option<Instant>, ProcessEntry)>>,
-    main_wait: Option<MainWait>,
-    main_wake: Option<ProcessInput>,
-}
-
-struct MainWait {
-    event: usize,
-    priority: i128,
+    terminated: bool,
 }
 
 thread_local! {
@@ -1145,8 +1212,7 @@ fn shutdown_scheduler(scheduler: &Rc<RefCell<ScheduleState>>) {
     scheduler.region_waiters.clear();
     scheduler.object_owner.clear();
     scheduler.object_waiters.clear();
-    scheduler.main_wait = None;
-    scheduler.main_wake = None;
+    scheduler.terminated = false;
 }
 
 fn expire_timed_waiters(scheduler: &Rc<RefCell<ScheduleState>>) {
@@ -1373,6 +1439,7 @@ struct Interpreter<'a> {
     regions: HashSet<usize>,
     process_id: usize,
     process_name: String,
+    is_task_process: bool,
     region_depths: HashMap<usize, usize>,
     object_depths: HashMap<usize, usize>,
     deadline: Option<Instant>,
@@ -2020,7 +2087,7 @@ impl<'a> Interpreter<'a> {
         usage_node: Option<&ir::Node>,
         where_node: Option<&ir::Node>,
         value: Option<&ir::Node>,
-        modify_failed: bool,
+        modify_params: &[ir::Node],
         ty: Option<Type>,
         span: Span,
     ) -> Result<Value, Error> {
@@ -2057,10 +2124,21 @@ impl<'a> Interpreter<'a> {
                     }
                 }
                 let existing = std::path::Path::new(&path).exists();
+                let readable = existing && std::fs::File::open(&path).is_ok();
+                let writeable =
+                    existing && std::fs::OpenOptions::new().write(true).open(&path).is_ok();
                 var.value = Value::Association(Some(Rc::new(RefCell::new(AssociationState {
                     path,
+                    associated: true,
                     existing,
-                    indexable: false,
+                    readable,
+                    writeable,
+                    indexable: true,
+                    sequencible: true,
+                    variable: true,
+                    connection_token: None,
+                    next_token: 1,
+                    position: 0,
                 }))));
                 Ok(Value::Undefined)
             }
@@ -2088,31 +2166,20 @@ impl<'a> Interpreter<'a> {
                 let state = state.borrow();
                 let value = match op {
                     AssociationOp::Existing => state.existing,
-                    AssociationOp::Readable => {
-                        state.existing && std::fs::File::open(&state.path).is_ok()
-                    }
-                    AssociationOp::Writeable => {
-                        state.existing
-                            && std::fs::OpenOptions::new()
-                                .write(true)
-                                .open(&state.path)
-                                .is_ok()
-                    }
+                    AssociationOp::Readable => state.readable,
+                    AssociationOp::Writeable => state.writeable,
                     AssociationOp::Indexable => state.indexable,
-                    AssociationOp::Sequencible => true,
-                    AssociationOp::Variable => false,
+                    AssociationOp::Sequencible => state.sequencible,
+                    AssociationOp::Variable => state.variable,
                     _ => unreachable!(),
                 };
                 Ok(Value::Bool(value))
             }
             AssociationOp::Modify => {
-                let _ = self.association_state(first, span)?;
-                if modify_failed {
-                    return Err(Error::exception(
-                        "MODIFYFAIL",
-                        span,
-                        "MODIFYFAIL: association properties cannot be modified",
-                    ));
+                let state = self.association_state(first, span)?;
+                for parameter in modify_params {
+                    let value = self.eval_ir(parameter)?;
+                    apply_association_modify(&state, value, span)?;
                 }
                 Ok(Value::Undefined)
             }
@@ -2128,7 +2195,12 @@ impl<'a> Interpreter<'a> {
                         "expected an ASSOCIATION location",
                     ));
                 };
-                if state.take().is_none() {
+                if let Some(association) = state.take() {
+                    let mut association = association.borrow_mut();
+                    association.associated = false;
+                    association.connection_token = None;
+                    association.position = 0;
+                } else {
                     return Err(Error::exception(
                         "NOTASSOCIATED",
                         span,
@@ -2150,7 +2222,15 @@ impl<'a> Interpreter<'a> {
                 std::fs::write(&path, "").map_err(|error| {
                     Error::exception("CREATEFAIL", span, format!("CREATEFAIL: {error}"))
                 })?;
-                state.borrow_mut().existing = true;
+                {
+                    let mut state = state.borrow_mut();
+                    state.existing = true;
+                    state.readable = true;
+                    state.writeable = true;
+                    state.indexable = true;
+                    state.sequencible = true;
+                    state.variable = true;
+                }
                 Ok(Value::Undefined)
             }
             AssociationOp::Delete => {
@@ -2166,7 +2246,12 @@ impl<'a> Interpreter<'a> {
                 std::fs::remove_file(&path).map_err(|error| {
                     Error::exception("DELETEFAIL", span, format!("DELETEFAIL: {error}"))
                 })?;
-                state.borrow_mut().existing = false;
+                {
+                    let mut state = state.borrow_mut();
+                    state.existing = false;
+                    state.readable = false;
+                    state.writeable = false;
+                }
                 Ok(Value::Undefined)
             }
             AssociationOp::Connect => {
@@ -2178,13 +2263,7 @@ impl<'a> Interpreter<'a> {
                     ));
                 };
                 let association = self.association_state(second, span)?;
-                if !association.borrow().existing {
-                    return Err(Error::exception(
-                        "CONNECTFAIL",
-                        span,
-                        "CONNECTFAIL: association has no existing file",
-                    ));
-                }
+                let usage_explicit = usage_node.is_some();
                 let usage = match usage_node {
                     Some(node) => {
                         let value = self.eval_ir(node)?;
@@ -2214,13 +2293,12 @@ impl<'a> Interpreter<'a> {
                     None => WHERE_FIRST,
                 };
                 let cell = first_cell.clone();
-                let (indexed, index_range, is_text, previous_position) = {
+                let (indexed, index_range, is_text, record) = {
                     let var = cell.borrow();
                     match var.ty {
                         Type::Access(access) => {
-                            let previous_position = match &var.value {
-                                Value::Access(None) => None,
-                                Value::Access(Some(state)) => Some(state.borrow().position),
+                            match &var.value {
+                                Value::Access(None) | Value::Access(Some(_)) => {}
                                 _ => {
                                     return Err(Error::coded(
                                         "E0507",
@@ -2228,19 +2306,32 @@ impl<'a> Interpreter<'a> {
                                         "expected an ACCESS location",
                                     ))
                                 }
-                            };
-                            (access.indexed, access.index, false, previous_position)
+                            }
+                            (access.indexed, access.index, false, access.record)
                         }
-                        Type::Text { indexed, index, .. } => {
-                            let previous_position = var.text.as_ref().and_then(|text| {
-                                let access = text.borrow().access.clone();
-                                let access = access.borrow();
-                                match &access.value {
-                                    Value::Access(Some(state)) => Some(state.borrow().position),
-                                    _ => None,
-                                }
-                            });
-                            (indexed, index, true, previous_position)
+                        Type::Text {
+                            indexed,
+                            index,
+                            wide,
+                            ..
+                        } => {
+                            if var.text.is_none() {
+                                return Err(Error::coded(
+                                    "E0507",
+                                    span,
+                                    "text location has no access state",
+                                ));
+                            }
+                            (
+                                indexed,
+                                index,
+                                true,
+                                types::AccessRecord::Scalar(if wide {
+                                    types::Scalar::WString
+                                } else {
+                                    types::Scalar::String
+                                }),
+                            )
                         }
                         _ => {
                             return Err(Error::coded(
@@ -2251,6 +2342,67 @@ impl<'a> Interpreter<'a> {
                         }
                     }
                 };
+                let (
+                    existing,
+                    readable,
+                    writeable,
+                    indexable_attr,
+                    sequencible,
+                    connection_token,
+                    previous_position,
+                ) = {
+                    let association = association.borrow();
+                    (
+                        association.existing,
+                        association.readable,
+                        association.writeable,
+                        association.indexable,
+                        association.sequencible,
+                        association.connection_token,
+                        association.position,
+                    )
+                };
+                if !existing {
+                    return Err(Error::exception(
+                        "CONNECTFAIL",
+                        span,
+                        "CONNECTFAIL: association has no existing file",
+                    ));
+                }
+                let usable = match usage {
+                    USAGE_READONLY => readable,
+                    USAGE_WRITEONLY => writeable,
+                    USAGE_READWRITE => readable && writeable,
+                    _ => false,
+                };
+                if !usable {
+                    return Err(Error::exception(
+                        "CONNECTFAIL",
+                        span,
+                        "CONNECTFAIL: association usage attributes do not allow this connection",
+                    ));
+                }
+                if indexed && !indexable_attr {
+                    return Err(Error::exception(
+                        "CONNECTFAIL",
+                        span,
+                        "CONNECTFAIL: association is not indexable",
+                    ));
+                }
+                if !indexed && !sequencible {
+                    return Err(Error::exception(
+                        "CONNECTFAIL",
+                        span,
+                        "CONNECTFAIL: association is not sequencible",
+                    ));
+                }
+                if !indexed && usage_explicit && usage == USAGE_READWRITE {
+                    return Err(Error::exception(
+                        "CONNECTFAIL",
+                        span,
+                        "CONNECTFAIL: sequential access cannot be READWRITE",
+                    ));
+                }
                 let path = association.borrow().path.clone();
                 let contents = std::fs::read_to_string(&path).map_err(|error| {
                     Error::exception("READFAIL", span, format!("READFAIL: {error}"))
@@ -2258,13 +2410,16 @@ impl<'a> Interpreter<'a> {
                 let file_len = contents.lines().count() as i128;
                 let base = match where_value {
                     WHERE_FIRST => 0,
-                    WHERE_SAME => previous_position.ok_or_else(|| {
-                        Error::exception(
-                            "CONNECTFAIL",
-                            span,
-                            "CONNECTFAIL: SAME requires an existing connection",
-                        )
-                    })?,
+                    WHERE_SAME => {
+                        if connection_token.is_none() {
+                            return Err(Error::exception(
+                                "CONNECTFAIL",
+                                span,
+                                "CONNECTFAIL: SAME requires an existing connection",
+                            ));
+                        }
+                        previous_position
+                    }
                     WHERE_LAST => file_len,
                     _ => return Err(Error::coded("E0500", span, "internal: invalid WHERE value")),
                 };
@@ -2278,18 +2433,30 @@ impl<'a> Interpreter<'a> {
                     }
                     None => base,
                 };
-                let mut var = cell.borrow_mut();
-                if !is_text {
-                    association.borrow_mut().indexable = indexed;
+                if !indexed && usage == USAGE_WRITEONLY {
+                    truncate_lines(&path, position.max(0) as usize).map_err(|error| {
+                        Error::exception("CONNECTFAIL", span, format!("CONNECTFAIL: {error}"))
+                    })?;
                 }
+                let token = {
+                    let mut association = association.borrow_mut();
+                    association.next_token = association.next_token.wrapping_add(1);
+                    association.connection_token = Some(association.next_token);
+                    association.position = position;
+                    association.indexable |= indexed;
+                    association.next_token
+                };
+                let mut var = cell.borrow_mut();
                 let state = Rc::new(RefCell::new(AccessState {
                     association: Some(association),
                     association_name: Some(second.to_owned()),
                     indexed,
                     index_range,
+                    record,
                     position,
                     usage,
                     out_of_file: false,
+                    connection_token: token,
                 }));
                 if is_text {
                     let text = var.text.clone().expect("text location has text state");
@@ -2301,40 +2468,40 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::Undefined)
             }
             AssociationOp::Disconnect => {
+                let state = self.access_state_cell(&first_cell, span)?;
+                {
+                    let state = state.borrow();
+                    if let Some(association) = &state.association {
+                        let mut association = association.borrow_mut();
+                        if association.connection_token == Some(state.connection_token) {
+                            association.connection_token = None;
+                            association.position = state.position;
+                        }
+                    }
+                }
                 let mut var = first_cell.borrow_mut();
                 let is_text = matches!(var.ty, Type::Text { .. });
-                let disconnected = if is_text {
+                if is_text {
                     let text = var.text.clone().expect("text location has text state");
                     let access = text.borrow().access.clone();
                     let mut access = access.borrow_mut();
-                    match &mut access.value {
-                        Value::Access(state) => state.take().is_some(),
-                        _ => {
-                            return Err(Error::coded(
-                                "E0507",
-                                span,
-                                "expected an ACCESS or TEXT location",
-                            ))
-                        }
-                    }
+                    let Value::Access(connected) = &mut access.value else {
+                        return Err(Error::coded(
+                            "E0507",
+                            span,
+                            "expected an ACCESS or TEXT location",
+                        ));
+                    };
+                    *connected = None;
                 } else {
-                    match &mut var.value {
-                        Value::Access(state) => state.take().is_some(),
-                        _ => {
-                            return Err(Error::coded(
-                                "E0507",
-                                span,
-                                "expected an ACCESS or TEXT location",
-                            ))
-                        }
-                    }
-                };
-                if !disconnected {
-                    return Err(Error::exception(
-                        "NOTCONNECTED",
-                        span,
-                        "NOTCONNECTED: access location is not connected",
-                    ));
+                    let Value::Access(connected) = &mut var.value else {
+                        return Err(Error::coded(
+                            "E0507",
+                            span,
+                            "expected an ACCESS or TEXT location",
+                        ));
+                    };
+                    *connected = None;
                 }
                 Ok(Value::Undefined)
             }
@@ -2343,16 +2510,26 @@ impl<'a> Interpreter<'a> {
                 let association_name = {
                     let var = cell.borrow();
                     match &var.value {
-                        Value::Access(state) => state
-                            .as_ref()
-                            .and_then(|state| state.borrow().association_name.clone()),
+                        Value::Access(state) => state.as_ref().and_then(|state| {
+                            let state = state.borrow();
+                            if self.access_is_connected(&state) {
+                                state.association_name.clone()
+                            } else {
+                                None
+                            }
+                        }),
                         _ if matches!(var.ty, Type::Text { .. }) => {
                             var.text.as_ref().and_then(|text| {
                                 let access = text.borrow().access.clone();
                                 let access = access.borrow();
                                 match &access.value {
                                     Value::Access(Some(state)) => {
-                                        state.borrow().association_name.clone()
+                                        let state = state.borrow();
+                                        if self.access_is_connected(&state) {
+                                            state.association_name.clone()
+                                        } else {
+                                            None
+                                        }
                                     }
                                     _ => None,
                                 }
@@ -2391,7 +2568,7 @@ impl<'a> Interpreter<'a> {
             }
             AssociationOp::ReadRecord => {
                 let access = self.access_state(first, span)?;
-                let (association, indexed, range, current, usage, out_of_file) = {
+                let (association, indexed, range, current, usage, out_of_file, record_mode) = {
                     let access = access.borrow();
                     let Some(association) = access.association.clone() else {
                         return Err(Error::exception(
@@ -2407,6 +2584,7 @@ impl<'a> Interpreter<'a> {
                         access.position,
                         access.usage,
                         access.out_of_file,
+                        access.record,
                     )
                 };
                 if usage == USAGE_WRITEONLY {
@@ -2451,12 +2629,43 @@ impl<'a> Interpreter<'a> {
                     access.borrow_mut().out_of_file = true;
                     return Ok(Value::Undefined);
                 };
-                {
-                    let mut access = access.borrow_mut();
-                    access.position = position + 1;
-                    access.out_of_file = false;
-                }
-                let record = Value::String((*record).to_owned());
+                access.borrow_mut().out_of_file = false;
+                self.set_access_position(&access, position + 1);
+                let record_ty = record_mode.to_type();
+                let record = if record_mode.is_line_string() {
+                    self.convert(Value::String((*record).to_owned()), record_ty, span)?
+                } else {
+                    let bytes = decode_hex_record(record, span)?;
+                    if crate::modes::access_record_byte_copyable(record_mode, &self.modes) {
+                        let expected = self.type_size(record_ty).ok_or_else(|| {
+                            Error::coded("E0500", span, "internal: unsupported record mode size")
+                        })? as usize;
+                        if bytes.len() != expected {
+                            return Err(Error::exception(
+                                "READFAIL",
+                                span,
+                                "READFAIL: record size does not match record mode",
+                            ));
+                        }
+                        self.decode_record_value(record_ty, &bytes, span)?
+                    } else {
+                        let mut cursor = 0usize;
+                        let value = self.decode_record_value_extended(
+                            record_ty,
+                            &bytes,
+                            &mut cursor,
+                            span,
+                        )?;
+                        if cursor != bytes.len() {
+                            return Err(Error::exception(
+                                "READFAIL",
+                                span,
+                                "READFAIL: record size does not match record mode",
+                            ));
+                        }
+                        value
+                    }
+                };
                 if let Some(target) = second {
                     self.assign_var(target, record, span)?;
                     Ok(Value::Undefined)
@@ -2469,16 +2678,8 @@ impl<'a> Interpreter<'a> {
                 let Some(value) = value else {
                     return Err(Error::coded("E0507", span, "WRITERECORD requires a value"));
                 };
-                let value = self.eval_ir(value)?;
-                let Value::String(record) = value else {
-                    return Err(Error::coded(
-                        "E0500",
-                        span,
-                        "WRITERECORD value must be CHARS",
-                    ));
-                };
                 let access = self.access_state(first, span)?;
-                let (association, indexed, range, current, usage) = {
+                let (association, indexed, range, current, usage, record_mode) = {
                     let access = access.borrow();
                     let Some(association) = access.association.clone() else {
                         return Err(Error::exception(
@@ -2493,7 +2694,34 @@ impl<'a> Interpreter<'a> {
                         access.index_range,
                         access.position,
                         access.usage,
+                        access.record,
                     )
+                };
+                let record_ty = record_mode.to_type();
+                let value = self.eval_ir(value)?;
+                let value = self.convert(value, record_ty, span)?;
+                let record = if record_mode.is_line_string() {
+                    match value {
+                        Value::String(record) => record,
+                        _ => {
+                            return Err(Error::coded(
+                                "E0500",
+                                span,
+                                "WRITERECORD value must be a character string",
+                            ))
+                        }
+                    }
+                } else if crate::modes::access_record_byte_copyable(record_mode, &self.modes) {
+                    let size = self.type_size(record_ty).ok_or_else(|| {
+                        Error::coded("E0500", span, "internal: unsupported record mode size")
+                    })? as usize;
+                    let mut bytes = vec![0u8; size];
+                    self.encode_record_value(record_ty, &value, &mut bytes, 0, span)?;
+                    encode_hex_record(&bytes)
+                } else {
+                    let mut bytes = Vec::new();
+                    self.encode_record_value_extended(record_ty, &value, &mut bytes, span)?;
+                    encode_hex_record(&bytes)
                 };
                 if usage == USAGE_READONLY {
                     return Err(Error::exception(
@@ -2523,7 +2751,7 @@ impl<'a> Interpreter<'a> {
                     write_line_at(&path, position as usize, &record).map_err(|error| {
                         Error::exception("WRITEFAIL", span, format!("WRITEFAIL: {error}"))
                     })?;
-                    access.borrow_mut().position = position + 1;
+                    self.set_access_position(&access, position + 1);
                 } else {
                     use std::io::Write as _;
                     let mut file = std::fs::OpenOptions::new()
@@ -2536,9 +2764,684 @@ impl<'a> Interpreter<'a> {
                     writeln!(file, "{record}").map_err(|error| {
                         Error::exception("WRITEFAIL", span, format!("WRITEFAIL: {error}"))
                     })?;
+                    let next = access.borrow().position + 1;
+                    self.set_access_position(&access, next);
                 }
                 Ok(Value::Undefined)
             }
+        }
+    }
+
+    fn encode_record_value(
+        &self,
+        ty: Type,
+        value: &Value,
+        out: &mut [u8],
+        offset: usize,
+        span: Span,
+    ) -> Result<(), Error> {
+        match ty {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => {
+                let Value::Int { value, .. } = value else {
+                    return Err(Error::coded("E0507", span, "expected integer record value"));
+                };
+                let value = i64::try_from(*value)
+                    .map_err(|_| Error::coded("E0502", span, "record integer overflow"))?;
+                out[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            Type::Float => {
+                let Value::Float(value) = value else {
+                    return Err(Error::coded("E0507", span, "expected FLOAT record value"));
+                };
+                out[offset..offset + 8].copy_from_slice(&value.to_bits().to_le_bytes());
+            }
+            Type::Bool => {
+                let Value::Bool(value) = value else {
+                    return Err(Error::coded("E0507", span, "expected BOOL record value"));
+                };
+                out[offset] = u8::from(*value);
+            }
+            Type::Char | Type::WChar => {
+                let Value::Char(value) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected character record value",
+                    ));
+                };
+                out[offset..offset + 4].copy_from_slice(&(*value as u32).to_le_bytes());
+            }
+            Type::Struct(id) => {
+                let Value::Struct(fields) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected structure record value",
+                    ));
+                };
+                let mut cursor = offset;
+                for field in &self.modes.get(id).fields {
+                    let align = self.type_align(field.ty).unwrap_or(1) as usize;
+                    cursor = cursor.div_ceil(align) * align;
+                    let field_value = fields
+                        .iter()
+                        .find(|(name, _)| name == &field.name)
+                        .map(|(_, value)| value)
+                        .ok_or_else(|| {
+                            Error::coded(
+                                "E0507",
+                                span,
+                                format!("missing field `{}` in record value", field.name),
+                            )
+                        })?;
+                    self.encode_record_value(field.ty, field_value, out, cursor, span)?;
+                    cursor += self.type_size(field.ty).unwrap_or(0) as usize;
+                }
+            }
+            Type::Array(array) => {
+                let Value::Array { values, .. } = value else {
+                    return Err(Error::coded("E0507", span, "expected array record value"));
+                };
+                let element_ty = array.element.ty();
+                let element_size = self.type_size(element_ty).unwrap_or(0) as usize;
+                for (index, item) in values.iter().enumerate() {
+                    self.encode_record_value(
+                        element_ty,
+                        item,
+                        out,
+                        offset + index * element_size,
+                        span,
+                    )?;
+                }
+            }
+            Type::MultiArray(array) => {
+                let Value::Array { values, .. } = value else {
+                    return Err(Error::coded("E0507", span, "expected array record value"));
+                };
+                let element_ty = array.element.ty();
+                let element_size = self.type_size(element_ty).unwrap_or(0) as usize;
+                for (index, item) in values.iter().enumerate() {
+                    self.encode_record_value(
+                        element_ty,
+                        item,
+                        out,
+                        offset + index * element_size,
+                        span,
+                    )?;
+                }
+            }
+            other => {
+                return Err(Error::coded(
+                    "E0507",
+                    span,
+                    format!("unsupported record mode {}", other.describe()),
+                ))
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_record_value(&self, ty: Type, bytes: &[u8], span: Span) -> Result<Value, Error> {
+        self.decode_record_value_at(ty, bytes, 0, span)
+    }
+
+    fn decode_record_value_at(
+        &self,
+        ty: Type,
+        bytes: &[u8],
+        offset: usize,
+        span: Span,
+    ) -> Result<Value, Error> {
+        match ty {
+            Type::Int(kind) => Ok(Value::Int {
+                value: i64::from_le_bytes(
+                    bytes[offset..offset + 8]
+                        .try_into()
+                        .map_err(|_| Error::coded("E0507", span, "truncated integer record"))?,
+                ) as i128,
+                kind: Some(kind),
+            }),
+            Type::IntLiteral => Ok(Value::Int {
+                value: i64::from_le_bytes(
+                    bytes[offset..offset + 8]
+                        .try_into()
+                        .map_err(|_| Error::coded("E0507", span, "truncated integer record"))?,
+                ) as i128,
+                kind: None,
+            }),
+            Type::Range { .. } => Ok(Value::Int {
+                value: i64::from_le_bytes(
+                    bytes[offset..offset + 8]
+                        .try_into()
+                        .map_err(|_| Error::coded("E0507", span, "truncated integer record"))?,
+                ) as i128,
+                kind: None,
+            }),
+            Type::Float => Ok(Value::Float(f64::from_bits(u64::from_le_bytes(
+                bytes[offset..offset + 8]
+                    .try_into()
+                    .map_err(|_| Error::coded("E0507", span, "truncated FLOAT record"))?,
+            )))),
+            Type::Bool => Ok(Value::Bool(bytes[offset] != 0)),
+            Type::Char => Ok(Value::Char(
+                char::from_u32(u32::from_le_bytes(
+                    bytes[offset..offset + 4]
+                        .try_into()
+                        .map_err(|_| Error::coded("E0507", span, "truncated CHAR record"))?,
+                ))
+                .unwrap_or('\0'),
+            )),
+            Type::WChar => Ok(Value::Char(
+                char::from_u32(u32::from_le_bytes(
+                    bytes[offset..offset + 4]
+                        .try_into()
+                        .map_err(|_| Error::coded("E0507", span, "truncated WCHAR record"))?,
+                ))
+                .unwrap_or('\0'),
+            )),
+            Type::Struct(id) => {
+                let mut fields = Vec::new();
+                let mut cursor = offset;
+                for field in &self.modes.get(id).fields {
+                    let align = self.type_align(field.ty).unwrap_or(1) as usize;
+                    cursor = cursor.div_ceil(align) * align;
+                    let value = self.decode_record_value_at(field.ty, bytes, cursor, span)?;
+                    fields.push((field.name.clone(), value));
+                    cursor += self.type_size(field.ty).unwrap_or(0) as usize;
+                }
+                Ok(Value::Struct(fields))
+            }
+            Type::Array(array) => {
+                let element_ty = array.element.ty();
+                let element_size = self.type_size(element_ty).unwrap_or(0) as usize;
+                let count = (array.high - array.low + 1).max(0) as usize;
+                let mut values = Vec::with_capacity(count);
+                for index in 0..count {
+                    values.push(self.decode_record_value_at(
+                        element_ty,
+                        bytes,
+                        offset + index * element_size,
+                        span,
+                    )?);
+                }
+                Ok(Value::Array {
+                    low: array.low,
+                    values,
+                })
+            }
+            Type::MultiArray(array) => {
+                let element_ty = array.element.ty();
+                let element_size = self.type_size(element_ty).unwrap_or(0) as usize;
+                let count = array.total_len().max(0) as usize;
+                let mut values = Vec::with_capacity(count);
+                for index in 0..count {
+                    values.push(self.decode_record_value_at(
+                        element_ty,
+                        bytes,
+                        offset + index * element_size,
+                        span,
+                    )?);
+                }
+                Ok(Value::Array {
+                    low: array.dimensions()[0].low,
+                    values,
+                })
+            }
+            other => Err(Error::coded(
+                "E0507",
+                span,
+                format!("unsupported record mode {}", other.describe()),
+            )),
+        }
+    }
+
+    fn encode_record_value_extended(
+        &mut self,
+        ty: Type,
+        value: &Value,
+        out: &mut Vec<u8>,
+        span: Span,
+    ) -> Result<(), Error> {
+        match ty {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => {
+                let Value::Int { value, .. } = value else {
+                    return Err(Error::coded("E0507", span, "expected integer record value"));
+                };
+                let value = i64::try_from(*value)
+                    .map_err(|_| Error::coded("E0502", span, "record integer overflow"))?;
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            Type::Set(_) => {
+                let Value::Set(value) = value else {
+                    return Err(Error::coded("E0507", span, "expected set record value"));
+                };
+                let value = i64::try_from(*value)
+                    .map_err(|_| Error::coded("E0502", span, "record set overflow"))?;
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            Type::Float => {
+                let Value::Float(value) = value else {
+                    return Err(Error::coded("E0507", span, "expected FLOAT record value"));
+                };
+                out.extend_from_slice(&value.to_bits().to_le_bytes());
+            }
+            Type::Bool => {
+                let Value::Bool(value) = value else {
+                    return Err(Error::coded("E0507", span, "expected BOOL record value"));
+                };
+                out.push(u8::from(*value));
+            }
+            Type::Char | Type::WChar => {
+                let Value::Char(value) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected character record value",
+                    ));
+                };
+                out.extend_from_slice(&(*value as u32).to_le_bytes());
+            }
+            Type::String
+            | Type::BoundedString { .. }
+            | Type::WString
+            | Type::WBoundedString { .. } => {
+                let Value::String(value) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected a character string record value",
+                    ));
+                };
+                out.extend_from_slice(&(value.len() as u64).to_le_bytes());
+                out.extend_from_slice(value.as_bytes());
+            }
+            Type::Bits | Type::BoundedBits { .. } => {
+                let Value::Bits(value) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected a bit string record value",
+                    ));
+                };
+                out.extend_from_slice(&(value.len() as u64).to_le_bytes());
+                out.extend_from_slice(value.as_bytes());
+            }
+            Type::PowerSet(_) => {
+                let Value::PowerSet(value) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected a powerset record value",
+                    ));
+                };
+                out.extend_from_slice(&(value.len() as u64).to_le_bytes());
+                for item in value {
+                    let item = i64::try_from(*item)
+                        .map_err(|_| Error::coded("E0502", span, "record powerset overflow"))?;
+                    out.extend_from_slice(&item.to_le_bytes());
+                }
+            }
+            Type::Ref(target) | Type::Row(target) => {
+                let Value::Ref(handle) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected a reference record value",
+                    ));
+                };
+                let Some(handle) = handle else {
+                    out.push(0);
+                    return Ok(());
+                };
+                let slot = self
+                    .refs
+                    .borrow()
+                    .get(*handle)
+                    .cloned()
+                    .flatten()
+                    .ok_or_else(|| {
+                        Error::exception("EMPTY", span, "EMPTY: reference lifetime has ended")
+                    })?;
+                out.push(1);
+                let referent = self.read_slot(&slot, span)?;
+                self.encode_record_value_extended(target.ty(), &referent, out, span)?;
+            }
+            Type::Ptr => {
+                let Value::Ref(handle) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected a reference record value",
+                    ));
+                };
+                if handle.is_some() {
+                    return Err(Error::exception(
+                        "WRITEFAIL",
+                        span,
+                        "WRITEFAIL: non-null PTR record value is not supported",
+                    ));
+                }
+                out.push(0);
+            }
+            Type::Struct(id) => {
+                let Value::Struct(fields) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected structure record value",
+                    ));
+                };
+                let mode_fields = self
+                    .modes
+                    .get(id)
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.clone(), field.ty))
+                    .collect::<Vec<_>>();
+                for (name, ty) in mode_fields {
+                    let field_value = fields
+                        .iter()
+                        .find(|(field, _)| field == &name)
+                        .map(|(_, value)| value)
+                        .ok_or_else(|| {
+                            Error::coded(
+                                "E0507",
+                                span,
+                                format!("missing field `{name}` in record value"),
+                            )
+                        })?;
+                    self.encode_record_value_extended(ty, field_value, out, span)?;
+                }
+            }
+            Type::Moreta(id) => {
+                let Value::Moreta { components, .. } = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected a module-mode record value",
+                    ));
+                };
+                let mode_components = self
+                    .modes
+                    .get_moreta(id)
+                    .components
+                    .iter()
+                    .filter_map(|component| match component {
+                        crate::modes::MoretaComponent::Var { name, ty, .. } => {
+                            Some((name.clone(), *ty))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                for (name, ty) in mode_components {
+                    let field_value = components
+                        .iter()
+                        .find(|(field, _)| field == &name)
+                        .map(|(_, value)| value)
+                        .ok_or_else(|| {
+                            Error::coded(
+                                "E0507",
+                                span,
+                                format!("missing component `{name}` in record value"),
+                            )
+                        })?;
+                    self.encode_record_value_extended(ty, field_value, out, span)?;
+                }
+            }
+            Type::Array(array) => {
+                let Value::Array { values, .. } = value else {
+                    return Err(Error::coded("E0507", span, "expected array record value"));
+                };
+                let element_ty = array.element.ty();
+                for item in values {
+                    self.encode_record_value_extended(element_ty, item, out, span)?;
+                }
+            }
+            Type::MultiArray(array) => {
+                let Value::Array { values, .. } = value else {
+                    return Err(Error::coded("E0507", span, "expected array record value"));
+                };
+                let element_ty = array.element.ty();
+                for item in values {
+                    self.encode_record_value_extended(element_ty, item, out, span)?;
+                }
+            }
+            other => {
+                return Err(Error::coded(
+                    "E0507",
+                    span,
+                    format!("unsupported record mode {}", other.describe()),
+                ))
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_record_value_extended(
+        &mut self,
+        ty: Type,
+        bytes: &[u8],
+        cursor: &mut usize,
+        span: Span,
+    ) -> Result<Value, Error> {
+        let take = |cursor: &mut usize, count: usize| -> Result<&[u8], Error> {
+            let end = cursor
+                .checked_add(count)
+                .ok_or_else(|| Error::exception("READFAIL", span, "READFAIL: malformed record"))?;
+            let slice = bytes.get(*cursor..end).ok_or_else(|| {
+                Error::exception(
+                    "READFAIL",
+                    span,
+                    "READFAIL: record size does not match record mode",
+                )
+            })?;
+            *cursor = end;
+            Ok(slice)
+        };
+        let read_u64 = |cursor: &mut usize| -> Result<u64, Error> {
+            let raw: [u8; 8] = take(cursor, 8)?
+                .try_into()
+                .map_err(|_| Error::exception("READFAIL", span, "READFAIL: malformed record"))?;
+            Ok(u64::from_le_bytes(raw))
+        };
+        let value = match ty {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => Value::Int {
+                value: read_u64(cursor)? as i64 as i128,
+                kind: None,
+            },
+            Type::Set(_) => Value::Set(read_u64(cursor)? as i64 as i128),
+            Type::Float => {
+                let raw = read_u64(cursor)?;
+                Value::Float(f64::from_bits(raw))
+            }
+            Type::Bool => {
+                let raw: [u8; 1] = take(cursor, 1)?.try_into().map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: malformed record")
+                })?;
+                Value::Bool(raw[0] != 0)
+            }
+            Type::Char | Type::WChar => {
+                let raw: [u8; 4] = take(cursor, 4)?.try_into().map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: malformed record")
+                })?;
+                let code = u32::from_le_bytes(raw);
+                Value::Char(char::from_u32(code).ok_or_else(|| {
+                    Error::exception("READFAIL", span, "READFAIL: malformed character in record")
+                })?)
+            }
+            Type::String
+            | Type::BoundedString { .. }
+            | Type::WString
+            | Type::WBoundedString { .. } => {
+                let length = read_u64(cursor)?;
+                let length = usize::try_from(length).map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: record string is too long")
+                })?;
+                let raw = take(cursor, length)?;
+                let text = std::str::from_utf8(raw).map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: malformed string in record")
+                })?;
+                Value::String(text.to_owned())
+            }
+            Type::Bits | Type::BoundedBits { .. } => {
+                let length = read_u64(cursor)?;
+                let length = usize::try_from(length).map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: record bit string is too long")
+                })?;
+                let raw = take(cursor, length)?;
+                let text = std::str::from_utf8(raw).map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: malformed bit string in record")
+                })?;
+                if !text.bytes().all(|byte| matches!(byte, b'0' | b'1')) {
+                    return Err(Error::exception(
+                        "READFAIL",
+                        span,
+                        "READFAIL: malformed bit string in record",
+                    ));
+                }
+                Value::Bits(text.to_owned())
+            }
+            Type::PowerSet(_) => {
+                let count = read_u64(cursor)?;
+                let count = usize::try_from(count).map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: record powerset is too large")
+                })?;
+                if count > bytes.len().saturating_sub(*cursor) / 8 {
+                    return Err(Error::exception(
+                        "READFAIL",
+                        span,
+                        "READFAIL: record size does not match record mode",
+                    ));
+                }
+                let mut set = std::collections::BTreeSet::new();
+                for _ in 0..count {
+                    set.insert(read_u64(cursor)? as i64 as i128);
+                }
+                Value::PowerSet(set)
+            }
+            Type::Ref(target) | Type::Row(target) => {
+                let tag: [u8; 1] = take(cursor, 1)?.try_into().map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: malformed record")
+                })?;
+                match tag[0] {
+                    0 => Value::Ref(None),
+                    1 => {
+                        let referent =
+                            self.decode_record_value_extended(target.ty(), bytes, cursor, span)?;
+                        let cell = Rc::new(RefCell::new(Var::new(target.ty(), referent)));
+                        let handle = self.intern_ref(cell, false);
+                        Value::Ref(Some(handle))
+                    }
+                    _ => {
+                        return Err(Error::exception(
+                            "READFAIL",
+                            span,
+                            "READFAIL: malformed reference in record",
+                        ))
+                    }
+                }
+            }
+            Type::Ptr => {
+                let tag: [u8; 1] = take(cursor, 1)?.try_into().map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: malformed record")
+                })?;
+                if tag[0] != 0 {
+                    return Err(Error::exception(
+                        "READFAIL",
+                        span,
+                        "READFAIL: non-null PTR in record is not supported",
+                    ));
+                }
+                Value::Ref(None)
+            }
+            Type::Struct(id) => {
+                let mut fields = Vec::new();
+                let mode_fields = self
+                    .modes
+                    .get(id)
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.clone(), field.ty))
+                    .collect::<Vec<_>>();
+                for (name, ty) in mode_fields {
+                    let value = self.decode_record_value_extended(ty, bytes, cursor, span)?;
+                    fields.push((name, value));
+                }
+                Value::Struct(fields)
+            }
+            Type::Moreta(id) => {
+                let mut components = Vec::new();
+                let mode_components = self
+                    .modes
+                    .get_moreta(id)
+                    .components
+                    .iter()
+                    .filter_map(|component| match component {
+                        crate::modes::MoretaComponent::Var { name, ty, .. } => {
+                            Some((name.clone(), *ty))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                for (name, ty) in mode_components {
+                    let value = self.decode_record_value_extended(ty, bytes, cursor, span)?;
+                    components.push((name, value));
+                }
+                Value::Moreta {
+                    id: id.0,
+                    components,
+                }
+            }
+            Type::Array(array) => {
+                let element_ty = array.element.ty();
+                let count = (array.high - array.low + 1).max(0) as usize;
+                let mut values = Vec::with_capacity(count);
+                for _ in 0..count {
+                    values
+                        .push(self.decode_record_value_extended(element_ty, bytes, cursor, span)?);
+                }
+                Value::Array {
+                    low: array.low,
+                    values,
+                }
+            }
+            Type::MultiArray(array) => {
+                let element_ty = array.element.ty();
+                let count = array.total_len().max(0) as usize;
+                let mut values = Vec::with_capacity(count);
+                for _ in 0..count {
+                    values
+                        .push(self.decode_record_value_extended(element_ty, bytes, cursor, span)?);
+                }
+                Value::Array {
+                    low: array.dimensions()[0].low,
+                    values,
+                }
+            }
+            other => {
+                return Err(Error::coded(
+                    "E0507",
+                    span,
+                    format!("unsupported record mode {}", other.describe()),
+                ))
+            }
+        };
+        if matches!(
+            ty,
+            Type::Int(_)
+                | Type::Range { .. }
+                | Type::Char
+                | Type::WChar
+                | Type::String
+                | Type::BoundedString { .. }
+                | Type::WString
+                | Type::WBoundedString { .. }
+                | Type::Bits
+                | Type::BoundedBits { .. }
+        ) {
+            self.convert(value, ty, span)
+        } else {
+            Ok(value)
         }
     }
 
@@ -2581,6 +3484,56 @@ impl<'a> Interpreter<'a> {
             .ok_or_else(|| Error::coded("E0505", span, format!("unknown variable `{first}`")))
     }
 
+    fn ensure_access_connected(
+        &self,
+        state: &Rc<RefCell<AccessState>>,
+        span: Span,
+    ) -> Result<(), Error> {
+        let state = state.borrow();
+        let connected = match &state.association {
+            Some(association) => {
+                let association = association.borrow();
+                association.associated
+                    && association.connection_token == Some(state.connection_token)
+            }
+            None => false,
+        };
+        if connected {
+            Ok(())
+        } else {
+            Err(Error::exception(
+                "NOTCONNECTED",
+                span,
+                "NOTCONNECTED: access location is not connected",
+            ))
+        }
+    }
+
+    fn access_is_connected(&self, state: &AccessState) -> bool {
+        match &state.association {
+            Some(association) => {
+                let association = association.borrow();
+                association.associated
+                    && association.connection_token == Some(state.connection_token)
+            }
+            None => false,
+        }
+    }
+
+    fn set_access_position(&self, access: &Rc<RefCell<AccessState>>, position: i128) {
+        let (association, token) = {
+            let mut state = access.borrow_mut();
+            state.position = position;
+            (state.association.clone(), state.connection_token)
+        };
+        if let Some(association) = association {
+            let mut association = association.borrow_mut();
+            if association.connection_token == Some(token) {
+                association.position = position;
+            }
+        }
+    }
+
     fn access_state_cell(
         &self,
         cell: &VarCell,
@@ -2617,13 +3570,15 @@ impl<'a> Interpreter<'a> {
                 ))
             }
         };
-        state.ok_or_else(|| {
+        let state = state.ok_or_else(|| {
             Error::exception(
                 "NOTCONNECTED",
                 span,
                 "NOTCONNECTED: access location is not connected",
             )
-        })
+        })?;
+        self.ensure_access_connected(&state, span)?;
+        Ok(state)
     }
 
     fn access_state(&self, name: &str, span: Span) -> Result<Rc<RefCell<AccessState>>, Error> {
@@ -2661,13 +3616,15 @@ impl<'a> Interpreter<'a> {
                 ))
             }
         };
-        state.ok_or_else(|| {
+        let state = state.ok_or_else(|| {
             Error::exception(
                 "NOTCONNECTED",
                 span,
                 "NOTCONNECTED: access location is not connected",
             )
-        })
+        })?;
+        self.ensure_access_connected(&state, span)?;
+        Ok(state)
     }
 
     fn read_text_record(
@@ -2676,6 +3633,7 @@ impl<'a> Interpreter<'a> {
         index: Option<i128>,
         span: Span,
     ) -> Result<Option<String>, Error> {
+        self.ensure_access_connected(access, span)?;
         let (association, position, usage, out_of_file, indexed, index_range) = {
             let access = access.borrow();
             let Some(association) = access.association.clone() else {
@@ -2733,11 +3691,8 @@ impl<'a> Interpreter<'a> {
             access.borrow_mut().out_of_file = true;
             return Ok(None);
         };
-        {
-            let mut access = access.borrow_mut();
-            access.position = position + 1;
-            access.out_of_file = false;
-        }
+        access.borrow_mut().out_of_file = false;
+        self.set_access_position(access, position + 1);
         Ok(Some((*record).to_owned()))
     }
 
@@ -2748,6 +3703,7 @@ impl<'a> Interpreter<'a> {
         record: &str,
         span: Span,
     ) -> Result<(), Error> {
+        self.ensure_access_connected(access, span)?;
         let (association, position, usage, indexed, index_range) = {
             let access = access.borrow();
             let Some(association) = access.association.clone() else {
@@ -2792,8 +3748,17 @@ impl<'a> Interpreter<'a> {
         let path = association.borrow().path.clone();
         write_line_at(&path, position as usize, record)
             .map_err(|error| Error::exception("WRITEFAIL", span, format!("WRITEFAIL: {error}")))?;
-        access.borrow_mut().position = position + 1;
+        self.set_access_position(access, position + 1);
         Ok(())
+    }
+
+    fn peek_buffer_priority(&self, key: usize) -> Option<i128> {
+        let scheduler = self.scheduler.borrow();
+        let state = scheduler.buffers.get(&key)?;
+        if !state.messages.is_empty() {
+            return state.messages.iter().map(|message| message.priority).max();
+        }
+        state.senders.iter().map(|sender| sender.priority).max()
     }
 
     fn try_receive_case(
@@ -2801,139 +3766,78 @@ impl<'a> Interpreter<'a> {
         alternatives: &[ir::ReceiveAlternativeIr],
         span: Span,
     ) -> Result<Option<(String, Vec<Value>, usize)>, Error> {
-        for alternative in alternatives {
-            {
-                let mut scheduler = self.scheduler.borrow_mut();
-                if let Some(queue) = scheduler.signals.get_mut(&alternative.signal) {
-                    let mut selected: Option<usize> = None;
-                    for (index, message) in queue.iter().enumerate() {
-                        let eligible = (message.target.is_none()
-                            || message.target == Some(self.process_id))
-                            && message
-                                .allowed_process
-                                .as_ref()
-                                .is_none_or(|allowed| allowed == &self.process_name);
-                        if eligible
-                            && selected
-                                .map(|selected| message.priority > queue[selected].priority)
-                                .unwrap_or(true)
-                        {
-                            selected = Some(index);
-                        }
-                    }
-                    if let Some(index) = selected {
-                        let message = queue.remove(index).expect("signal message");
-                        return Ok(Some((
-                            alternative.signal.clone(),
-                            message.values,
-                            message.sender,
-                        )));
-                    }
+        let mut selected: Option<(usize, i128)> = None;
+        for (alternative_index, alternative) in alternatives.iter().enumerate() {
+            let signal_priority = {
+                let scheduler = self.scheduler.borrow();
+                scheduler
+                    .signals
+                    .get(&alternative.signal)
+                    .and_then(|queue| {
+                        queue
+                            .iter()
+                            .filter(|message| {
+                                (message.target.is_none()
+                                    || message.target == Some(self.process_id))
+                                    && message
+                                        .allowed_process
+                                        .as_ref()
+                                        .is_none_or(|allowed| allowed == &self.process_name)
+                            })
+                            .map(|message| message.priority)
+                            .max()
+                    })
+            };
+            let priority = signal_priority.or_else(|| {
+                self.buffer_location(&alternative.signal, span)
+                    .ok()
+                    .and_then(|(key, _, _)| self.peek_buffer_priority(key))
+            });
+            if let Some(priority) = priority {
+                if selected.map(|(_, best)| priority > best).unwrap_or(true) {
+                    selected = Some((alternative_index, priority));
                 }
             }
-            if let Ok((key, _, _)) = self.buffer_location(&alternative.signal, span) {
-                if let Some((values, sender)) = self.take_buffer_value(&alternative.signal, key) {
-                    return Ok(Some((alternative.signal.clone(), values, sender)));
+        }
+        let Some((alternative_index, _)) = selected else {
+            return Ok(None);
+        };
+        let alternative = &alternatives[alternative_index];
+        {
+            let mut scheduler = self.scheduler.borrow_mut();
+            if let Some(queue) = scheduler.signals.get_mut(&alternative.signal) {
+                let mut selected: Option<usize> = None;
+                for (index, message) in queue.iter().enumerate() {
+                    let eligible = (message.target.is_none()
+                        || message.target == Some(self.process_id))
+                        && message
+                            .allowed_process
+                            .as_ref()
+                            .is_none_or(|allowed| allowed == &self.process_name);
+                    if eligible
+                        && selected
+                            .map(|selected| message.priority > queue[selected].priority)
+                            .unwrap_or(true)
+                    {
+                        selected = Some(index);
+                    }
                 }
+                if let Some(index) = selected {
+                    let message = queue.remove(index).expect("signal message");
+                    return Ok(Some((
+                        alternative.signal.clone(),
+                        message.values,
+                        message.sender,
+                    )));
+                }
+            }
+        }
+        if let Ok((key, _, _)) = self.buffer_location(&alternative.signal, span) {
+            if let Some((values, sender)) = self.take_buffer_value(&alternative.signal, key) {
+                return Ok(Some((alternative.signal.clone(), values, sender)));
             }
         }
         Ok(None)
-    }
-
-    fn wait_main_receive(
-        &mut self,
-        alternatives: &[ir::ReceiveAlternativeIr],
-        span: Span,
-    ) -> Result<Option<(String, Vec<Value>, usize)>, Error> {
-        let deadline = self.deadline;
-        loop {
-            if let Some(received) = self.try_receive_case(alternatives, span)? {
-                return Ok(Some(received));
-            }
-            let now = Instant::now();
-            if deadline.is_some_and(|deadline| now >= deadline) {
-                return Ok(None);
-            }
-            expire_timed_waiters(&self.scheduler);
-            let next_deadline = next_timed_deadline(&self.scheduler)
-                .into_iter()
-                .chain(deadline)
-                .min();
-            if self.scheduler.borrow().ready.is_empty() {
-                if let Some(next_deadline) = next_deadline {
-                    let now = Instant::now();
-                    if next_deadline > now {
-                        std::thread::sleep(next_deadline - now);
-                    }
-                    continue;
-                }
-                return Err(Error::coded(
-                    "E0500",
-                    span,
-                    "deadlock: main process is receiving and no processes can send",
-                ));
-            }
-            pump_one_ready_process(&self.scheduler)?;
-        }
-    }
-
-    fn wait_main_event(
-        &mut self,
-        key: usize,
-        priority: i128,
-        deadline: Option<Instant>,
-        span: Span,
-    ) -> Result<ProcessInput, Error> {
-        {
-            let mut scheduler = self.scheduler.borrow_mut();
-            if scheduler.main_wait.is_some() {
-                return Err(Error::coded(
-                    "E0500",
-                    span,
-                    "main process is already waiting",
-                ));
-            }
-            scheduler.main_wait = Some(MainWait {
-                event: key,
-                priority,
-            });
-            scheduler.main_wake = None;
-        }
-        let result = (|| loop {
-            if let Some(wake) = self.scheduler.borrow_mut().main_wake.take() {
-                return Ok(wake);
-            }
-            let now = Instant::now();
-            if deadline.is_some_and(|deadline| now >= deadline) {
-                return Ok(ProcessInput::Timeout);
-            }
-            expire_timed_waiters(&self.scheduler);
-            let next_deadline = next_timed_deadline(&self.scheduler)
-                .into_iter()
-                .chain(deadline)
-                .min();
-            if self.scheduler.borrow().ready.is_empty() {
-                if let Some(next_deadline) = next_deadline {
-                    let now = Instant::now();
-                    if next_deadline > now {
-                        std::thread::sleep(next_deadline - now);
-                    }
-                    continue;
-                }
-                return Err(Error::coded(
-                    "E0500",
-                    span,
-                    "deadlock: main process is waiting and no processes can continue it",
-                ));
-            }
-            pump_one_ready_process(&self.scheduler)?;
-        })();
-        {
-            let mut scheduler = self.scheduler.borrow_mut();
-            scheduler.main_wait = None;
-            scheduler.main_wake = None;
-        }
-        result
     }
 
     fn destroy_scope_objects(&mut self, scope: &Scope<'_>) -> Result<(), Error> {
@@ -3764,6 +4668,7 @@ impl<'a> Interpreter<'a> {
         object_name: &str,
         proc_span: Span,
         args: Vec<CallArgument>,
+        priority: i128,
         span: Span,
         dispatch_task: bool,
     ) -> Result<Value, Error> {
@@ -3819,6 +4724,7 @@ impl<'a> Interpreter<'a> {
                 .push_back(TaskJob {
                     proc_span,
                     args: values,
+                    priority,
                 });
             if let Some(entry) = scheduler
                 .task_waiters
@@ -4438,9 +5344,7 @@ impl<'a> Interpreter<'a> {
             | Type::Access(_)
             | Type::PowerSet(_)
             | Type::DynamicArray { .. } => Some(8),
-            Type::Struct(id) => self
-                .struct_layout(self.modes.get(id).fields.iter().map(|field| field.ty))
-                .map(|(_, align)| align),
+            Type::Struct(id) => crate::modes::layout_type_align(Type::Struct(id), &self.modes),
             Type::Moreta(id) => self
                 .struct_layout(self.modes.get_moreta(id).components.iter().filter_map(
                     |component| match component {
@@ -4493,9 +5397,7 @@ impl<'a> Interpreter<'a> {
             Type::Access(_) => Some(48),
             Type::PowerSet(_) => Some(16),
             Type::DynamicArray { .. } => Some(24),
-            Type::Struct(id) => self
-                .struct_layout(self.modes.get(id).fields.iter().map(|field| field.ty))
-                .map(|(size, _)| size),
+            Type::Struct(id) => crate::modes::layout_type_size(Type::Struct(id), &self.modes),
             Type::Moreta(id) => self
                 .struct_layout(self.modes.get_moreta(id).components.iter().filter_map(
                     |component| match component {
@@ -4874,7 +5776,7 @@ impl<'a> Interpreter<'a> {
                     varying: false,
                     access: false,
                     range: None,
-                    access_wide: false,
+                    access_dynamic: false,
                     powerset: false,
                     reference: false,
                     row: false,
@@ -4902,6 +5804,45 @@ impl<'a> Interpreter<'a> {
             return Ok(Type::PowerSet(crate::types::PowerSetType { member }));
         }
         if mode.access && mode.arrays.is_empty() {
+            let record_ref = mode
+                .buffer_element
+                .as_deref()
+                .ok_or_else(|| Error::coded("E0400", mode.span, "ACCESS requires a record mode"))?;
+            let record_ty = self.resolve_mode(record_ref)?;
+            let record = crate::types::AccessRecord::from_type(record_ty).ok_or_else(|| {
+                Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "ACCESS record mode is not supported: {}",
+                        record_ty.describe()
+                    ),
+                )
+            })?;
+            if !record.is_line_string()
+                && !crate::modes::access_record_supported(record, &self.modes)
+            {
+                return Err(Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "ACCESS record mode contains unsupported fields: {}",
+                        record_ty.describe()
+                    ),
+                ));
+            }
+            if mode.access_dynamic
+                && !crate::modes::access_record_variable_length(record, &self.modes)
+            {
+                return Err(Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "DYNAMIC ACCESS record mode must be variable-length: {}",
+                        record_ty.describe()
+                    ),
+                ));
+            }
             return Ok(Type::Access(crate::types::AccessType {
                 indexed: mode.access_indexed,
                 index: mode
@@ -4910,7 +5851,9 @@ impl<'a> Interpreter<'a> {
                         low: bounds.low,
                         high: bounds.high,
                     }),
-                wide: mode.access_wide,
+                wide: record.wide(),
+                dynamic: mode.access_dynamic,
+                record,
             }));
         }
         if !mode.arrays.is_empty() {
@@ -4921,7 +5864,7 @@ impl<'a> Interpreter<'a> {
                 varying: mode.varying,
                 access: mode.access,
                 range: None,
-                access_wide: mode.access_wide,
+                access_dynamic: mode.access_dynamic,
                 powerset: mode.powerset,
                 reference: mode.element_reference,
                 row: mode.element_row,
@@ -5102,7 +6045,7 @@ impl<'a> Interpreter<'a> {
             .vars
             .insert(temp.clone(), Rc::clone(&cell));
         let call_args = args.into_iter().map(CallArgument::Value).collect();
-        let result = self.call_method(&temp, proc_span, call_args, span, false);
+        let result = self.call_method(&temp, proc_span, call_args, 0, span, false);
         let updated = self
             .locals
             .last_mut()
@@ -5624,9 +6567,15 @@ impl<'a> Interpreter<'a> {
                 path,
                 ..
             } => {
+                let root_ty = self
+                    .find_var_cell(root)
+                    .map(|cell| cell.borrow().ty)
+                    .ok_or_else(|| {
+                        Error::coded("E0505", span, format!("unknown variable `{root}`"))
+                    })?;
                 let value = self.read_var(root, span)?;
-                let value = if indices.is_empty() {
-                    value
+                let (value, base_ty) = if indices.is_empty() {
+                    (value, root_ty)
                 } else {
                     let array = array.ok_or_else(|| {
                         Error::coded("E0500", span, "internal: indexed field has no array mode")
@@ -5638,8 +6587,14 @@ impl<'a> Interpreter<'a> {
                         index_values.push(index);
                     }
                     let offset = array_offset(array, &index_values, span)?;
-                    read_array_at(value, offset, span)?
+                    let element_ty = match array {
+                        Type::Array(array) => array.element.ty(),
+                        Type::MultiArray(array) => array.element.ty(),
+                        _ => root_ty,
+                    };
+                    (read_array_at(value, offset, span)?, element_ty)
                 };
+                self.check_variant_path_present(&value, base_ty, path, span)?;
                 read_path(value, path, span)
             }
             ir::AssignTarget::Index {
@@ -5782,11 +6737,22 @@ impl<'a> Interpreter<'a> {
                     let cell = self.find_var_cell(root).ok_or_else(|| {
                         Error::coded("E0505", span, format!("unknown variable `{root}`"))
                     })?;
+                    let root_ty = cell.borrow().ty;
                     let mut var = cell.borrow_mut();
                     let target = match offset {
                         Some(offset) => array_at_mut(&mut var.value, offset, span)?,
                         None => &mut var.value,
                     };
+                    let base_ty = if offset.is_some() {
+                        match array {
+                            Some(Type::Array(array)) => array.element.ty(),
+                            Some(Type::MultiArray(array)) => array.element.ty(),
+                            _ => root_ty,
+                        }
+                    } else {
+                        root_ty
+                    };
+                    self.check_variant_path_present(&target.clone(), base_ty, path, span)?;
                     assign_path(target, path, value, span)
                 })();
                 if let Some(object) = object {
@@ -6042,6 +7008,7 @@ impl<'a> Interpreter<'a> {
             regions: self.regions.clone(),
             process_id: usize::MAX,
             process_name: String::new(),
+            is_task_process: false,
             region_depths: HashMap::new(),
             object_depths: HashMap::new(),
             deadline: None,
@@ -6103,6 +7070,7 @@ impl<'a> Interpreter<'a> {
         let mut child = Box::new(self.fork_for_process(self.active_module, self.active_scope_key));
         child.process_id = id;
         child.process_name = "task".to_owned();
+        child.is_task_process = true;
         let yielder = Rc::new(Cell::new(std::ptr::null()));
         let yielder_slot = Rc::clone(&yielder);
         let cell_slot = Rc::clone(&cell);
@@ -6110,7 +7078,7 @@ impl<'a> Interpreter<'a> {
         // borrowed program/check data leaves `run_checked`.
         let coroutine = unsafe {
             Coroutine::with_stack_unchecked(
-                DefaultStack::default(),
+                DefaultStack::new(8 * 1024 * 1024).expect("process coroutine stack"),
                 move |current: &Yielder<ProcessInput, ProcessYield>, input: ProcessInput| {
                     let _ = input;
                     yielder_slot.set(current as *const _);
@@ -6126,10 +7094,18 @@ impl<'a> Interpreter<'a> {
                         }
                         let job = {
                             let mut scheduler = child.scheduler.borrow_mut();
-                            scheduler
-                                .task_jobs
-                                .get_mut(&object_key)
-                                .and_then(|jobs| jobs.pop_front())
+                            scheduler.task_jobs.get_mut(&object_key).and_then(|jobs| {
+                                if jobs.is_empty() {
+                                    return None;
+                                }
+                                let mut best = 0usize;
+                                for index in 1..jobs.len() {
+                                    if jobs[index].priority > jobs[best].priority {
+                                        best = index;
+                                    }
+                                }
+                                jobs.remove(best)
+                            })
                         };
                         let Some(job) = job else {
                             let _ = cooperative_task_wait(object_key)?;
@@ -6156,12 +7132,14 @@ impl<'a> Interpreter<'a> {
                             &temp,
                             job.proc_span,
                             job.args.into_iter().map(CallArgument::Value).collect(),
+                            0,
                             span,
                             false,
                         );
                         child.release_object(object_key);
                         child.locals.pop();
                         result?;
+                        cooperative_yield();
                     }
                 },
             )
@@ -6214,7 +7192,7 @@ impl<'a> Interpreter<'a> {
         // before the borrowed program/check data leaves `run_checked`.
         let coroutine = unsafe {
             Coroutine::with_stack_unchecked(
-                DefaultStack::default(),
+                DefaultStack::new(8 * 1024 * 1024).expect("process coroutine stack"),
                 move |current: &Yielder<ProcessInput, ProcessYield>, input: ProcessInput| {
                     let _ = input;
                     yielder_slot.set(current as *const _);
@@ -6949,6 +7927,122 @@ fn write_line_at(path: &str, index: usize, record: &str) -> std::io::Result<()> 
     let mut text = lines.join("\n");
     text.push('\n');
     std::fs::write(path, text)
+}
+
+fn encode_hex_record(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_hex_record(line: &str, span: Span) -> Result<Vec<u8>, Error> {
+    let bytes = line.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return Err(Error::exception(
+            "READFAIL",
+            span,
+            "READFAIL: malformed binary record",
+        ));
+    }
+    let nibble = |byte: u8| -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for pair in pairs {
+        let high = nibble(pair[0]).ok_or_else(|| {
+            Error::exception("READFAIL", span, "READFAIL: malformed binary record")
+        })?;
+        let low = nibble(pair[1]).ok_or_else(|| {
+            Error::exception("READFAIL", span, "READFAIL: malformed binary record")
+        })?;
+        out.push((high << 4) | low);
+    }
+    Ok(out)
+}
+
+fn truncate_lines(path: &str, keep: usize) -> std::io::Result<()> {
+    let contents = std::fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<&str> = contents.lines().collect();
+    if lines.len() <= keep {
+        return Ok(());
+    }
+    let mut text = lines[..keep].join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    std::fs::write(path, text)
+}
+
+fn apply_association_modify(
+    state: &Rc<RefCell<AssociationState>>,
+    value: Value,
+    span: Span,
+) -> Result<(), Error> {
+    let modify_fail = || {
+        Error::exception(
+            "MODIFYFAIL",
+            span,
+            "MODIFYFAIL: association properties cannot be modified",
+        )
+    };
+    let mut state = state.borrow_mut();
+    match value {
+        Value::Set(usage) => match usage {
+            USAGE_READONLY => {
+                state.readable = true;
+                state.writeable = false;
+            }
+            USAGE_WRITEONLY => {
+                state.readable = false;
+                state.writeable = true;
+            }
+            USAGE_READWRITE => {
+                state.readable = true;
+                state.writeable = true;
+            }
+            _ => return Err(modify_fail()),
+        },
+        Value::String(command) => {
+            let trimmed = command.trim();
+            let upper = trimmed.to_ascii_uppercase();
+            let (name, value) = if let Some((name, setting)) = upper.split_once('=') {
+                let setting = match setting.trim() {
+                    "TRUE" => true,
+                    "FALSE" => false,
+                    _ => return Err(modify_fail()),
+                };
+                (name.trim(), setting)
+            } else if let Some(name) = upper.strip_prefix("NOT ") {
+                (name.trim(), false)
+            } else {
+                (upper.as_str(), true)
+            };
+            match name {
+                "READABLE" | "READONLY" => state.readable = value,
+                "WRITEABLE" | "WRITEONLY" => state.writeable = value,
+                "READWRITE" => {
+                    state.readable = value;
+                    state.writeable = value;
+                }
+                "INDEXABLE" => state.indexable = value,
+                "SEQUENCIBLE" => state.sequencible = value,
+                "VARIABLE" => state.variable = value,
+                _ => return Err(modify_fail()),
+            }
+        }
+        _ => return Err(modify_fail()),
+    }
+    Ok(())
 }
 
 fn textfail(span: Span, message: &str) -> Error {

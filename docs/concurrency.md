@@ -12,6 +12,11 @@ executes these constructs. The LLVM concurrency plan is in
 - `START` as both an action and an expression returning an `INSTANCE`.
 - `STOP`, `THIS`, and `INSTANCE` values.
 - Cooperative round-robin scheduling, yielding at action boundaries.
+- FIFO fair ready queues in interpreter and LLVM runtime; task workers yield
+  between queued jobs.
+- Priority ordering for event wake-ups, buffer messages/delayed senders,
+  pending signals across `RECEIVE CASE` alternatives, and task component calls
+  (`obj.Proc(...) PRIORITY expr`); FIFO among equal priorities.
 - Shared module-level locations across process activations.
 - Shared reference-allocation storage, so references and allocated objects created in one
   process remain valid in another.
@@ -55,16 +60,17 @@ asserts end-to-end delivery invariants.
 
 ## Current limitations
 
-- The main module body pumps one ready process at action boundaries, so spawned
-  processes interleave with main-process actions.
+- The main module body runs as a scheduler coroutine alongside spawned
+  processes, yielding at action boundaries and blocking through the same
+  wait/receive/timer paths as ordinary processes.
 - Every `DO`/`DO FOR`/`DO FOR EVER` iteration yields once, so single-statement process
   loops remain cooperative.
 - `Z200C_MAX_PROCESS_STEPS=N` stops the scheduler after roughly N process resumes. It is
   intended for bounded validation of otherwise infinite concurrency examples.
   Set `Z200C_STEP_REPORT=1` to print the step count and remaining scheduler state
   to stderr when the bound is reached.
-- Main-process `DELAY`/timed `DELAY` and `RECEIVE CASE` block by pumping the scheduler
-  until a continuation, signal, buffer message, or timeout wakes the main process.
+- Main-process `DELAY`/timed `DELAY`, `DELAY CASE`, and `RECEIVE CASE` suspend the
+  main coroutine through the cooperative scheduler until woken.
 - Cooperative `DELAY` inside region-mode procedures commits the method-local object
   state, releases its region/object locks, waits, then reacquires the locks and reloads
   the object state. Component event identities are keyed by module, object name, and
@@ -73,8 +79,8 @@ asserts end-to-end delivery invariants.
   destructors run, task workers are stopped, and remaining scheduler state is cleared.
   Pending region/object/buffer waits are reported as deadlock, with counts of
   blocked processes and blocked receivers in the diagnostic.
-- Main-process `STOP` termination is implemented; running the main module body as
-  a coroutine remains deferred.
+- Main-process `STOP` termination immediately abandons queued processes and skips
+  remaining module bodies.
 - Timeouts are enforced at blocking points (`DELAY`, `RECEIVE`, buffer waits), not
   during arbitrary long-running computation.
 - Region-call timeout supervision is implemented for region/task lock waits in
@@ -84,10 +90,35 @@ asserts end-to-end delivery invariants.
 - Buffer grant encoding supports referable element modes, including structure modes.
 - Signal `TO process-name` matching uses the process definition name; process
   instance values do not carry separate dynamic names.
-- Scheduler fairness is simple round-robin; no priority scheduling guarantees.
+- Scheduler fairness is a deterministic FIFO round-robin guarantee: runnable
+  processes are never starved, and task workers yield between jobs. Scheduling
+  remains cooperative (preemption at action boundaries), not OS-thread
+  parallel execution.
 - Process definitions outside the module declaration list are not supported.
 - Generic process and region templates are supported; template instances expand before
   semantic analysis.
+## Scheduler guarantees
+
+- **Ready queue fairness**: the ready queue is FIFO round-robin in both the
+  interpreter and LLVM runtime. A process yielding at an action boundary is
+  placed at the tail; newly started/woken processes are appended at the tail.
+  Task workers yield after each queued job.
+- **Event priorities**: `CONTINUE` wakes the highest-priority waiter on the
+  event, FIFO among equal priorities.
+- **Signal priorities**: pending signals are ordered highest priority first,
+  FIFO among ties. `RECEIVE CASE` selects the highest-priority eligible pending
+  signal across its alternatives.
+- **Buffer priorities**: stored values and delayed senders are selected highest
+  priority first, FIFO among ties. Receiving a stored value re-activates the
+  highest-priority delayed sender when space becomes available.
+- **Task call priorities**: `obj.Proc(...) PRIORITY expr` is accepted only for
+  task-mode component calls, requires an integer expression, and is rejected at
+  runtime if negative. The task worker selects queued jobs highest priority
+  first, FIFO among ties.
+- **Region/object locks**: waiters are released FIFO in the cooperative model.
+- Priorities are non-negative integers; adding priority to a non-task method
+  call is a static error.
+
 ## Scheduler stress testing
 
 `Z200C_YIELD_INTERVAL=n` changes the cooperative yield cadence for testing. The default

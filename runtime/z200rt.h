@@ -106,7 +106,14 @@ typedef struct {
     const char *path;
     int associated;
     int existing;
+    int readable;
+    int writeable;
     int indexable;
+    int sequencible;
+    int variable;
+    int connection_token;
+    int next_token;
+    int64_t position;
 } ZAssociation;
 
 typedef struct {
@@ -116,6 +123,7 @@ typedef struct {
     int indexed;
     int64_t position;
     int out_of_file;
+    int connection_token;
     ZAssociation *association;
 } ZAccess;
 
@@ -270,6 +278,13 @@ typedef struct ZTask ZTask;
 
 ZTask *z_task_for(void *object);
 void z_task_enqueue(ZTask *task, void (*entry)(void *), const void *env, int64_t env_size);
+void z_task_enqueue_priority(
+    ZTask *task,
+    void (*entry)(void *),
+    const void *env,
+    int64_t env_size,
+    int64_t priority
+);
 void z_task_stop(void *object);
 void z_task_shutdown_all(void);
 
@@ -351,6 +366,8 @@ void z_delete_association(ZAssociation *association);
 void z_dissociate(ZAssociation *association);
 ZAssociation *z_get_association(ZAccess *access);
 int z_association_is_associated(const ZAssociation *association);
+void z_modify_association_usage(ZAssociation *association, int64_t usage);
+void z_modify_association_chars(ZAssociation *association, const char *command);
 int64_t z_access_usage(const ZAccess *access);
 int z_access_out_of_file(const ZAccess *access);
 int z_association_attribute(const ZAssociation *association, int attribute);
@@ -364,6 +381,18 @@ void z_connect_access(
     int64_t index,
     int64_t low,
     int64_t high
+);
+void z_connect_access_ex(
+    ZAccess *access,
+    ZAssociation *association,
+    int usage,
+    int where,
+    int indexed,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    int explicit_usage
 );
 void z_disconnect_access(ZAccess *access);
 const char *z_read_record(
@@ -381,6 +410,77 @@ void z_write_record(
     int64_t low,
     int64_t high
 );
+int z_read_record_hex(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    void *out,
+    int64_t size
+);
+void z_write_record_hex(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const void *record,
+    int64_t size,
+    int64_t low,
+    int64_t high
+);
+typedef struct ZRecordBuffer {
+    unsigned char *data;
+    int64_t len;
+    int64_t cap;
+} ZRecordBuffer;
+typedef struct ZRecordReader {
+    const unsigned char *data;
+    int64_t len;
+    int64_t pos;
+} ZRecordReader;
+void z_record_buffer_init(ZRecordBuffer *buffer);
+void z_record_buffer_free(ZRecordBuffer *buffer);
+void z_record_buffer_u8(ZRecordBuffer *buffer, int value);
+void z_record_buffer_i32(ZRecordBuffer *buffer, int32_t value);
+void z_record_buffer_i64(ZRecordBuffer *buffer, int64_t value);
+void z_record_buffer_f64(ZRecordBuffer *buffer, double value);
+void z_record_buffer_string(ZRecordBuffer *buffer, const char *value);
+void z_record_buffer_powerset(ZRecordBuffer *buffer, const ZPowerSet *value);
+void z_record_buffer_ptr(ZRecordBuffer *buffer, const void *value);
+void z_record_reader_init(ZRecordReader *reader, const void *data, int64_t len);
+int z_record_reader_u8(ZRecordReader *reader);
+int32_t z_record_reader_i32(ZRecordReader *reader);
+int64_t z_record_reader_i64(ZRecordReader *reader);
+double z_record_reader_f64(ZRecordReader *reader);
+void z_record_reader_string(ZRecordReader *reader, const char **target);
+void z_record_reader_powerset(ZRecordReader *reader, void *target);
+const void *z_record_reader_ptr(ZRecordReader *reader);
+void *z_read_record_bytes(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    int64_t *out_len
+);
+void z_write_record_bytes(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const void *record,
+    int64_t len,
+    int64_t low,
+    int64_t high
+);
+void z_write_record_buffer(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const ZRecordBuffer *buffer,
+    int64_t low,
+    int64_t high
+);
+void z_record_bytes_release(void *bytes);
 const char *z_text_view(const ZText *text);
 const char **z_text_get_record(ZText *text);
 void z_text_set_record(ZText *text, const char **record);
@@ -399,6 +499,18 @@ void z_connect_text(
     int64_t index,
     int64_t low,
     int64_t high
+);
+void z_connect_text_ex(
+    ZText *text,
+    ZAssociation *association,
+    int usage,
+    int where,
+    int indexed,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    int explicit_usage
 );
 void z_disconnect_text(ZText *text);
 int z_text_begin_read(
@@ -569,6 +681,7 @@ void z_runtime_shutdown(void);
 void z_runtime_terminate(void);
 int z_runtime_terminated_flag(void);
 void z_runtime_pump(void);
+void z_run_main_body(void (*entry)(void *));
 void z_runtime_pump_one(void);
 int64_t z_runtime_now(void);
 ZProcess *z_process_start(void (*entry)(void *), const void *env, int64_t env_size);
@@ -591,6 +704,7 @@ void z_buffer_send(ZBuffer *buffer, const int64_t *values, int64_t count, int64_
 int32_t z_receive_mixed(const ZReceiveEntry *entries, int64_t count, int64_t *values, int64_t max_values, int32_t block);
 ZProcess *z_last_sender(void);
 ZProcess *z_process_current(void);
+ZProcess *z_this_process(void);
 ZLock *z_region_lock(void *object);
 void z_lock_enter(ZLock *lock);
 void z_lock_leave(ZLock *lock);

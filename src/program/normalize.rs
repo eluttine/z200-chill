@@ -82,29 +82,82 @@ fn merge_moreta_specs(module: &mut Module) -> Result<(), Error> {
             Declaration::Mode(mode_def) => mode_def,
             _ => unreachable!(),
         };
-        let body_declarations = match body_mode.body {
-            crate::ast::ModeDefinitionBody::Moreta { declarations, .. } => declarations,
+        let (body_declarations, body_abstract, body_final, body_assignable) = match body_mode.body {
+            crate::ast::ModeDefinitionBody::Moreta {
+                declarations,
+                abstract_attr,
+                final_attr,
+                assignable,
+                ..
+            } => (declarations, abstract_attr, final_attr, assignable),
             _ => unreachable!(),
         };
-        let (spec_declarations, spec_bases, spec_invariant) = match spec_mode.body {
+        let (
+            spec_declarations,
+            spec_bases,
+            spec_invariant,
+            spec_abstract,
+            spec_final,
+            spec_assignable,
+        ) = match spec_mode.body {
             crate::ast::ModeDefinitionBody::Moreta {
                 declarations,
                 bases,
                 invariant,
+                abstract_attr,
+                final_attr,
+                assignable,
                 ..
-            } => (declarations, bases, invariant),
+            } => (
+                declarations,
+                bases,
+                invariant,
+                abstract_attr,
+                final_attr,
+                assignable,
+            ),
             _ => unreachable!(),
         };
-        let body_proc_names: HashSet<String> = body_declarations
+        if spec_abstract != body_abstract
+            || spec_final != body_final
+            || spec_assignable != body_assignable
+        {
+            return Err(Error::new(
+                spec_mode.span,
+                format!(
+                    "module mode specification and body `{name}` must have the same ABSTRACT/FINAL/ASSIGNABLE attributes"
+                ),
+            ));
+        }
+        let body_procs: HashMap<&str, &crate::ast::ProcDef> = body_declarations
             .iter()
             .filter_map(|declaration| match declaration {
-                Declaration::Proc(proc_def) => Some(proc_def.name.clone()),
+                Declaration::Proc(proc_def) => Some((proc_def.name.as_str(), proc_def)),
                 _ => None,
             })
             .collect();
         for declaration in &spec_declarations {
             if let Declaration::ProcSignature(signature) = declaration {
-                if !body_proc_names.contains(&signature.name) {
+                if let Some(proc_def) = body_procs.get(signature.name.as_str()) {
+                    if signature.incomplete {
+                        return Err(Error::new(
+                            signature.span,
+                            format!(
+                                "incomplete procedure component `{}` must not have a body definition",
+                                signature.name
+                            ),
+                        ));
+                    }
+                    if !proc_signature_matches_definition(signature, proc_def) {
+                        return Err(Error::new(
+                            proc_def.span,
+                            format!(
+                                "procedure component `{}` in module mode body `{name}` does not match its specification",
+                                signature.name
+                            ),
+                        ));
+                    }
+                } else if !signature.incomplete {
                     return Err(Error::new(
                         signature.span,
                         format!(
@@ -172,12 +225,64 @@ fn merge_moreta_specs(module: &mut Module) -> Result<(), Error> {
     Ok(())
 }
 
+fn ast_mode_ref_matches(left: &ModeRef, right: &ModeRef) -> bool {
+    left.name == right.name
+        && left.arrays == right.arrays
+        && left.string_length == right.string_length
+        && left.varying == right.varying
+        && left.access == right.access
+        && left.powerset == right.powerset
+        && left.reference == right.reference
+        && left.row == right.row
+        && left.element_reference == right.element_reference
+        && left.element_row == right.element_row
+        && left.access_indexed == right.access_indexed
+        && left.access_index == right.access_index
+        && left.range == right.range
+        && left.access_dynamic == right.access_dynamic
+        && match (&left.buffer_element, &right.buffer_element) {
+            (Some(left), Some(right)) => ast_mode_ref_matches(left, right),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+fn ast_result_matches(left: &Option<ModeRef>, right: &Option<ModeRef>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => ast_mode_ref_matches(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn proc_signature_matches_definition(
+    signature: &crate::ast::ProcSignature,
+    proc_def: &crate::ast::ProcDef,
+) -> bool {
+    signature.params.len() == proc_def.params.len()
+        && signature
+            .params
+            .iter()
+            .zip(&proc_def.params)
+            .all(|(left, right)| {
+                ast_mode_ref_matches(&left.mode, &right.mode) && left.passing == right.passing
+            })
+        && ast_result_matches(&signature.result, &proc_def.result)
+        && signature.exceptions == proc_def.exceptions
+        && signature.constructor == proc_def.constructor
+        && signature.destructor == proc_def.destructor
+        && signature.reimplement == proc_def.reimplement
+        && signature.final_proc == proc_def.final_proc
+        && !proc_def.incomplete
+}
+
 fn declaration_name(declaration: &Declaration) -> Option<String> {
     match declaration {
         Declaration::Synonym(defs) => defs.first().map(|def| def.name.clone()),
         Declaration::Var(vars) => vars.first().map(|var| var.name.clone()),
         Declaration::Proc(proc_def) => Some(proc_def.name.clone()),
         Declaration::ProcSignature(signature) => Some(signature.name.clone()),
+        Declaration::Mode(mode_def) => Some(mode_def.name.clone()),
         _ => None,
     }
 }
@@ -309,6 +414,25 @@ fn substitute_mode_definition_body(
         ModeDefinitionBody::Struct(fields) => {
             for field in fields {
                 substitute_mode(&mut field.mode, substitutions)?;
+            }
+        }
+        ModeDefinitionBody::VariantStruct(items) => {
+            for item in items {
+                match item {
+                    crate::ast::StructItem::Fixed(field) => {
+                        substitute_mode(&mut field.mode, substitutions)?;
+                    }
+                    crate::ast::StructItem::Variant(variant) => {
+                        for alternative in &mut variant.alternatives {
+                            for field in &mut alternative.fields {
+                                substitute_mode(&mut field.mode, substitutions)?;
+                            }
+                        }
+                        for field in &mut variant.else_fields {
+                            substitute_mode(&mut field.mode, substitutions)?;
+                        }
+                    }
+                }
             }
         }
         ModeDefinitionBody::Set(_) => {}
@@ -691,6 +815,7 @@ fn substitute_expr_syns(
                 .iter()
                 .map(|element| crate::ast::ArrayTupleElement {
                     labels: element.labels.clone(),
+                    fields: element.fields.clone(),
                     value: substitute_expr_syns(&element.value, syns, procs),
                     range_end: element
                         .range_end
@@ -718,6 +843,7 @@ fn substitute_expr_syns(
             base,
             method,
             args,
+            priority,
             span,
         } => Expr::MethodCall {
             base: Box::new(substitute_expr_syns(base, syns, procs)),
@@ -726,6 +852,9 @@ fn substitute_expr_syns(
                 .iter()
                 .map(|arg| substitute_expr_syns(arg, syns, procs))
                 .collect(),
+            priority: priority
+                .as_ref()
+                .map(|expr| Box::new(substitute_expr_syns(expr, syns, procs))),
             span: *span,
         },
         _ => expr.clone(),
@@ -938,6 +1067,7 @@ fn substitute_mode(
     mode.powerset = actual.powerset || mode.powerset;
     mode.access_indexed = actual.access_indexed || mode.access_indexed;
     mode.access_index = actual.access_index.or(mode.access_index);
+    mode.access_dynamic = actual.access_dynamic || mode.access_dynamic;
     Ok(())
 }
 
@@ -1039,6 +1169,25 @@ fn substitute_declaration_modes(
                 crate::ast::ModeDefinitionBody::Struct(fields) => {
                     for field in fields {
                         substitute_mode(&mut field.mode, substitutions)?;
+                    }
+                }
+                crate::ast::ModeDefinitionBody::VariantStruct(items) => {
+                    for item in items {
+                        match item {
+                            crate::ast::StructItem::Fixed(field) => {
+                                substitute_mode(&mut field.mode, substitutions)?;
+                            }
+                            crate::ast::StructItem::Variant(variant) => {
+                                for alternative in &mut variant.alternatives {
+                                    for field in &mut alternative.fields {
+                                        substitute_mode(&mut field.mode, substitutions)?;
+                                    }
+                                }
+                                for field in &mut variant.else_fields {
+                                    substitute_mode(&mut field.mode, substitutions)?;
+                                }
+                            }
+                        }
                     }
                 }
                 crate::ast::ModeDefinitionBody::Alias(mode) => {

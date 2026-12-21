@@ -1,64 +1,67 @@
 # Moreta visibility and interface design
 
-Status: **1.0 scope decision**.
+Status: **updated for 1.17**.
 
-`z200c` implements a deliberately narrow moreta visibility model. This note defines
-what 1.0 will freeze, what remains unsupported, and how future extension should
-proceed.
+`z200c` implements the public/internal/private moreta component visibility model
+and the interface validation rules described here.
 
-## Current model
+## Implemented model
 
-- Components granted by a module-mode spec are public.
+- Components granted by a module-mode spec are public; a body-only component is
+  private even if its name appears in a body `GRANT`.
 - Spec components not granted are internal.
 - Components present only in the body are private.
 - External access requires a public component.
 - The defining module can access public, internal, and private components.
-- Inheritance copies components with their visibility.
-- Internal base components are accessible to derived bodies.
-- Private base components are stored but not name-visible in derived bodies.
-- `IMPLEMENTS` requires a public component with a matching mode/signature.
-- Interface mode components are matched by leaf name and structural equivalence.
-- Inherited interface components participate in `IMPLEMENTS` matching.
+- Inheritance copies components with their visibility. Internal base components are
+  accessible in derived bodies (including across modules), while private base
+  components and qualified aliases remain hidden in derived bodies.
+- Private inherited fields, methods, and mode components are rejected in derived
+  bodies; private base methods cannot be reached through `SELF` or base-mode calls.
+- Base-mode calls (`Base!Proc(...)`) check component visibility in the current mode.
+- `IMPLEMENTS` requires public components with matching signatures or structurally
+  equivalent mode components. Inherited interface components participate in the
+  match, and interface implementation relations participate in successor/base
+  visibility paths.
+- Procedure component matching checks parameter modes and passing attributes, result
+  modes, exception lists, and component attributes; structural mode-equivalence
+  matching covers structures, arrays, multidimensional arrays, sets, references, and
+  rows.
+- Interface procedure components must be `INCOMPLETE` and must not be
+  `REIMPLEMENT`; an interface cannot use `IMPLEMENTS`.
+- A mode with incomplete components must be `ABSTRACT`; `FINAL` modes cannot contain
+  incomplete components, and a mode cannot be both `ABSTRACT` and `ASSIGNABLE`.
+- `REIMPLEMENT` procedures must be public, cannot be constructors/destructors, and
+  require a matching public procedure component in an immediate base mode; they
+  cannot reimplement a `FINAL` base procedure.
+- `FINAL` procedure components cannot be private and cannot be overridden or
+  reimplemented in derived modes.
+- Procedure components with `PRE`/`POST` assertions must be public.
+- Grant files preserve component visibility (`public`/`internal`/`private`) and
+  procedure component flags (`INCOMPLETE`, `REIMPLEMENT`, `FINAL`, assertions) using
+  backward-compatible optional fields within schema 1.
 
-## 1.0 decision
+## Remaining limits
 
-Freeze the current public/internal/private model for 1.0.
-
-1.0 does **not** claim complete Z.200 moreta visibility. In particular:
-
-- no additional visibility classes beyond public/internal/private;
-- no deeper inherited-visibility remapping;
-- no full interface refinement rules beyond exact component/signature matching and
-  structural mode-component matching;
-- no dynamic dispatch rules beyond the documented static dispatch model;
-- no cross-package visibility rules beyond the documented grant/interface subset.
-
-These are explicit non-goals, not bugs.
-
-## Rationale
-
-The current model is simple, testable, and matches the implemented language subset.
-Expanding moreta visibility without a complete design would risk breaking the
-declarative grant model and the LLVM/C backend split. The project should preserve a
-clear conformance boundary instead of approximating Z.200 visibility rules.
+- Dynamic dispatch remains static by the object's declared module mode.
+- Full cross-package inheritance metadata (`BASED_ON` bases, abstract/final/
+  assignable flags) is not serialized in grant schema 1; component visibility and
+  interface procedure flags are preserved.
+- External interfaces keep the documented grant/interface subset rather than the
+  full Z.200 visibility graph.
 
 ## Verification
 
-Current coverage includes:
+Coverage includes:
 
-- spec/body public interface matching,
-- private/interface component rejection fixtures,
-- inherited private component behaviour,
-- interface inheritance and multiple interface bases,
-- structurally equivalent mode components,
-- incompatible mode-component rejection.
+- spec/body public/internal/private matching and body-only private components,
+- inherited internal visibility across modules and private field/method/mode hiding,
+- interface inheritance, multiple interface bases, and structural mode equivalence,
+- interface `INCOMPLETE` requirements and `REIMPLEMENT` rejection,
+- abstract/incomplete/final/assignable consistency,
+- final-procedure reimplementation and visibility rejection,
+- reimplementation base matching and base-mode call visibility,
+- grant round-trips preserving component visibility and procedure flags.
 
-## Future extension
-
-If deeper moreta visibility is implemented later:
-
-- it must be designed as a separate visibility phase,
-- it must specify external grant-file effects,
-- it must keep interpreter and LLVM behaviour aligned,
-- it must add positive and negative fixtures for each rule,
-- it must not change existing programs silently.
+Interpreter and LLVM behaviour remains aligned because these rules are enforced in
+the shared frontend/mode phase; both backends consume the resolved component layout.

@@ -62,10 +62,11 @@ Explicitly **deferred**:
 
 - running the main module body as a coroutine (main-process `STOP` termination is
   implemented in both the interpreter and LLVM backend);
-- scheduler fairness/priority guarantees (region/task lock-wait timeouts are now
-  supervised by both the interpreter and LLVM backend);
-- complete moreta visibility rules and deeper interface inheritance beyond exact
-  public-component/signature matching;
+- preemptive/OS-thread scheduling (the cooperative scheduler provides FIFO
+  round-robin fairness and priority guarantees for events, signals, buffers,
+  and task calls; region/task lock-wait timeouts are supervised);
+- full cross-package `BASED_ON`/abstract/final metadata beyond the grant schema 1
+  component/interface subset;
 - full association/access attribute modification and arbitrary file models;
 - nested `REF`/`ROW` modes and arrays of buffers.
 
@@ -112,6 +113,15 @@ Implemented in `z200c`:
   `EXCEPTIONS` lists enforced and matched between spec and body signatures;
 - source-map diagnostics with stable codes, multi-error checker reporting, a parser
   nesting limit, and fixture-based parser/sema/run tests;
+- runtime-parameterized array and string mode arguments in `SIZE`, `UPPER`,
+  `LOWER`, and `LENGTH`, such as `Vec(n)` and `Str(n)` for named array/string
+  origin modes, including unbounded `CHARS`/`WCHARS`/`BOOLS` origins with
+  non-negative runtime bound checks (`RANGEFAIL`);
+- tagged and tag-less variant structure modes
+  (`STRUCT(... CASE ... OF ... ESAC)`) with worst-case layout, parameterized
+  `SIZE(Variant(...))` mode arguments, and runtime tag-checked variant field
+  access/assignment for tagged variants, including `TAGFAIL` on unmatched
+  alternatives or inactive fields;
 - floating-point `FLOAT`, literals, arithmetic/comparisons, and `%F` output;
 - arrays of structures, array slices, multidimensional arrays, array literals, and
   labelled array tuples;
@@ -138,14 +148,12 @@ Implemented in `z200c`:
 
 Not implemented yet (rejected or deferred with a diagnostic):
 
-- running the main module body as a coroutine and priority/fairness scheduling
-  guarantees;
-- deeper interface/`IMPLEMENTS` rules beyond exact public-component matching and full
-  moreta visibility rules;
+- cross-package `BASED_ON`/abstract/final metadata beyond the grant schema 1
+  component/interface subset;
 - complete association/access attribute modification and arbitrary file models;
 - nested `REF`/`ROW` modes and arrays of buffers;
-- deeper moreta visibility/interface rules beyond exact public-component matching
-  and complete association/file models.
+- dynamic dispatch rules beyond the static moreta dispatch subset and complete
+  association/file models.
 
 The interpreter is the semantic reference. The C backend provides the portable
 sequential native subset; the LLVM backend provides the broad native backend,
@@ -291,6 +299,14 @@ mode.
   `(*)`, must cover every index exactly once, and must stay within the target bounds.
   Tuple values must be assignable to the element mode. This works for assignment,
   `INIT :=`, procedure arguments, `RETURN`, `RESULT`, and array equality.
+- Structure tuples are accepted where a structure mode is known, in unlabelled
+  positional form `[v1, v2]` and labelled field form `[.a: v1, .b: v2]` (or
+  grouped equivalent fields such as `.a, .b: v`). Fixed structures require every
+  field exactly once. Tagged variant tuples use discrete literal tag values and
+  specify exactly the fixed fields plus the active variant fields; unlabelled
+  and labelled forms are both supported, with tag-checked runtime field access.
+  Tag-less variant tuples must be labelled and select exactly one alternative
+  (or `ELSE` fields) for each `CASE` field.
 - Slices are available as values and as assignment targets:
   `a(lower:upper)` and `a(first UP size)`. The slice keeps the original array's lower
   bound; its upper bound is the lower bound plus the slice length minus one.
@@ -585,7 +601,15 @@ characters. Bare `CHARS` remains an unbounded varying string mode.
   `CHARS` modes. Narrow and wide strings are distinct modes and are not implicitly
   assignable to one another.
 - `ACCESS`/association record paths support narrow `CHARS` and wide `WCHARS`
-  line-record modes; other record modes remain unimplemented.
+  line-record modes plus generalized scalar/range, `FLOAT`, `BOOL`,
+  `CHAR`/`WCHAR`, `BOOLS`, set/powerset, reference/row (referent value plus
+  presence tag), `PTR` (NULL only), assignable module-mode (variable component),
+  fixed-structure (including string/bit-string fields), and fixed
+  array/multidimensional-array record modes (including arrays of strings, bit
+  strings, structures, references, and powersets). Variant-structure,
+  abstract/non-assignable moreta, non-null `PTR`, and non-value record fields
+  remain unsupported. `ACCESS ... DYNAMIC` is accepted for variable-length
+  record modes and rejected for fixed record modes.
 - `TEXT(n)` and `WTEXT(n)` are text location modes. Their text record is represented
   as a varying `CHARS(n)` / `WCHARS(n)` value, initialized to the empty string.
 - `TEXT(n)`/`WTEXT(n)` accept the optional index-mode and `DYNAMIC` surface syntax.
@@ -648,17 +672,19 @@ characters. Bare `CHARS` remains an unbounded varying string mode.
 
 ### 5.8 Associations and access modes (simplified)
 
-`ASSOCIATION` is an opaque association-mode location. `ACCESS CHARS` and
-`ACCESS WCHARS` are access-mode locations for narrow/wide character-string line
-records. The current
-implementation is an intentional simplification of Z.200 file handling:
+`ASSOCIATION` is an opaque association-mode location. `ACCESS` modes support
+narrow/wide character-string line records as well as generalized scalar,
+string/bit-string, set/powerset, reference/row, module-mode,
+fixed-structure, and array record modes (including explicit `DYNAMIC` for
+variable-length records). The current implementation is a documented
+line-oriented file model:
 
 - `ASSOCIATE(association, "path")` attaches an implementation-defined host-file path.
 - `ISASSOCIATED(association)` reports whether an association is present.
 - `EXISTING`, `READABLE`, `WRITEABLE`, `INDEXABLE`, `SEQUENCIBLE`, and `VARIABLE`
-  report association attributes. In the current text-file model, readable/writeable
-  follow host-file read/write access, sequencible is always true, and
-  indexable/variable are false.
+  report explicit association attributes. `READABLE`/`WRITEABLE` follow host-file
+  access and can be updated by `MODIFY`; the line-record model is indexable,
+  sequencible, and variable by default.
 - `DISSOCIATE(association)` clears the association.
 - `CREATE(association)` creates/truncates the associated file.
 - `DELETE(association)` removes the associated file.
@@ -667,28 +693,48 @@ implementation is an intentional simplification of Z.200 file handling:
   `WHERE = SET(FIRST, SAME, LAST)`.
 - `CONNECT(transfer, association [, usage [, where [, index]]])` connects an `ACCESS`
   location or the access sub-location of a `TEXT`/`WTEXT` location; the association
-  must have an existing file. Text connections are sequential. The shorthand
-  `CONNECT(access, association, index)` remains available for indexed access. `FIRST` positions before the first record, `SAME` keeps the current
-  position, and `LAST` positions after the last record. Indexed positions are offset by
-  the access index mode's lower bound.
+  must have an existing file and compatible readable/writeable/indexable/sequencible
+  attributes. Explicit sequential `READWRITE` is rejected with `CONNECTFAIL`.
+  Connecting a new access location implicitly disconnects any previous access
+  location on the same association. Sequential `WRITEONLY` connections truncate the
+  file at the connection point. Text connections are sequential. The shorthand
+  `CONNECT(access, association, index)` remains available for indexed access.
+  `FIRST` positions before the first record, `SAME` keeps the current position, and
+  `LAST` positions after the last record. Indexed positions are offset by the access
+  index mode's lower bound.
 - `GETUSAGE(transfer)` returns the connection's `USAGE` value.
 - `OUTOFFILE(transfer)` reports whether the last read attempted a record outside the file.
 - `GETASSOCIATION(transfer)` returns a reference to the connected association location,
   or `NULL` when the transfer location is not connected.
 - `DISCONNECT(transfer)` clears the connection.
-- `WRITERECORD(access, text)` appends one line-based record in the access record
-  mode (`CHARS` or `WCHARS`).
-- `READRECORD(access)` returns the next line; `READRECORD(access, target)` stores it in
-  a `CHARS` location.
+- `WRITERECORD(access, value)` appends one line-based record in the access record
+  mode (`CHARS`, `WCHARS`, or a generalized record mode).
+- `READRECORD(access)` returns the next record; `READRECORD(access, target)` stores
+  it in a location of the access record mode.
 - Indexed access also supports `READRECORD(access, index [, target])` and
-  `WRITERECORD(access, index, text)`. Indexed writes replace the selected line.
+  `WRITERECORD(access, index, value)`. Indexed writes replace the selected
+  record.
+- Generalized record modes (`ACCESS INT`, `ACCESS BOOLS`, `ACCESS Point`,
+  `ACCESS ARRAY(...)`, `ACCESS ... DYNAMIC`) transfer values in a deterministic
+  binary encoding stored as hexadecimal records; scalar/range, `FLOAT`, `BOOL`,
+  `CHAR`/`WCHAR`, bit strings, set/powerset, references/rows, NULL-only `PTR`,
+  assignable module modes, fixed structures (including string/bit-string,
+  reference, and nested composite fields), and fixed arrays of those elements
+  are supported. References encode the referenced value and decode to a newly
+  allocated location. Variant-structure, dynamic parameterized array/variant,
+  non-null `PTR`, abstract/non-assignable moreta, and non-value record fields
+  remain unsupported.
 - Out-of-range indexed transfers raise `RANGEFAIL`.
 - Reading past the end sets `OUTOFFILE` to `TRUE`; a further sequential read raises
   `READFAIL`.
 - `WRITEONLY` connections reject `READRECORD` with `READFAIL`, and `READONLY`
   connections reject `WRITERECORD` with `WRITEFAIL`.
-- `MODIFY(association)` validates the association and currently has no modifiable
-  parameters; passing parameters is rejected.
+- `MODIFY(association [, params...])` validates the association and accepts
+  modification parameters: `USAGE` values (`READONLY`, `WRITEONLY`, `READWRITE`)
+  update readable/writeable attributes, and string commands such as `"READABLE"`,
+  `"NOT WRITEABLE"`, `"INDEXABLE"`, `"SEQUENCIBLE"`, and `"VARIABLE"` update the
+  corresponding attribute. Unknown parameters raise `MODIFYFAIL`.
+- `DISSOCIATE(association)` implicitly disconnects connected access locations.
 - There is no random access outside an indexed `ACCESS` mode.
 
 The built-in routines raise implementation-defined `ASSOCIATEFAIL`, `NOTASSOCIATED`,
@@ -811,7 +857,8 @@ ASSERT p.x = 1;
   reference earlier components.
 - `MODULE SPEC` declares the interface components (variables and procedure
   signatures). A matching `MODULE BODY` in the same reach supplies implementations;
-  every interface procedure must have a body component.
+  complete procedure signatures require matching bodies, while `INCOMPLETE`
+  signatures are allowed only in abstract modes/interfaces and must not have bodies.
 - `BASED_ON Base` derives a module mode from another module mode. Base variable and
   procedure components are inherited, but constructors and destructors are not;
   same-named components in the derived body override the base. Base component `INIT` declarations run before derived
@@ -824,8 +871,10 @@ ASSERT p.x = 1;
   visibility and `IMPLEMENTS` links.
 
 Constructors, destructors, and module/region/task mode variants are documented in
-[moreta.md](moreta.md). Remaining limits include deeper interface matching and broader
-moreta visibility rules.
+[moreta.md](moreta.md). Interface modes require `INCOMPLETE` procedure components and
+reject `REIMPLEMENT`; inherited internal components and private hiding are enforced
+across module boundaries, and grant files preserve component visibility and procedure
+flags. Full cross-package `BASED_ON` metadata remains out of scope.
 
 ## 7. Modules and visibility
 
