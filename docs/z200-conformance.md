@@ -64,7 +64,7 @@ subset, not that it is standards-complete.
 | 3.12 | Timing modes | ✅ | ✅ | ✅ | ✅ | `TIME`, `DURATION` |
 | 3.13 | Composite modes | 🟡 | 🟡 | 🟡 | 🟡 | Arrays, multidimensional arrays, fixed structures, and slices supported; tagged and tag-less variant structure modes support worst-case layout, parameterized `SIZE` mode arguments, tagged/tag-less variant tuples (unlabelled and `.field`-labelled), and tag-checked field read/write (`TAGFAIL`) for tagged variants |
 | 3.14 | Dynamic modes | 🟡 | ✅ | ✅ | ✅ | `DYNAMIC` surface accepted; runtime-parameterized array/string and tagged variant-structure mode arguments supported in predefined routines; dynamic mode locations remain simplified |
-| 3.15 | Moreta modes | 🟡 | ✅ | ✅ | ❌ | Module/region/task/interface subset; interface `INCOMPLETE` requirements, `REIMPLEMENT`/`FINAL` validation, abstract/assignable consistency, and inherited component visibility are enforced; static dispatch and the grant-schema cross-package subset remain |
+| 3.15 | Moreta modes | 🟡 | ✅ | ✅ | ❌ | Module/region/task/interface subset; interface `INCOMPLETE`, `REIMPLEMENT`/`FINAL`, abstract/assignable consistency, inherited visibility, and cross-package `BASED_ON`/`IMPLEMENTS`/abstract/final/assignable metadata are enforced; static dispatch and no OS-thread task model remain |
 
 ## 4. Locations and their accesses
 
@@ -165,7 +165,7 @@ subset, not that it is standards-complete.
 | Clause | Area | Status | I | L | C | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 12.1 | Mode rules | 🟡 | ✅ | ✅ | ✅ | Documented subset |
-| 12.2 | Visibility and name binding | 🟡 | ✅ | ✅ | ✅ | Module/grant/seize rules plus public/internal/private moreta component visibility, inherited internal access, inherited private hiding, base-mode call checks, and interface component rules; full cross-package visibility graph remains simplified |
+| 12.2 | Visibility and name binding | 🟡 | ✅ | ✅ | ✅ | Module/grant/seize rules plus public/internal/private moreta component visibility, inherited internal access, inherited private hiding, base-mode call checks, interface component rules, and cross-package visibility metadata; full visibility graph remains simplified |
 | 12.3 | Case selection | ✅ | ✅ | ✅ | ✅ | |
 | 12.4 | Definition and summary of semantic categories | ➖ | ➖ | ➖ | ➖ | Reference |
 

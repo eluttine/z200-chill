@@ -29,7 +29,15 @@ pub struct GrantFile {
 pub struct GrantMode {
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub implements: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub abstract_mode: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_mode: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assignable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -178,7 +186,11 @@ impl GrantFile {
             .filter(|mode| mode.module_name.is_some())
             .map(|mode| GrantMode {
                 name: mode.path.clone().unwrap_or_else(|| mode.name.clone()),
+                bases: Vec::new(),
                 implements: Vec::new(),
+                abstract_mode: false,
+                final_mode: false,
+                assignable: false,
                 module: mode.module_name.clone(),
                 package: mode.package_name.clone(),
                 kind: GrantModeKind::Struct,
@@ -200,7 +212,11 @@ impl GrantFile {
                     .filter(|mode| mode.module_name.is_some())
                     .map(|mode| GrantMode {
                         name: mode.path.clone().unwrap_or_else(|| mode.name.clone()),
+                        bases: Vec::new(),
                         implements: Vec::new(),
+                        abstract_mode: false,
+                        final_mode: false,
+                        assignable: false,
                         module: mode.module_name.clone(),
                         package: mode.package_name.clone(),
                         kind: GrantModeKind::Set,
@@ -223,11 +239,19 @@ impl GrantFile {
                     .filter(|mode| mode.module_name.is_some())
                     .map(|mode| GrantMode {
                         name: mode.path.clone().unwrap_or_else(|| mode.name.clone()),
+                        bases: mode
+                            .bases
+                            .iter()
+                            .map(|id| info.modes.get_moreta(*id).symbol())
+                            .collect(),
                         implements: mode
                             .implements
                             .iter()
                             .map(|id| info.modes.get_moreta(*id).symbol())
                             .collect(),
+                        abstract_mode: mode.abstract_mode,
+                        final_mode: mode.final_mode,
+                        assignable: mode.assignable,
                         module: mode.module_name.clone(),
                         package: mode.package_name.clone(),
                         kind: match mode.kind {
@@ -537,6 +561,14 @@ impl GrantFile {
             mode_indices.insert(mode.symbol(), modes.len());
             modes.push(program::ModeInfo {
                 name: mode.name.clone(),
+                bases: mode.bases.clone(),
+                abstract_mode: mode.abstract_mode
+                    || matches!(
+                        mode.kind,
+                        GrantModeKind::Region | GrantModeKind::Task | GrantModeKind::Interface
+                    ),
+                final_mode: mode.final_mode,
+                assignable: mode.assignable,
                 implements: mode.implements.clone(),
                 module_name: mode.module.clone(),
                 package_name: mode.package.clone(),
@@ -1551,7 +1583,11 @@ END M;
         let symbol = "pkg!M!Point".to_owned();
         let mode = GrantMode {
             name: "Point".to_owned(),
+            bases: Vec::new(),
             implements: Vec::new(),
+            abstract_mode: false,
+            final_mode: false,
+            assignable: false,
             module: Some("M".to_owned()),
             package: Some("pkg".to_owned()),
             kind: GrantModeKind::Struct,
@@ -2077,6 +2113,7 @@ END M;
             .find(|mode| mode.name == "I")
             .unwrap();
         assert_eq!(info.kind, program::ModeInfoKind::Interface);
+        assert!(info.abstract_mode);
         let implementation = interface_info
             .modes
             .iter()
@@ -2086,11 +2123,81 @@ END M;
     }
 
     #[test]
+    fn moreta_inheritance_metadata_round_trip() {
+        let manifest = Manifest::parse(
+            r#"
+[package]
+name = "inheritance"
+
+[build]
+entry = "src/main.ch"
+"#,
+        )
+        .unwrap();
+        let tokens = lexer::tokenize(
+            r#"
+M: MODULE
+  GRANT Base, Derived, Sealed;
+  NEWMODE Base = MODULE BODY
+    DCL x INT;
+  END Base;
+  NEWMODE Derived = MODULE BODY ASSIGNABLE BASED_ON Base
+    DCL y INT;
+  END Derived;
+  NEWMODE Sealed = MODULE BODY FINAL
+    DCL z INT;
+  END Sealed;
+END M;
+"#,
+        )
+        .unwrap();
+        let mut program = parser::parse(&tokens).unwrap();
+        for module in &mut program.modules {
+            module.package_name = Some("inheritance".to_owned());
+        }
+        let grant = GrantFile::from_package(&manifest, &program).unwrap();
+        let derived = grant
+            .modes
+            .iter()
+            .find(|mode| mode.name == "Derived")
+            .unwrap();
+        assert_eq!(derived.bases, vec!["inheritance!M!Base".to_owned()]);
+        assert!(derived.assignable);
+        let sealed = grant
+            .modes
+            .iter()
+            .find(|mode| mode.name == "Sealed")
+            .unwrap();
+        assert!(sealed.final_mode);
+        let interface = GrantFile::from_toml(&grant.to_toml().unwrap())
+            .unwrap()
+            .to_interface()
+            .unwrap();
+        let derived = interface
+            .modes
+            .iter()
+            .find(|mode| mode.name == "Derived")
+            .unwrap();
+        assert_eq!(derived.bases, vec!["inheritance!M!Base".to_owned()]);
+        assert!(derived.assignable);
+        let sealed = interface
+            .modes
+            .iter()
+            .find(|mode| mode.name == "Sealed")
+            .unwrap();
+        assert!(sealed.final_mode);
+    }
+
+    #[test]
     fn structure_array_types_round_trip() {
         let symbol = "pkg!M!Point".to_owned();
         let mode = GrantMode {
             name: "Point".to_owned(),
+            bases: Vec::new(),
             implements: Vec::new(),
+            abstract_mode: false,
+            final_mode: false,
+            assignable: false,
             module: Some("M".to_owned()),
             package: Some("pkg".to_owned()),
             kind: GrantModeKind::Struct,

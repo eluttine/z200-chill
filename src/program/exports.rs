@@ -165,6 +165,10 @@ pub fn exports(program: &Program) -> Result<Vec<ExportInfo>, Error> {
                     forbidden.sort();
                     ExportInfoKind::Mode(ModeInfo {
                         name: mode.path.clone().unwrap_or_else(|| mode.name.clone()),
+                        bases: Vec::new(),
+                        abstract_mode: false,
+                        final_mode: false,
+                        assignable: false,
                         implements: Vec::new(),
                         module_name: mode.module_name.clone(),
                         package_name: mode.package_name.clone(),
@@ -183,6 +187,10 @@ pub fn exports(program: &Program) -> Result<Vec<ExportInfo>, Error> {
                     let mode = modes.get_set(id);
                     ExportInfoKind::Mode(ModeInfo {
                         name: mode.path.clone().unwrap_or_else(|| mode.name.clone()),
+                        bases: Vec::new(),
+                        abstract_mode: false,
+                        final_mode: false,
+                        assignable: false,
                         implements: Vec::new(),
                         module_name: mode.module_name.clone(),
                         package_name: mode.package_name.clone(),
@@ -249,7 +257,19 @@ pub fn exports(program: &Program) -> Result<Vec<ExportInfo>, Error> {
                         .collect();
                     ExportInfoKind::Mode(ModeInfo {
                         name: mode.path.clone().unwrap_or_else(|| mode.name.clone()),
-                        implements: Vec::new(),
+                        bases: mode
+                            .bases
+                            .iter()
+                            .map(|id| modes.get_moreta(*id).symbol())
+                            .collect(),
+                        abstract_mode: mode.abstract_mode,
+                        final_mode: mode.final_mode,
+                        assignable: mode.assignable,
+                        implements: mode
+                            .implements
+                            .iter()
+                            .map(|id| modes.get_moreta(*id).symbol())
+                            .collect(),
                         module_name: mode.module_name.clone(),
                         package_name: mode.package_name.clone(),
                         fields: Vec::new(),

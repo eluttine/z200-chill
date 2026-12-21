@@ -102,7 +102,8 @@ Z.200 requirements.
 ## Grant interfaces
 
 - Moreta modes are encoded in grant files with their variable, procedure, and mode
-  components, public/internal visibility, interface kind, and `IMPLEMENTS` links.
+  components, visibility, interface kind, `IMPLEMENTS` links, `BASED_ON` bases,
+  and abstract/final/assignable metadata.
 - Exported variables and procedure signatures may reference moreta modes
   symbolically.
 - Nested mode components keep their qualified `Mode!Component` path in mode symbols
@@ -117,7 +118,6 @@ declarations can satisfy interface mode requirements.
 ## Not implemented
 
 - dynamic dispatch rules beyond the documented static dispatch model;
-- cross-package `BASED_ON`/abstract/final/assignable metadata beyond the grant-file
-  component visibility and procedure attributes preserved in schema 1.
+- full cross-package dynamic dispatch beyond the static mode-dispatch subset.
 
 These exclusions are deliberate and tracked in the conformance notes.

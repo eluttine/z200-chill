@@ -38,6 +38,10 @@ pub enum ExternalType {
 #[derive(Debug, Clone)]
 pub struct ModeInfo {
     pub name: String,
+    pub bases: Vec<String>,
+    pub abstract_mode: bool,
+    pub final_mode: bool,
+    pub assignable: bool,
     pub implements: Vec<String>,
     pub module_name: Option<String>,
     pub package_name: Option<String>,
@@ -251,12 +255,13 @@ pub fn add_external_modes(
                         module_name: mode.module_name.clone(),
                         bases: Vec::new(),
                         implements: Vec::new(),
-                        abstract_mode: matches!(
-                            mode.kind,
-                            ModeInfoKind::Region | ModeInfoKind::Task | ModeInfoKind::Interface
-                        ),
-                        final_mode: false,
-                        assignable: false,
+                        abstract_mode: mode.abstract_mode
+                            || matches!(
+                                mode.kind,
+                                ModeInfoKind::Region | ModeInfoKind::Task | ModeInfoKind::Interface
+                            ),
+                        final_mode: mode.final_mode,
+                        assignable: mode.assignable,
                         components: Vec::new(),
                         inherited_private: HashSet::new(),
                     });
@@ -383,8 +388,18 @@ pub fn add_external_modes(
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+        let bases = mode
+            .bases
+            .iter()
+            .map(|symbol| {
+                ids.moreta_ids.get(symbol).copied().ok_or_else(|| {
+                    format!("external interface references unknown base mode `{symbol}`")
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         modes.moretas[id.0].components = components;
         modes.moretas[id.0].implements = implements;
+        modes.moretas[id.0].bases = bases;
     }
 
     Ok(ids)

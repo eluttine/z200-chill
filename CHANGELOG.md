@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Cross-package Moreta metadata in grant files: `BASED_ON` bases, `IMPLEMENTS`
+  links, abstract/final/assignable flags, component visibility, and interface
+  procedure flags survive grant generation/import for downstream inheritance and
+  interface checks.
+
 ## 1.17.0
 
 Release focus: **LLVM action completeness and conformance**.

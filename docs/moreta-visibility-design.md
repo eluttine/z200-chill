@@ -44,9 +44,9 @@ and the interface validation rules described here.
 ## Remaining limits
 
 - Dynamic dispatch remains static by the object's declared module mode.
-- Full cross-package inheritance metadata (`BASED_ON` bases, abstract/final/
-  assignable flags) is not serialized in grant schema 1; component visibility and
-  interface procedure flags are preserved.
+- Full cross-package inheritance metadata (`BASED_ON` bases, `IMPLEMENTS`,
+  abstract/final/assignable flags), component visibility, and interface procedure
+  flags are preserved in grant schema 1.
 - External interfaces keep the documented grant/interface subset rather than the
   full Z.200 visibility graph.
 

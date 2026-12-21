@@ -148,8 +148,6 @@ Implemented in `z200c`:
 
 Not implemented yet (rejected or deferred with a diagnostic):
 
-- cross-package `BASED_ON`/abstract/final metadata beyond the grant schema 1
-  component/interface subset;
 - complete association/access attribute modification and arbitrary file models;
 - nested `REF`/`ROW` modes and arrays of buffers;
 - dynamic dispatch rules beyond the static moreta dispatch subset and complete
@@ -874,7 +872,8 @@ Constructors, destructors, and module/region/task mode variants are documented i
 [moreta.md](moreta.md). Interface modes require `INCOMPLETE` procedure components and
 reject `REIMPLEMENT`; inherited internal components and private hiding are enforced
 across module boundaries, and grant files preserve component visibility and procedure
-flags. Full cross-package `BASED_ON` metadata remains out of scope.
+flags. Cross-package `BASED_ON`/`IMPLEMENTS`/abstract/final/assignable metadata is
+preserved in grant files.
 
 ## 7. Modules and visibility
 
