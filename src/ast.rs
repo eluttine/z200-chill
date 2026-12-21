@@ -666,6 +666,7 @@ pub enum CaseLabel {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum DoControl {
     None,
     While(Expr),
@@ -806,8 +807,9 @@ pub enum Expr {
     /// A component procedure call `object.method(...)`.
     MethodCall {
         base: Box<Expr>,
-        method: String,
+        method: Box<str>,
         args: Vec<Expr>,
+        priority: Option<Box<Expr>>,
         span: Span,
     },
     /// An array slice: `a(lower : upper)` or `a(first UP size)`.

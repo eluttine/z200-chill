@@ -113,7 +113,7 @@ scheduler state directly.
 
 ### Scheduler
 
-- FIFO ready queue, round-robin.
+- FIFO ready queue, round-robin (fair: yielded/woken processes go to the tail).
 - Sleepers in a deadline-ordered binary heap.
 - When no process is ready:
   - advance to the next deadline if one exists,
@@ -124,6 +124,10 @@ scheduler state directly.
   ready/blocked/timer counts on stderr.
 - Optional virtual-time mode for deterministic timer tests:
   `Z200C_VIRTUAL_TIME=1` advances to the next deadline without sleeping.
+- Priority guarantees: event wake-ups and delayed buffer senders select highest
+  priority with FIFO ties; pending signals and mixed `RECEIVE CASE` alternatives
+  select highest priority; task workers process jobs by priority and yield
+  between jobs.
 
 ## Generated code
 
@@ -305,7 +309,6 @@ region stack examples.
 ### Phase 4: generics/concurrency polish
 
 - generic processes/regions beyond existing expansion,
-- fair scheduling and priority guarantees,
 - process stack overflow diagnostics,
 - virtual time for deterministic tests.
 

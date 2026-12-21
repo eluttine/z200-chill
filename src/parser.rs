@@ -3326,28 +3326,48 @@ impl<'a> Parser<'a> {
         }
         if self.at_lparen() {
             if let Expr::Field { base, field, span } = expr {
-                self.advance();
-                let mut args = Vec::new();
-                if !self.at_rparen() {
-                    loop {
-                        args.push(self.parse_expr()?);
-                        if self.at_comma() {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                let end = self.expect_rparen()?;
-                return Ok(Expr::MethodCall {
-                    base,
-                    method: field,
-                    args,
-                    span: Span::new(self.source, span.start, end.end),
-                });
+                return self.parse_method_call(base, field, span);
             }
         }
         Ok(expr)
+    }
+
+    fn parse_method_call(
+        &mut self,
+        base: Box<Expr>,
+        field: String,
+        span: Span,
+    ) -> Result<Expr, Error> {
+        self.advance();
+        let mut args = Vec::new();
+        if !self.at_rparen() {
+            loop {
+                args.push(self.parse_expr()?);
+                if self.at_comma() {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        let end = self.expect_rparen()?;
+        let priority = if self.at_keyword(Keyword::Priority) {
+            self.advance();
+            Some(Box::new(self.parse_expr()?))
+        } else {
+            None
+        };
+        let call_end = priority
+            .as_ref()
+            .map(|expr| expr.span().end)
+            .unwrap_or(end.end);
+        Ok(Expr::MethodCall {
+            base,
+            method: field.into_boxed_str(),
+            args,
+            priority,
+            span: Span::new(self.source, span.start, call_end),
+        })
     }
 
     fn parse_primary_base(&mut self) -> Result<Expr, Error> {

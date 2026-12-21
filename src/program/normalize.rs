@@ -843,6 +843,7 @@ fn substitute_expr_syns(
             base,
             method,
             args,
+            priority,
             span,
         } => Expr::MethodCall {
             base: Box::new(substitute_expr_syns(base, syns, procs)),
@@ -851,6 +852,9 @@ fn substitute_expr_syns(
                 .iter()
                 .map(|arg| substitute_expr_syns(arg, syns, procs))
                 .collect(),
+            priority: priority
+                .as_ref()
+                .map(|expr| Box::new(substitute_expr_syns(expr, syns, procs))),
             span: *span,
         },
         _ => expr.clone(),

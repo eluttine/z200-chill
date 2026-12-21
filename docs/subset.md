@@ -62,8 +62,9 @@ Explicitly **deferred**:
 
 - running the main module body as a coroutine (main-process `STOP` termination is
   implemented in both the interpreter and LLVM backend);
-- scheduler fairness/priority guarantees (region/task lock-wait timeouts are now
-  supervised by both the interpreter and LLVM backend);
+- preemptive/OS-thread scheduling (the cooperative scheduler provides FIFO
+  round-robin fairness and priority guarantees for events, signals, buffers,
+  and task calls; region/task lock-wait timeouts are supervised);
 - full cross-package `BASED_ON`/abstract/final metadata beyond the grant schema 1
   component/interface subset;
 - full association/access attribute modification and arbitrary file models;
@@ -147,7 +148,6 @@ Implemented in `z200c`:
 
 Not implemented yet (rejected or deferred with a diagnostic):
 
-- priority/fairness scheduling guarantees;
 - cross-package `BASED_ON`/abstract/final metadata beyond the grant schema 1
   component/interface subset;
 - complete association/access attribute modification and arbitrary file models;

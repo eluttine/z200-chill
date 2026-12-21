@@ -6,6 +6,9 @@ Release focus: **LLVM action completeness**.
 
 ## Completed
 
+- Scheduler fairness/priority guarantees: FIFO round-robin fairness, task-worker
+  yielding between jobs, priority ordering for events, signals, buffers, delayed
+  senders, `RECEIVE CASE` selection, and task call `PRIORITY`.
 - Moreta visibility/interface rules: complete public/internal/private component
   inheritance and hiding rules, cross-module internal access, `INCOMPLETE`/
   `REIMPLEMENT`/`FINAL` procedure validation, interface requirements and
@@ -40,4 +43,4 @@ Release focus: **LLVM action completeness**.
 
 ## Accumulating
 
-- Scheduler fairness/priority guarantees.
+- No explicit `1.17` blockers remaining; release when requested.

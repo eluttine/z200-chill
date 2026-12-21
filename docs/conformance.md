@@ -151,7 +151,6 @@ The following are not part of the current conformance claim:
 - GNU CHILL compiler compatibility or GNU dialect acceptance;
 - full Z.200 file/association modelling;
 - complete moreta visibility/inheritance rules beyond the documented subset;
-- priority/fairness guarantees for the cooperative scheduler;
 - stable public LLVM runtime ABI;
 - production-level performance guarantees;
 - full debug-info/DWARF emission.

@@ -1575,10 +1575,26 @@ impl<'a> Interpreter<'a> {
                 args,
                 passing,
                 targets,
+                priority,
                 span,
                 ..
             } => {
                 let call_args = self.prepare_call_args(args, passing, targets, *span)?;
+                let priority = match priority {
+                    Some(priority) => {
+                        let value = self.eval_ir(priority)?;
+                        let (value, _) = self.expect_int(value, priority.span())?;
+                        if value < 0 {
+                            return Err(Error::coded(
+                                "E0500",
+                                priority.span(),
+                                "task call priority must be non-negative",
+                            ));
+                        }
+                        value
+                    }
+                    None => 0,
+                };
                 if object == "<deref>" {
                     let Some(reference) = deref else {
                         return Err(Error::coded(
@@ -1597,7 +1613,8 @@ impl<'a> Interpreter<'a> {
                         .expect("deref method scope")
                         .vars
                         .insert(temp.clone(), Rc::new(RefCell::new(Var::new(ty, value))));
-                    let result = self.call_method(&temp, *proc_span, call_args, *span, false);
+                    let result =
+                        self.call_method(&temp, *proc_span, call_args, priority, *span, false);
                     let updated = self
                         .locals
                         .last_mut()
@@ -1633,7 +1650,8 @@ impl<'a> Interpreter<'a> {
                         .expect("local scope")
                         .vars
                         .insert(temp.clone(), Rc::clone(&temp_cell));
-                    let result = self.call_method(&temp, *proc_span, call_args, *span, false);
+                    let result =
+                        self.call_method(&temp, *proc_span, call_args, priority, *span, false);
                     let updated = self
                         .locals
                         .last_mut()
@@ -1647,7 +1665,7 @@ impl<'a> Interpreter<'a> {
                     self.refresh_self_locals(id, *span)?;
                     result
                 } else {
-                    self.call_method(object, *proc_span, call_args, *span, true)
+                    self.call_method(object, *proc_span, call_args, priority, *span, true)
                 }
             }
             ir::Expr::Association {

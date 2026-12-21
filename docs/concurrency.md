@@ -12,6 +12,11 @@ executes these constructs. The LLVM concurrency plan is in
 - `START` as both an action and an expression returning an `INSTANCE`.
 - `STOP`, `THIS`, and `INSTANCE` values.
 - Cooperative round-robin scheduling, yielding at action boundaries.
+- FIFO fair ready queues in interpreter and LLVM runtime; task workers yield
+  between queued jobs.
+- Priority ordering for event wake-ups, buffer messages/delayed senders,
+  pending signals across `RECEIVE CASE` alternatives, and task component calls
+  (`obj.Proc(...) PRIORITY expr`); FIFO among equal priorities.
 - Shared module-level locations across process activations.
 - Shared reference-allocation storage, so references and allocated objects created in one
   process remain valid in another.
@@ -85,10 +90,35 @@ asserts end-to-end delivery invariants.
 - Buffer grant encoding supports referable element modes, including structure modes.
 - Signal `TO process-name` matching uses the process definition name; process
   instance values do not carry separate dynamic names.
-- Scheduler fairness is simple round-robin; no priority scheduling guarantees.
+- Scheduler fairness is a deterministic FIFO round-robin guarantee: runnable
+  processes are never starved, and task workers yield between jobs. Scheduling
+  remains cooperative (preemption at action boundaries), not OS-thread
+  parallel execution.
 - Process definitions outside the module declaration list are not supported.
 - Generic process and region templates are supported; template instances expand before
   semantic analysis.
+## Scheduler guarantees
+
+- **Ready queue fairness**: the ready queue is FIFO round-robin in both the
+  interpreter and LLVM runtime. A process yielding at an action boundary is
+  placed at the tail; newly started/woken processes are appended at the tail.
+  Task workers yield after each queued job.
+- **Event priorities**: `CONTINUE` wakes the highest-priority waiter on the
+  event, FIFO among equal priorities.
+- **Signal priorities**: pending signals are ordered highest priority first,
+  FIFO among ties. `RECEIVE CASE` selects the highest-priority eligible pending
+  signal across its alternatives.
+- **Buffer priorities**: stored values and delayed senders are selected highest
+  priority first, FIFO among ties. Receiving a stored value re-activates the
+  highest-priority delayed sender when space becomes available.
+- **Task call priorities**: `obj.Proc(...) PRIORITY expr` is accepted only for
+  task-mode component calls, requires an integer expression, and is rejected at
+  runtime if negative. The task worker selects queued jobs highest priority
+  first, FIFO among ties.
+- **Region/object locks**: waiters are released FIFO in the cooperative model.
+- Priorities are non-negative integers; adding priority to a non-task method
+  call is a static error.
+
 ## Scheduler stress testing
 
 `Z200C_YIELD_INTERVAL=n` changes the cooperative yield cadence for testing. The default

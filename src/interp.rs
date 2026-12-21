@@ -865,6 +865,7 @@ type ReceiverSlot = Rc<RefCell<Option<ProcessEntry>>>;
 struct TaskJob {
     proc_span: Span,
     args: Vec<Value>,
+    priority: i128,
 }
 
 struct EventWaiter {
@@ -3751,45 +3752,89 @@ impl<'a> Interpreter<'a> {
         Ok(())
     }
 
+    fn peek_buffer_priority(&self, key: usize) -> Option<i128> {
+        let scheduler = self.scheduler.borrow();
+        let state = scheduler.buffers.get(&key)?;
+        if !state.messages.is_empty() {
+            return state.messages.iter().map(|message| message.priority).max();
+        }
+        state.senders.iter().map(|sender| sender.priority).max()
+    }
+
     fn try_receive_case(
         &mut self,
         alternatives: &[ir::ReceiveAlternativeIr],
         span: Span,
     ) -> Result<Option<(String, Vec<Value>, usize)>, Error> {
-        for alternative in alternatives {
-            {
-                let mut scheduler = self.scheduler.borrow_mut();
-                if let Some(queue) = scheduler.signals.get_mut(&alternative.signal) {
-                    let mut selected: Option<usize> = None;
-                    for (index, message) in queue.iter().enumerate() {
-                        let eligible = (message.target.is_none()
-                            || message.target == Some(self.process_id))
-                            && message
-                                .allowed_process
-                                .as_ref()
-                                .is_none_or(|allowed| allowed == &self.process_name);
-                        if eligible
-                            && selected
-                                .map(|selected| message.priority > queue[selected].priority)
-                                .unwrap_or(true)
-                        {
-                            selected = Some(index);
-                        }
-                    }
-                    if let Some(index) = selected {
-                        let message = queue.remove(index).expect("signal message");
-                        return Ok(Some((
-                            alternative.signal.clone(),
-                            message.values,
-                            message.sender,
-                        )));
-                    }
+        let mut selected: Option<(usize, i128)> = None;
+        for (alternative_index, alternative) in alternatives.iter().enumerate() {
+            let signal_priority = {
+                let scheduler = self.scheduler.borrow();
+                scheduler
+                    .signals
+                    .get(&alternative.signal)
+                    .and_then(|queue| {
+                        queue
+                            .iter()
+                            .filter(|message| {
+                                (message.target.is_none()
+                                    || message.target == Some(self.process_id))
+                                    && message
+                                        .allowed_process
+                                        .as_ref()
+                                        .is_none_or(|allowed| allowed == &self.process_name)
+                            })
+                            .map(|message| message.priority)
+                            .max()
+                    })
+            };
+            let priority = signal_priority.or_else(|| {
+                self.buffer_location(&alternative.signal, span)
+                    .ok()
+                    .and_then(|(key, _, _)| self.peek_buffer_priority(key))
+            });
+            if let Some(priority) = priority {
+                if selected.map(|(_, best)| priority > best).unwrap_or(true) {
+                    selected = Some((alternative_index, priority));
                 }
             }
-            if let Ok((key, _, _)) = self.buffer_location(&alternative.signal, span) {
-                if let Some((values, sender)) = self.take_buffer_value(&alternative.signal, key) {
-                    return Ok(Some((alternative.signal.clone(), values, sender)));
+        }
+        let Some((alternative_index, _)) = selected else {
+            return Ok(None);
+        };
+        let alternative = &alternatives[alternative_index];
+        {
+            let mut scheduler = self.scheduler.borrow_mut();
+            if let Some(queue) = scheduler.signals.get_mut(&alternative.signal) {
+                let mut selected: Option<usize> = None;
+                for (index, message) in queue.iter().enumerate() {
+                    let eligible = (message.target.is_none()
+                        || message.target == Some(self.process_id))
+                        && message
+                            .allowed_process
+                            .as_ref()
+                            .is_none_or(|allowed| allowed == &self.process_name);
+                    if eligible
+                        && selected
+                            .map(|selected| message.priority > queue[selected].priority)
+                            .unwrap_or(true)
+                    {
+                        selected = Some(index);
+                    }
                 }
+                if let Some(index) = selected {
+                    let message = queue.remove(index).expect("signal message");
+                    return Ok(Some((
+                        alternative.signal.clone(),
+                        message.values,
+                        message.sender,
+                    )));
+                }
+            }
+        }
+        if let Ok((key, _, _)) = self.buffer_location(&alternative.signal, span) {
+            if let Some((values, sender)) = self.take_buffer_value(&alternative.signal, key) {
+                return Ok(Some((alternative.signal.clone(), values, sender)));
             }
         }
         Ok(None)
@@ -4623,6 +4668,7 @@ impl<'a> Interpreter<'a> {
         object_name: &str,
         proc_span: Span,
         args: Vec<CallArgument>,
+        priority: i128,
         span: Span,
         dispatch_task: bool,
     ) -> Result<Value, Error> {
@@ -4678,6 +4724,7 @@ impl<'a> Interpreter<'a> {
                 .push_back(TaskJob {
                     proc_span,
                     args: values,
+                    priority,
                 });
             if let Some(entry) = scheduler
                 .task_waiters
@@ -5998,7 +6045,7 @@ impl<'a> Interpreter<'a> {
             .vars
             .insert(temp.clone(), Rc::clone(&cell));
         let call_args = args.into_iter().map(CallArgument::Value).collect();
-        let result = self.call_method(&temp, proc_span, call_args, span, false);
+        let result = self.call_method(&temp, proc_span, call_args, 0, span, false);
         let updated = self
             .locals
             .last_mut()
@@ -7047,10 +7094,18 @@ impl<'a> Interpreter<'a> {
                         }
                         let job = {
                             let mut scheduler = child.scheduler.borrow_mut();
-                            scheduler
-                                .task_jobs
-                                .get_mut(&object_key)
-                                .and_then(|jobs| jobs.pop_front())
+                            scheduler.task_jobs.get_mut(&object_key).and_then(|jobs| {
+                                if jobs.is_empty() {
+                                    return None;
+                                }
+                                let mut best = 0usize;
+                                for index in 1..jobs.len() {
+                                    if jobs[index].priority > jobs[best].priority {
+                                        best = index;
+                                    }
+                                }
+                                jobs.remove(best)
+                            })
                         };
                         let Some(job) = job else {
                             let _ = cooperative_task_wait(object_key)?;
@@ -7077,12 +7132,14 @@ impl<'a> Interpreter<'a> {
                             &temp,
                             job.proc_span,
                             job.args.into_iter().map(CallArgument::Value).collect(),
+                            0,
                             span,
                             false,
                         );
                         child.release_object(object_key);
                         child.locals.pop();
                         result?;
+                        cooperative_yield();
                     }
                 },
             )

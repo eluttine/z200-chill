@@ -254,6 +254,7 @@ pub enum Expr {
         args: Vec<Node>,
         passing: Vec<Passing>,
         targets: Vec<Option<AssignTarget>>,
+        priority: Option<Node>,
         ty: Option<Type>,
         span: Span,
     },
@@ -2164,6 +2165,7 @@ impl Lowerer<'_> {
             AstExpr::MethodCall {
                 base,
                 args,
+                priority,
                 span: call_span,
                 ..
             } => {
@@ -2206,6 +2208,10 @@ impl Lowerer<'_> {
                     .iter()
                     .map(|arg| self.lower_expr(arg))
                     .collect::<Result<Vec<_>, _>>()?;
+                let priority = match priority {
+                    Some(priority) => Some(self.lower_expr(priority)?),
+                    None => None,
+                };
                 Rc::new(Expr::MethodCall {
                     object,
                     deref,
@@ -2213,6 +2219,7 @@ impl Lowerer<'_> {
                     args,
                     passing: passing.clone(),
                     targets,
+                    priority,
                     ty: *result,
                     span: *call_span,
                 })

@@ -587,6 +587,7 @@ impl<'a> Generator<'a> {
                 proc_span,
                 args,
                 passing,
+                priority,
                 ..
             } => {
                 let (object_pointer, object_ty) = if object == "<self>" {
@@ -689,14 +690,22 @@ impl<'a> Generator<'a> {
                     ));
                     let size = self.temp("task_env_size");
                     self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
+                    let priority = match priority {
+                        Some(priority) => {
+                            let value = self.expr(priority)?;
+                            let value = self.convert(value, LlvmType::I64)?;
+                            value.repr
+                        }
+                        None => "0".to_owned(),
+                    };
                     let task = self.temp("task_worker");
                     self.inst(&format!(
                         "{} = call ptr @z_task_for(ptr {})",
                         task, object_pointer
                     ));
                     self.inst(&format!(
-                        "call void @z_task_enqueue(ptr {}, ptr {}, ptr {}, i64 {})",
-                        task, sig.symbol, env, size
+                        "call void @z_task_enqueue_priority(ptr {}, ptr {}, ptr {}, i64 {}, i64 {})",
+                        task, sig.symbol, env, size, priority
                     ));
                     return Ok(Value {
                         repr: "0".to_owned(),

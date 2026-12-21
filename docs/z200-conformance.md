@@ -153,10 +153,10 @@ subset, not that it is standards-complete.
 
 | Clause | Area | Status | I | L | C | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| 11.1 | Processes, tasks, threads and definitions | 🟡 | ✅ | ✅ | ❌ | Cooperative processes/tasks; no OS threads |
+| 11.1 | Processes, tasks, threads and definitions | 🟡 | ✅ | ✅ | ❌ | Cooperative processes/tasks with FIFO round-robin fairness and task-call priorities; no OS threads |
 | 11.2 | Mutual exclusion and regions | ✅ | ✅ | ✅ | ❌ | Region locking |
-| 11.3 | Delaying of a thread | ✅ | ✅ | ✅ | ❌ | |
-| 11.4 | Re-activation of a thread | ✅ | ✅ | ✅ | ❌ | Signals, buffers, events |
+| 11.3 | Delaying of a thread | ✅ | ✅ | ✅ | ❌ | Event/wait priorities: highest priority first, FIFO ties |
+| 11.4 | Re-activation of a thread | ✅ | ✅ | ✅ | ❌ | Signals, buffers, events; priority ordering across `RECEIVE CASE` alternatives and delayed buffer senders |
 | 11.5 | Signal definition statements | ✅ | ✅ | ✅ | ❌ | |
 | 11.6 | Completion of region and task locations | ✅ | ✅ | ✅ | ❌ | Task shutdown |
 
@@ -199,7 +199,7 @@ Counts are a quick snapshot, not a conformance score:
 - ✅ complete for the supported subset: core modes, actions, procedures,
   modules, exceptions, arrays, processes, regions, signals.
 - 🟡 partial/simplified: I/O and association/access, text, predefined routines,
-  moreta visibility, references/dynamic modes, storage, piecewise programming,
+  references/dynamic modes, storage, piecewise programming,
   semantics rules, implementation options.
 - ❌ missing: compiler directives, goto action, full timeoutable processes,
   some concurrency surface in the C backend.
@@ -209,11 +209,9 @@ Counts are a quick snapshot, not a conformance score:
 1. **Input/output, association, and access model** (7.1–7.5) — largest subsystem.
 2. **Standard predefined routines and attributes** (6.20, 13.1, Appendix III).
 3. **Compiler directives** (2.6).
-4. **Moreta visibility, inheritance, and interface rules** (3.15, 12.2).
-5. **Scheduler guarantees and timeoutable processes**
-   (9.2, 11.1).
-6. **References, dynamic modes, storage lifetimes** (3.7, 3.14, 10.9).
-7. **Conformance evidence**: map every row to fixtures and audit Appendix IV
+4. **Timeoutable process model** (9.2, 11.1).
+5. **References, dynamic modes, storage lifetimes** (3.7, 3.14, 10.9).
+6. **Conformance evidence**: map every row to fixtures and audit Appendix IV
    examples.
 
 ## Maintenance rule

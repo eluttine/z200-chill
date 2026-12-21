@@ -4,6 +4,11 @@
 
 ### Added
 
+- Scheduler fairness/priority guarantees in interpreter and LLVM runtime: FIFO
+  round-robin ready queues, task workers yielding between jobs, highest-priority
+  event/buffer/signal selection with FIFO ties across `RECEIVE CASE` alternatives,
+  delayed buffer-sender priority promotion, and `PRIORITY` on task component
+  procedure calls.
 - Moreta visibility/interface rules: spec-granted public components, internal
   spec components, body-only private components, inherited internal access with
   private hiding (fields, methods, mode aliases), `INCOMPLETE` interface

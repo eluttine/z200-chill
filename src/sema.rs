@@ -2595,10 +2595,18 @@ impl Checker {
                     base,
                     method,
                     args,
+                    priority,
                     span: call_span,
                 } = callee
                 {
-                    let result = self.check_method_call(base, method, args, *call_span, false)?;
+                    let result = self.check_method_call(
+                        base,
+                        method,
+                        args,
+                        priority.as_deref(),
+                        *call_span,
+                        false,
+                    )?;
                     self.types.insert(*call_span, result.unwrap_or(Type::Bool));
                     Ok(())
                 } else {
@@ -3473,6 +3481,7 @@ impl Checker {
         base: &Expr,
         method: &str,
         args: &[Expr],
+        priority: Option<&Expr>,
         span: Span,
         require_result: bool,
     ) -> Result<Option<Type>, Error> {
@@ -3503,6 +3512,26 @@ impl Checker {
                 span,
                 format!("component `{method}` is not public"),
             ));
+        }
+        if let Some(priority) = priority {
+            if self.modes.get_moreta(id).kind != crate::ast::MoretaKind::Task {
+                return Err(Error::coded(
+                    "E0400",
+                    priority.span(),
+                    "PRIORITY is only valid on a call to a task mode component procedure",
+                ));
+            }
+            let priority_ty = self.check_expr(priority)?;
+            if !priority_ty.is_int() {
+                return Err(Error::coded(
+                    "E0404",
+                    priority.span(),
+                    format!(
+                        "task call PRIORITY requires an integer, found {}",
+                        priority_ty.describe()
+                    ),
+                ));
+            }
         }
         let Some((signature, proc_span)) = self.modes.moreta_proc(id, method) else {
             return Err(Error::coded(
@@ -4168,9 +4197,10 @@ impl Checker {
                 base,
                 method,
                 args,
+                priority,
                 span,
             } => self
-                .check_method_call(base, method, args, *span, true)
+                .check_method_call(base, method, args, priority.as_deref(), *span, true)
                 .map(|result| result.expect("require_result method always has a type")),
             Expr::ArraySlice {
                 name,
