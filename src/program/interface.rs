@@ -30,6 +30,7 @@ pub enum ExternalType {
     Access {
         indexed: bool,
         index: Option<crate::types::ArrayDimension>,
+        dynamic: bool,
         record: Box<ExternalType>,
     },
 }
@@ -135,6 +136,7 @@ pub fn portable_type(ty: Type, modes: &ModeTable) -> ExternalType {
         Type::Access(access) => ExternalType::Access {
             indexed: access.indexed,
             index: access.index,
+            dynamic: access.dynamic,
             record: Box::new(portable_type(access.record.to_type(), modes)),
         },
         other => ExternalType::Builtin(other),
@@ -558,6 +560,7 @@ fn resolve_external_type(ty: &ExternalType, ids: &ExternalModeIds) -> Result<Typ
         ExternalType::Access {
             indexed,
             index,
+            dynamic,
             record,
         } => {
             let record = resolve_external_type(record, ids)?;
@@ -568,6 +571,7 @@ fn resolve_external_type(ty: &ExternalType, ids: &ExternalModeIds) -> Result<Typ
                 indexed: *indexed,
                 index: *index,
                 wide: record.wide(),
+                dynamic: *dynamic,
                 record,
             }))
         }

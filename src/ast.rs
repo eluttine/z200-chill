@@ -402,7 +402,7 @@ pub struct ModeRef {
     /// `RANGE(low:high)` bounds, when this is a range mode reference.
     pub range: Option<ArrayBounds>,
     /// True when ACCESS uses a WCHARS record mode.
-    pub access_wide: bool,
+    pub access_dynamic: bool,
     pub span: Span,
 }
 

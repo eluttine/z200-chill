@@ -1186,7 +1186,7 @@ impl Checker {
                             varying: false,
                             access: false,
                             range: None,
-                            access_wide: false,
+                            access_dynamic: false,
                             powerset: false,
                             reference: false,
                             row: false,
@@ -1217,7 +1217,7 @@ impl Checker {
                         varying: false,
                         access: false,
                         range: None,
-                        access_wide: false,
+                        access_dynamic: false,
                         powerset: false,
                         reference: false,
                         row: false,
@@ -1818,7 +1818,7 @@ impl Checker {
                 access_indexed: false,
                 access_index: None,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 span: *span,
             };
             let Ok(origin) = self.resolve_mode(&mode_ref) else {
@@ -1996,7 +1996,7 @@ impl Checker {
             access_indexed: false,
             access_index: None,
             range: None,
-            access_wide: false,
+            access_dynamic: false,
             span: *span,
         };
         let Some(ty) = self.resolve_mode(&mode_ref).ok() else {
@@ -2075,7 +2075,7 @@ impl Checker {
                 varying: mode.varying,
                 access: mode.access,
                 range: None,
-                access_wide: mode.access_wide,
+                access_dynamic: mode.access_dynamic,
                 powerset: mode.powerset,
                 reference: mode.element_reference,
                 row: mode.element_row,
@@ -2144,6 +2144,18 @@ impl Checker {
                     ),
                 ));
             }
+            if mode.access_dynamic
+                && !crate::modes::access_record_variable_length(record, &self.modes)
+            {
+                return Err(Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "DYNAMIC ACCESS record mode must be variable-length: {}",
+                        record_ty.describe()
+                    ),
+                ));
+            }
             return Ok(Type::Access(crate::types::AccessType {
                 indexed: mode.access_indexed,
                 index: mode
@@ -2153,6 +2165,7 @@ impl Checker {
                         high: bounds.high,
                     }),
                 wide: record.wide(),
+                dynamic: mode.access_dynamic,
                 record,
             }));
         }
@@ -4414,7 +4427,7 @@ impl Checker {
                 varying: false,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -4879,6 +4892,7 @@ impl Checker {
                         indexed: false,
                         index: None,
                         wide: false,
+                        dynamic: false,
                         record: crate::types::AccessRecord::Scalar(crate::types::Scalar::String),
                     },
                 ))),

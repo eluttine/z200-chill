@@ -112,8 +112,8 @@ subset, not that it is standards-complete.
 | --- | --- | --- | --- | --- | --- | --- |
 | 7.1 | I/O reference model | 🟡 | ✅ | ✅ | 🟡 | Explicit line-record host-file model with attribute checks, connection ownership, implicit disconnection, and truncation; see [association-file-design.md](association-file-design.md) |
 | 7.2 | Association values | 🟡 | ✅ | ✅ | 🟡 | Explicit readable/writeable/indexable/sequencible/variable attributes and `MODIFY` mutation; arbitrary record/file models remain out of scope |
-| 7.3 | Access values | 🟡 | ✅ | ✅ | 🟡 | Connection tokens, usage/outoffile attributes, sequential/indexed line records, and generalized scalar/string/structure/array record modes; reference, powerset, moreta, and non-value composite fields remain out of scope |
-| 7.4 | Built-in routines for I/O | 🟡 | ✅ | ✅ | 🟡 | `READTEXT`, `WRITETEXT`, `READRECORD`/`WRITERECORD`, index helpers, association attributes and modification; composite records with string/bit-string/nested structure/array fields are supported |
+| 7.3 | Access values | 🟡 | ✅ | ✅ | 🟡 | Connection tokens, usage/outoffile attributes, sequential/indexed line records, generalized scalar/string/set/powerset/ref/module-mode/structure/array record modes, and explicit `DYNAMIC` variable-length records; variant/dynamic parameterized record modes, non-null `PTR`, and non-value composite fields remain out of scope |
+| 7.4 | Built-in routines for I/O | 🟡 | ✅ | ✅ | 🟡 | `READTEXT`, `WRITETEXT`, `READRECORD`/`WRITERECORD`, index helpers, association attributes and modification; composite records with string/bit-string/reference/powerset/module-mode/nested structure/array fields and variable-length `DYNAMIC` records are supported |
 | 7.5 | Text input output | 🟡 | ✅ | ✅ | 🟡 | Phased model in [text.md](text.md) |
 
 ## 8. Exception handling

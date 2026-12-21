@@ -755,10 +755,11 @@ fn parse_external_type(
         )));
     }
     if let Some(rest) = name.strip_prefix("ACCESS ") {
-        let record = parse_external_type(rest.trim(), definitions)?;
+        let (record, dynamic) = parse_access_record_name(rest.trim(), name, definitions)?;
         return Ok(program::ExternalType::Access {
             indexed: false,
             index: None,
+            dynamic,
             record: Box::new(record),
         });
     }
@@ -766,7 +767,7 @@ fn parse_external_type(
         let (index, suffix) = rest
             .split_once(')')
             .ok_or_else(|| format!("invalid access mode `{name}` in grant file"))?;
-        let record = parse_external_type(suffix.trim(), definitions)?;
+        let (record, dynamic) = parse_access_record_name(suffix.trim(), name, definitions)?;
         let index = index.trim();
         let index = if index == "INT" || index == "SHORT_INT" || index == "LONG_INT" {
             None
@@ -790,6 +791,7 @@ fn parse_external_type(
         return Ok(program::ExternalType::Access {
             indexed: true,
             index,
+            dynamic,
             record: Box::new(record),
         });
     }
@@ -918,6 +920,25 @@ fn parse_external_type(
     Err(format!("unsupported mode `{name}` in grant file"))
 }
 
+fn parse_access_record_name(
+    suffix: &str,
+    name: &str,
+    definitions: &std::collections::HashMap<String, &GrantMode>,
+) -> Result<(program::ExternalType, bool), String> {
+    let (record_name, dynamic) = if let Some(record) = suffix.strip_suffix(" DYNAMIC") {
+        (record.trim(), true)
+    } else if suffix == "DYNAMIC" {
+        return Err(format!("invalid access record mode in `{name}`"));
+    } else {
+        (suffix.trim(), false)
+    };
+    if record_name.is_empty() {
+        return Err(format!("invalid access record mode in `{name}`"));
+    }
+    let record = parse_external_type(record_name, definitions)?;
+    Ok((record, dynamic))
+}
+
 fn parse_text_mode_body(
     rest: &str,
     name: &str,
@@ -984,15 +1005,17 @@ fn external_type_name(ty: &program::ExternalType) -> String {
         program::ExternalType::Access {
             indexed,
             index,
+            dynamic,
             record,
         } => {
             let record = external_type_name(record);
+            let dynamic = if *dynamic { " DYNAMIC" } else { "" };
             if !indexed {
-                format!("ACCESS {record}")
+                format!("ACCESS {record}{dynamic}")
             } else if let Some(index) = index {
-                format!("ACCESS({}:{}) {record}", index.low, index.high)
+                format!("ACCESS({}:{}) {record}{dynamic}", index.low, index.high)
             } else {
-                format!("ACCESS(INT) {record}")
+                format!("ACCESS(INT) {record}{dynamic}")
             }
         }
     }
@@ -1102,12 +1125,13 @@ fn type_name(ty: Type) -> String {
         ),
         Type::Access(access) => {
             let record = type_name(access.record.to_type());
+            let dynamic = if access.dynamic { " DYNAMIC" } else { "" };
             if !access.indexed {
-                format!("ACCESS {record}")
+                format!("ACCESS {record}{dynamic}")
             } else if let Some(index) = access.index {
-                format!("ACCESS({}:{}) {record}", index.low, index.high)
+                format!("ACCESS({}:{}) {record}{dynamic}", index.low, index.high)
             } else {
-                format!("ACCESS(INT) {record}")
+                format!("ACCESS(INT) {record}{dynamic}")
             }
         }
         Type::ArrayTuple | Type::DynamicArray { .. } => "ARRAY".to_owned(),
@@ -1406,30 +1430,35 @@ END M;
                 indexed: false,
                 index: None,
                 wide: false,
+                dynamic: false,
                 record: types::AccessRecord::Scalar(types::Scalar::String),
             },
             types::AccessType {
                 indexed: true,
                 index: None,
                 wide: false,
+                dynamic: false,
                 record: types::AccessRecord::Scalar(types::Scalar::String),
             },
             types::AccessType {
                 indexed: false,
                 index: None,
                 wide: true,
+                dynamic: false,
                 record: types::AccessRecord::Scalar(types::Scalar::WString),
             },
             types::AccessType {
                 indexed: true,
                 index: Some(types::ArrayDimension { low: 0, high: 3 }),
                 wide: true,
+                dynamic: false,
                 record: types::AccessRecord::Scalar(types::Scalar::WString),
             },
         ] {
             let text = external_type_name(&program::ExternalType::Access {
                 indexed: access.indexed,
                 index: access.index,
+                dynamic: access.dynamic,
                 record: Box::new(program::ExternalType::Builtin(access.record.to_type())),
             });
             assert_eq!(
@@ -1437,6 +1466,7 @@ END M;
                 program::ExternalType::Access {
                     indexed: access.indexed,
                     index: access.index,
+                    dynamic: access.dynamic,
                     record: Box::new(program::ExternalType::Builtin(access.record.to_type(),)),
                 }
             );
@@ -1470,6 +1500,7 @@ END M;
         let ty = program::ExternalType::Access {
             indexed: true,
             index: Some(types::ArrayDimension { low: 0, high: 3 }),
+            dynamic: true,
             record: Box::new(program::ExternalType::Array {
                 low: 1,
                 high: 2,
@@ -1477,7 +1508,7 @@ END M;
             }),
         };
         let text = external_type_name(&ty);
-        assert_eq!(text, "ACCESS(0:3) ARRAY(1:2) pkg!M!Point");
+        assert_eq!(text, "ACCESS(0:3) ARRAY(1:2) pkg!M!Point DYNAMIC");
         assert_eq!(parse_external_type(&text, &definitions).unwrap(), ty);
     }
 

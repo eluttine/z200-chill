@@ -438,12 +438,16 @@ void z_record_buffer_i32(ZRecordBuffer *buffer, int32_t value);
 void z_record_buffer_i64(ZRecordBuffer *buffer, int64_t value);
 void z_record_buffer_f64(ZRecordBuffer *buffer, double value);
 void z_record_buffer_string(ZRecordBuffer *buffer, const char *value);
+void z_record_buffer_powerset(ZRecordBuffer *buffer, const ZPowerSet *value);
+void z_record_buffer_ptr(ZRecordBuffer *buffer, const void *value);
 void z_record_reader_init(ZRecordReader *reader, const void *data, int64_t len);
 int z_record_reader_u8(ZRecordReader *reader);
 int32_t z_record_reader_i32(ZRecordReader *reader);
 int64_t z_record_reader_i64(ZRecordReader *reader);
 double z_record_reader_f64(ZRecordReader *reader);
 void z_record_reader_string(ZRecordReader *reader, const char **target);
+void z_record_reader_powerset(ZRecordReader *reader, void *target);
+const void *z_record_reader_ptr(ZRecordReader *reader);
 void *z_read_record_bytes(
     ZAccess *access,
     int has_index,

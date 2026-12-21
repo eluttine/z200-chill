@@ -3795,6 +3795,7 @@ impl Generator<'_> {
                 indexed,
                 index: indexed.then_some(types::ArrayDimension { low, high }),
                 wide: false,
+                dynamic: false,
                 record: types::AccessRecord::Scalar(types::Scalar::String),
             }),
             ScalarKind::Text {

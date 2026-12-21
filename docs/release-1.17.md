@@ -7,9 +7,10 @@ Release focus: **LLVM action completeness**.
 ## Completed
 
 - Generalized association/access record modes (scalar/range, FLOAT, BOOL,
-  CHAR/WCHAR, BOOLS, fixed structures and nested string/bit-string composites,
-  fixed arrays including arrays of strings and structures) in interpreter and
-  LLVM.
+  CHAR/WCHAR, BOOLS, sets/powersets, references/rows, NULL-only PTR, assignable
+  module modes, fixed structures and nested string/bit-string/reference
+  composites, fixed arrays including arrays of strings and structures, and
+  explicit variable-length DYNAMIC records) in interpreter and LLVM.
 - Main module body as a cooperative scheduler coroutine in interpreter and
   LLVM runtime.
 - Full variant structure tuple semantics (positional/labelled tagged and

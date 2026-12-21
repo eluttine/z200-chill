@@ -698,6 +698,7 @@ impl Var {
                 indexed: false,
                 index: None,
                 wide: false,
+                dynamic: false,
                 record: types::AccessRecord::Scalar(if wide {
                     types::Scalar::WString
                 } else {
@@ -2994,7 +2995,7 @@ impl<'a> Interpreter<'a> {
     }
 
     fn encode_record_value_extended(
-        &self,
+        &mut self,
         ty: Type,
         value: &Value,
         out: &mut Vec<u8>,
@@ -3007,6 +3008,14 @@ impl<'a> Interpreter<'a> {
                 };
                 let value = i64::try_from(*value)
                     .map_err(|_| Error::coded("E0502", span, "record integer overflow"))?;
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            Type::Set(_) => {
+                let Value::Set(value) = value else {
+                    return Err(Error::coded("E0507", span, "expected set record value"));
+                };
+                let value = i64::try_from(*value)
+                    .map_err(|_| Error::coded("E0502", span, "record set overflow"))?;
                 out.extend_from_slice(&value.to_le_bytes());
             }
             Type::Float => {
@@ -3056,6 +3065,63 @@ impl<'a> Interpreter<'a> {
                 out.extend_from_slice(&(value.len() as u64).to_le_bytes());
                 out.extend_from_slice(value.as_bytes());
             }
+            Type::PowerSet(_) => {
+                let Value::PowerSet(value) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected a powerset record value",
+                    ));
+                };
+                out.extend_from_slice(&(value.len() as u64).to_le_bytes());
+                for item in value {
+                    let item = i64::try_from(*item)
+                        .map_err(|_| Error::coded("E0502", span, "record powerset overflow"))?;
+                    out.extend_from_slice(&item.to_le_bytes());
+                }
+            }
+            Type::Ref(target) | Type::Row(target) => {
+                let Value::Ref(handle) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected a reference record value",
+                    ));
+                };
+                let Some(handle) = handle else {
+                    out.push(0);
+                    return Ok(());
+                };
+                let slot = self
+                    .refs
+                    .borrow()
+                    .get(*handle)
+                    .cloned()
+                    .flatten()
+                    .ok_or_else(|| {
+                        Error::exception("EMPTY", span, "EMPTY: reference lifetime has ended")
+                    })?;
+                out.push(1);
+                let referent = self.read_slot(&slot, span)?;
+                self.encode_record_value_extended(target.ty(), &referent, out, span)?;
+            }
+            Type::Ptr => {
+                let Value::Ref(handle) = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected a reference record value",
+                    ));
+                };
+                if handle.is_some() {
+                    return Err(Error::exception(
+                        "WRITEFAIL",
+                        span,
+                        "WRITEFAIL: non-null PTR record value is not supported",
+                    ));
+                }
+                out.push(0);
+            }
             Type::Struct(id) => {
                 let Value::Struct(fields) = value else {
                     return Err(Error::coded(
@@ -3064,19 +3130,61 @@ impl<'a> Interpreter<'a> {
                         "expected structure record value",
                     ));
                 };
-                for field in &self.modes.get(id).fields {
+                let mode_fields = self
+                    .modes
+                    .get(id)
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.clone(), field.ty))
+                    .collect::<Vec<_>>();
+                for (name, ty) in mode_fields {
                     let field_value = fields
                         .iter()
-                        .find(|(name, _)| name == &field.name)
+                        .find(|(field, _)| field == &name)
                         .map(|(_, value)| value)
                         .ok_or_else(|| {
                             Error::coded(
                                 "E0507",
                                 span,
-                                format!("missing field `{}` in record value", field.name),
+                                format!("missing field `{name}` in record value"),
                             )
                         })?;
-                    self.encode_record_value_extended(field.ty, field_value, out, span)?;
+                    self.encode_record_value_extended(ty, field_value, out, span)?;
+                }
+            }
+            Type::Moreta(id) => {
+                let Value::Moreta { components, .. } = value else {
+                    return Err(Error::coded(
+                        "E0507",
+                        span,
+                        "expected a module-mode record value",
+                    ));
+                };
+                let mode_components = self
+                    .modes
+                    .get_moreta(id)
+                    .components
+                    .iter()
+                    .filter_map(|component| match component {
+                        crate::modes::MoretaComponent::Var { name, ty, .. } => {
+                            Some((name.clone(), *ty))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                for (name, ty) in mode_components {
+                    let field_value = components
+                        .iter()
+                        .find(|(field, _)| field == &name)
+                        .map(|(_, value)| value)
+                        .ok_or_else(|| {
+                            Error::coded(
+                                "E0507",
+                                span,
+                                format!("missing component `{name}` in record value"),
+                            )
+                        })?;
+                    self.encode_record_value_extended(ty, field_value, out, span)?;
                 }
             }
             Type::Array(array) => {
@@ -3109,7 +3217,7 @@ impl<'a> Interpreter<'a> {
     }
 
     fn decode_record_value_extended(
-        &self,
+        &mut self,
         ty: Type,
         bytes: &[u8],
         cursor: &mut usize,
@@ -3140,6 +3248,7 @@ impl<'a> Interpreter<'a> {
                 value: read_u64(cursor)? as i64 as i128,
                 kind: None,
             },
+            Type::Set(_) => Value::Set(read_u64(cursor)? as i64 as i128),
             Type::Float => {
                 let raw = read_u64(cursor)?;
                 Value::Float(f64::from_bits(raw))
@@ -3191,13 +3300,96 @@ impl<'a> Interpreter<'a> {
                 }
                 Value::Bits(text.to_owned())
             }
+            Type::PowerSet(_) => {
+                let count = read_u64(cursor)?;
+                let count = usize::try_from(count).map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: record powerset is too large")
+                })?;
+                if count > bytes.len().saturating_sub(*cursor) / 8 {
+                    return Err(Error::exception(
+                        "READFAIL",
+                        span,
+                        "READFAIL: record size does not match record mode",
+                    ));
+                }
+                let mut set = std::collections::BTreeSet::new();
+                for _ in 0..count {
+                    set.insert(read_u64(cursor)? as i64 as i128);
+                }
+                Value::PowerSet(set)
+            }
+            Type::Ref(target) | Type::Row(target) => {
+                let tag: [u8; 1] = take(cursor, 1)?.try_into().map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: malformed record")
+                })?;
+                match tag[0] {
+                    0 => Value::Ref(None),
+                    1 => {
+                        let referent =
+                            self.decode_record_value_extended(target.ty(), bytes, cursor, span)?;
+                        let cell = Rc::new(RefCell::new(Var::new(target.ty(), referent)));
+                        let handle = self.intern_ref(cell, false);
+                        Value::Ref(Some(handle))
+                    }
+                    _ => {
+                        return Err(Error::exception(
+                            "READFAIL",
+                            span,
+                            "READFAIL: malformed reference in record",
+                        ))
+                    }
+                }
+            }
+            Type::Ptr => {
+                let tag: [u8; 1] = take(cursor, 1)?.try_into().map_err(|_| {
+                    Error::exception("READFAIL", span, "READFAIL: malformed record")
+                })?;
+                if tag[0] != 0 {
+                    return Err(Error::exception(
+                        "READFAIL",
+                        span,
+                        "READFAIL: non-null PTR in record is not supported",
+                    ));
+                }
+                Value::Ref(None)
+            }
             Type::Struct(id) => {
                 let mut fields = Vec::new();
-                for field in &self.modes.get(id).fields {
-                    let value = self.decode_record_value_extended(field.ty, bytes, cursor, span)?;
-                    fields.push((field.name.clone(), value));
+                let mode_fields = self
+                    .modes
+                    .get(id)
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.clone(), field.ty))
+                    .collect::<Vec<_>>();
+                for (name, ty) in mode_fields {
+                    let value = self.decode_record_value_extended(ty, bytes, cursor, span)?;
+                    fields.push((name, value));
                 }
                 Value::Struct(fields)
+            }
+            Type::Moreta(id) => {
+                let mut components = Vec::new();
+                let mode_components = self
+                    .modes
+                    .get_moreta(id)
+                    .components
+                    .iter()
+                    .filter_map(|component| match component {
+                        crate::modes::MoretaComponent::Var { name, ty, .. } => {
+                            Some((name.clone(), *ty))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                for (name, ty) in mode_components {
+                    let value = self.decode_record_value_extended(ty, bytes, cursor, span)?;
+                    components.push((name, value));
+                }
+                Value::Moreta {
+                    id: id.0,
+                    components,
+                }
             }
             Type::Array(array) => {
                 let element_ty = array.element.ty();
@@ -5537,7 +5729,7 @@ impl<'a> Interpreter<'a> {
                     varying: false,
                     access: false,
                     range: None,
-                    access_wide: false,
+                    access_dynamic: false,
                     powerset: false,
                     reference: false,
                     row: false,
@@ -5592,6 +5784,18 @@ impl<'a> Interpreter<'a> {
                     ),
                 ));
             }
+            if mode.access_dynamic
+                && !crate::modes::access_record_variable_length(record, &self.modes)
+            {
+                return Err(Error::coded(
+                    "E0400",
+                    record_ref.span,
+                    format!(
+                        "DYNAMIC ACCESS record mode must be variable-length: {}",
+                        record_ty.describe()
+                    ),
+                ));
+            }
             return Ok(Type::Access(crate::types::AccessType {
                 indexed: mode.access_indexed,
                 index: mode
@@ -5601,6 +5805,7 @@ impl<'a> Interpreter<'a> {
                         high: bounds.high,
                     }),
                 wide: record.wide(),
+                dynamic: mode.access_dynamic,
                 record,
             }));
         }
@@ -5612,7 +5817,7 @@ impl<'a> Interpreter<'a> {
                 varying: mode.varying,
                 access: mode.access,
                 range: None,
-                access_wide: mode.access_wide,
+                access_dynamic: mode.access_dynamic,
                 powerset: mode.powerset,
                 reference: mode.element_reference,
                 row: mode.element_row,

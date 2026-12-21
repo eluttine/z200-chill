@@ -3152,6 +3152,63 @@ void z_record_reader_string(ZRecordReader *reader, const char **target) {
     z_record_store_string(target, text);
 }
 
+void z_record_buffer_powerset(ZRecordBuffer *buffer, const ZPowerSet *value) {
+    int64_t len = value != NULL ? (int64_t)value->len : 0;
+    z_record_buffer_i64(buffer, len);
+    for (int64_t index = 0; index < len; index++) {
+        z_record_buffer_i64(buffer, value->items[index]);
+    }
+}
+
+void z_record_buffer_ptr(ZRecordBuffer *buffer, const void *value) {
+    if (value != NULL) {
+        z_fail("WRITEFAIL", "non-null PTR record value is not supported");
+    }
+    z_record_buffer_u8(buffer, 0);
+}
+
+void z_record_reader_powerset(ZRecordReader *reader, void *target_slot) {
+    ZPowerSet *target = (ZPowerSet *)target_slot;
+    const unsigned char *length_bytes = NULL;
+    if (!z_record_reader_take(reader, 8, &length_bytes)) {
+        z_ps_drop(target);
+        return;
+    }
+    uint64_t raw = 0;
+    for (int index = 0; index < 8; index++) {
+        raw |= ((uint64_t)length_bytes[index]) << (index * 8);
+    }
+    if (raw > (uint64_t)INT64_MAX / sizeof(int64_t)) {
+        z_fail("READFAIL", "record powerset is too large");
+    }
+    int64_t count = (int64_t)raw;
+    if (count > 0 && (uint64_t)count * sizeof(int64_t) > (uint64_t)INT64_MAX) {
+        z_fail("READFAIL", "record powerset is too large");
+    }
+    if (count > 0 && reader->len > 0
+        && (uint64_t)count * sizeof(int64_t) > (uint64_t)(reader->len - reader->pos)) {
+        z_fail("READFAIL", "record size does not match record mode");
+    }
+    int64_t *items = NULL;
+    if (count > 0) {
+        items = (int64_t *)z_rc_alloc((size_t)count * sizeof(int64_t));
+        for (int64_t index = 0; index < count; index++) {
+            items[index] = z_record_reader_i64(reader);
+        }
+    }
+    z_ps_drop(target);
+    target->items = items;
+    target->len = (size_t)count;
+}
+
+const void *z_record_reader_ptr(ZRecordReader *reader) {
+    int tag = z_record_reader_u8(reader);
+    if (tag != 0) {
+        z_fail("READFAIL", "non-null PTR in record is not supported");
+    }
+    return NULL;
+}
+
 void *z_read_record_bytes(
     ZAccess *access,
     int has_index,

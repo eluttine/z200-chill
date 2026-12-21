@@ -1827,7 +1827,7 @@ impl<'a> Parser<'a> {
                 string_length: None,
                 varying: false,
                 access: false,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -1876,6 +1876,12 @@ impl<'a> Parser<'a> {
                 self.expect_rparen()?;
             }
             let record = self.parse_mode_ref()?;
+            let dynamic = if self.at_keyword(Keyword::Dynamic) {
+                self.advance();
+                true
+            } else {
+                false
+            };
             return Ok(ModeRef {
                 name: "ACCESS".to_owned(),
                 arrays: Vec::new(),
@@ -1883,7 +1889,7 @@ impl<'a> Parser<'a> {
                 varying: false,
                 access: true,
                 range: None,
-                access_wide: record.name == "WCHARS",
+                access_dynamic: dynamic,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -1917,7 +1923,7 @@ impl<'a> Parser<'a> {
                 varying: false,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: true,
                 reference: false,
                 row: false,
@@ -1978,7 +1984,7 @@ impl<'a> Parser<'a> {
                 varying: element.varying,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: element.powerset,
                 reference: false,
                 row: false,
@@ -2042,7 +2048,7 @@ impl<'a> Parser<'a> {
                 varying,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -2102,7 +2108,7 @@ impl<'a> Parser<'a> {
                 varying: true,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -2140,7 +2146,7 @@ impl<'a> Parser<'a> {
                 varying: false,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -2173,7 +2179,7 @@ impl<'a> Parser<'a> {
                 varying: false,
                 access: false,
                 range: None,
-                access_wide: false,
+                access_dynamic: false,
                 powerset: false,
                 reference: false,
                 row: false,
@@ -2218,7 +2224,7 @@ impl<'a> Parser<'a> {
             varying: false,
             access: false,
             range: None,
-            access_wide: false,
+            access_dynamic: false,
             powerset: false,
             reference: false,
             row: false,

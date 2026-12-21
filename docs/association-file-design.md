@@ -33,15 +33,24 @@ and connection semantics.
 
 `ACCESS` supports record modes beyond narrow/wide character line records:
 scalar integers/ranges, `FLOAT`, `BOOL`, `CHAR`/`WCHAR`, `BOOLS`/bounded bit
-strings, fixed structures composed of those modes and nested structures, and
-fixed arrays/multidimensional arrays of those elements. Structures and arrays
-may contain string/bit-string fields and nested composite values. Binary
-records use packed little-endian bytes for fixed scalar/range structure/array
-records and a recursive length-prefixed encoding for composite records with
-strings or bit strings; both are stored as hexadecimal line records so the same
-sequential/indexed transfer, positioning, and attribute rules apply. Scalar
-string record modes (`CHARS`, `WCHARS`, bounded/varying forms) remain line-text
-records.
+strings, named set and powerset modes, fixed structures composed of those modes
+and nested structures, assignable module modes (variable components), and fixed
+arrays/multidimensional arrays of those elements. Structures and arrays may
+contain string/bit-string fields, references/rows, `PTR` (NULL only), and
+nested composite values. References and rows encode a presence tag followed by
+the referenced value; decoding allocates a new location containing that value.
+Binary records use packed little-endian bytes for fixed scalar/range
+structure/array records and a recursive length-prefixed encoding for composite
+records with variable-length or owned fields; both are stored as hexadecimal
+line records so the same sequential/indexed transfer, positioning, and
+attribute rules apply. Scalar string record modes (`CHARS`, `WCHARS`,
+bounded/varying forms) remain line-text records.
+
+`ACCESS record-mode DYNAMIC` is accepted when the record mode is variable
+length (a varying string/bit string, or a composite containing one). Explicit
+`DYNAMIC` on a fixed record mode is rejected. Dynamic parameterized array and
+variant-structure record modes remain unsupported. Non-null `PTR` record values
+are rejected with `WRITEFAIL`; only `NULL` pointer values are transferable.
 
 ## Remaining non-goals
 
@@ -49,9 +58,10 @@ The model still does not claim:
 
 - arbitrary host file systems or devices,
 - random access outside indexed `ACCESS` modes,
-- composite record modes containing references/pointers, sets, powersets, or
-  moreta values, and non-value fields such as association, access, or text
-  modes,
+- variant-structure record modes, dynamic parameterized array/variant record
+  modes, non-null `PTR` record values, abstract/non-assignable moreta record
+  modes, and non-value fields such as association, access, event, buffer, or
+  text modes,
 - a stable cross-version runtime file-format contract.
 
 ## Rationale
@@ -72,11 +82,13 @@ Current coverage includes:
 - usage and position controls,
 - permission-sensitive readable/writeable behaviour,
 - text/access diagnostics,
-- generalized scalar/range, bit-string, structure, nested string/string-array,
-  multidimensional-array, and wide-character record modes.
+- generalized scalar/range, bit-string, set/powerset, reference/row, NULL-PTR,
+  assignable module-mode, structure, nested string/string-array,
+  multidimensional-array, wide-character, and explicit DYNAMIC record modes.
 
 ## Future extension
 
 Future file-model work beyond the documented record model should add richer
-host-file/device support and remaining reference/powerset/moreta record fields
-while preserving interpreter/LLVM parity and the existing fixtures.
+host-file/device support, variant/dynamic parameterized record modes, and
+reference graph encoding while preserving interpreter/LLVM parity and the
+existing fixtures.

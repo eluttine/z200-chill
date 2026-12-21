@@ -958,6 +958,7 @@ fn substitute_mode(
     mode.powerset = actual.powerset || mode.powerset;
     mode.access_indexed = actual.access_indexed || mode.access_indexed;
     mode.access_index = actual.access_index.or(mode.access_index);
+    mode.access_dynamic = actual.access_dynamic || mode.access_dynamic;
     Ok(())
 }
 

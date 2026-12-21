@@ -575,9 +575,15 @@ pub fn access_record_byte_copyable(record: crate::types::AccessRecord, modes: &M
         ),
         crate::types::AccessRecord::Range { .. } => true,
         crate::types::AccessRecord::Struct(id) => {
-            let mut visiting = HashSet::new();
+            let mut visiting = RecordVisiting::default();
             byte_copyable_struct(id, modes, &mut visiting)
         }
+        crate::types::AccessRecord::Set(_)
+        | crate::types::AccessRecord::PowerSet(_)
+        | crate::types::AccessRecord::Moreta(_)
+        | crate::types::AccessRecord::Ref(_)
+        | crate::types::AccessRecord::Row(_)
+        | crate::types::AccessRecord::Ptr => false,
         crate::types::AccessRecord::Array { element, .. }
         | crate::types::AccessRecord::MultiArray { element, .. } => {
             access_record_element_byte_copyable(element, modes)
@@ -600,14 +606,26 @@ fn access_record_element_byte_copyable(
         ),
         crate::types::AccessRecordElement::Range { .. } => true,
         crate::types::AccessRecordElement::Struct(id) => {
-            let mut visiting = HashSet::new();
+            let mut visiting = RecordVisiting::default();
             byte_copyable_struct(id, modes, &mut visiting)
         }
+        crate::types::AccessRecordElement::Set(_)
+        | crate::types::AccessRecordElement::PowerSet(_)
+        | crate::types::AccessRecordElement::Moreta(_)
+        | crate::types::AccessRecordElement::Ref(_)
+        | crate::types::AccessRecordElement::Row(_)
+        | crate::types::AccessRecordElement::Ptr => false,
     }
 }
 
-fn byte_copyable_struct(id: ModeId, modes: &ModeTable, visiting: &mut HashSet<ModeId>) -> bool {
-    if !visiting.insert(id) {
+#[derive(Default)]
+struct RecordVisiting {
+    structs: HashSet<ModeId>,
+    moretas: HashSet<crate::types::MoretaId>,
+}
+
+fn byte_copyable_struct(id: ModeId, modes: &ModeTable, visiting: &mut RecordVisiting) -> bool {
+    if !visiting.structs.insert(id) {
         return false;
     }
     let mode = modes.get(id);
@@ -616,11 +634,11 @@ fn byte_copyable_struct(id: ModeId, modes: &ModeTable, visiting: &mut HashSet<Mo
             .fields
             .iter()
             .all(|field| byte_copyable_type(field.ty, modes, visiting));
-    visiting.remove(&id);
+    visiting.structs.remove(&id);
     result
 }
 
-fn byte_copyable_type(ty: Type, modes: &ModeTable, visiting: &mut HashSet<ModeId>) -> bool {
+fn byte_copyable_type(ty: Type, modes: &ModeTable, visiting: &mut RecordVisiting) -> bool {
     match ty {
         Type::Int(_)
         | Type::IntLiteral
@@ -637,15 +655,21 @@ fn byte_copyable_type(ty: Type, modes: &ModeTable, visiting: &mut HashSet<ModeId
 }
 
 pub fn access_record_supported(record: crate::types::AccessRecord, modes: &ModeTable) -> bool {
+    let mut visiting = RecordVisiting::default();
     match record {
-        crate::types::AccessRecord::Scalar(_) | crate::types::AccessRecord::Range { .. } => true,
-        crate::types::AccessRecord::Struct(id) => {
-            let mut visiting = HashSet::new();
-            byte_recordable_struct(id, modes, &mut visiting)
+        crate::types::AccessRecord::Scalar(_)
+        | crate::types::AccessRecord::Range { .. }
+        | crate::types::AccessRecord::Set(_)
+        | crate::types::AccessRecord::PowerSet(_)
+        | crate::types::AccessRecord::Ptr => true,
+        crate::types::AccessRecord::Struct(id) => byte_recordable_struct(id, modes, &mut visiting),
+        crate::types::AccessRecord::Moreta(id) => byte_recordable_moreta(id, modes, &mut visiting),
+        crate::types::AccessRecord::Ref(target) | crate::types::AccessRecord::Row(target) => {
+            record_ref_target_supported(target, modes, &mut visiting)
         }
         crate::types::AccessRecord::Array { element, .. }
         | crate::types::AccessRecord::MultiArray { element, .. } => {
-            access_record_element_supported(element, modes)
+            access_record_element_supported(element, modes, &mut visiting)
         }
     }
 }
@@ -653,19 +677,55 @@ pub fn access_record_supported(record: crate::types::AccessRecord, modes: &ModeT
 fn access_record_element_supported(
     element: crate::types::AccessRecordElement,
     modes: &ModeTable,
+    visiting: &mut RecordVisiting,
 ) -> bool {
     match element {
         crate::types::AccessRecordElement::Scalar(_)
-        | crate::types::AccessRecordElement::Range { .. } => true,
+        | crate::types::AccessRecordElement::Range { .. }
+        | crate::types::AccessRecordElement::Set(_)
+        | crate::types::AccessRecordElement::PowerSet(_)
+        | crate::types::AccessRecordElement::Ptr => true,
         crate::types::AccessRecordElement::Struct(id) => {
-            let mut visiting = HashSet::new();
-            byte_recordable_struct(id, modes, &mut visiting)
+            byte_recordable_struct(id, modes, visiting)
+        }
+        crate::types::AccessRecordElement::Moreta(id) => {
+            byte_recordable_moreta(id, modes, visiting)
+        }
+        crate::types::AccessRecordElement::Ref(target)
+        | crate::types::AccessRecordElement::Row(target) => {
+            record_ref_target_supported(target, modes, visiting)
         }
     }
 }
 
-fn byte_recordable_struct(id: ModeId, modes: &ModeTable, visiting: &mut HashSet<ModeId>) -> bool {
-    if !visiting.insert(id) {
+fn record_ref_target_supported(
+    target: crate::types::AccessRecordRefTarget,
+    modes: &ModeTable,
+    visiting: &mut RecordVisiting,
+) -> bool {
+    match target {
+        crate::types::AccessRecordRefTarget::Scalar(_)
+        | crate::types::AccessRecordRefTarget::Set(_)
+        | crate::types::AccessRecordRefTarget::PowerSet(_) => true,
+        crate::types::AccessRecordRefTarget::Struct(id) => {
+            if visiting.structs.contains(&id) {
+                true
+            } else {
+                byte_recordable_struct(id, modes, visiting)
+            }
+        }
+        crate::types::AccessRecordRefTarget::Moreta(id) => {
+            if visiting.moretas.contains(&id) {
+                true
+            } else {
+                byte_recordable_moreta(id, modes, visiting)
+            }
+        }
+    }
+}
+
+fn byte_recordable_struct(id: ModeId, modes: &ModeTable, visiting: &mut RecordVisiting) -> bool {
+    if !visiting.structs.insert(id) {
         return false;
     }
     let mode = modes.get(id);
@@ -674,11 +734,66 @@ fn byte_recordable_struct(id: ModeId, modes: &ModeTable, visiting: &mut HashSet<
             .fields
             .iter()
             .all(|field| byte_recordable_type(field.ty, modes, visiting));
-    visiting.remove(&id);
+    visiting.structs.remove(&id);
     result
 }
 
-fn byte_recordable_type(ty: Type, modes: &ModeTable, visiting: &mut HashSet<ModeId>) -> bool {
+fn byte_recordable_moreta(
+    id: crate::types::MoretaId,
+    modes: &ModeTable,
+    visiting: &mut RecordVisiting,
+) -> bool {
+    if !visiting.moretas.insert(id) {
+        return false;
+    }
+    let mode = modes.get_moreta(id);
+    let result = mode.assignable
+        && !mode.abstract_mode
+        && mode.components.iter().all(|component| match component {
+            MoretaComponent::Var { ty, .. } => byte_recordable_type(*ty, modes, visiting),
+            _ => true,
+        });
+    visiting.moretas.remove(&id);
+    result
+}
+
+fn byte_recordable_ref_target(
+    target: crate::types::RefTarget,
+    modes: &ModeTable,
+    visiting: &mut RecordVisiting,
+) -> bool {
+    match target {
+        crate::types::RefTarget::Struct(id) => {
+            if visiting.structs.contains(&id) {
+                true
+            } else {
+                byte_recordable_struct(id, modes, visiting)
+            }
+        }
+        crate::types::RefTarget::Moreta(id) => {
+            if visiting.moretas.contains(&id) {
+                true
+            } else {
+                byte_recordable_moreta(id, modes, visiting)
+            }
+        }
+        crate::types::RefTarget::Array(array) => {
+            byte_recordable_type(array.element.ty(), modes, visiting)
+        }
+        crate::types::RefTarget::MultiArray(array) => {
+            byte_recordable_type(array.element.ty(), modes, visiting)
+        }
+        crate::types::RefTarget::DynamicArray { element, .. } => {
+            byte_recordable_type(element.ty(), modes, visiting)
+        }
+        crate::types::RefTarget::Text { .. }
+        | crate::types::RefTarget::Association
+        | crate::types::RefTarget::Access(_) => false,
+        other => byte_recordable_type(other.ty(), modes, visiting),
+    }
+}
+
+fn byte_recordable_type(ty: Type, modes: &ModeTable, visiting: &mut RecordVisiting) -> bool {
     match ty {
         Type::Int(_)
         | Type::IntLiteral
@@ -692,10 +807,124 @@ fn byte_recordable_type(ty: Type, modes: &ModeTable, visiting: &mut HashSet<Mode
         | Type::WString
         | Type::WBoundedString { .. }
         | Type::Bits
-        | Type::BoundedBits { .. } => true,
+        | Type::BoundedBits { .. }
+        | Type::Set(_)
+        | Type::PowerSet(_)
+        | Type::Ptr => true,
         Type::Struct(id) => byte_recordable_struct(id, modes, visiting),
+        Type::Moreta(id) => byte_recordable_moreta(id, modes, visiting),
+        Type::Ref(target) | Type::Row(target) => {
+            byte_recordable_ref_target(target, modes, visiting)
+        }
         Type::Array(array) => byte_recordable_type(array.element.ty(), modes, visiting),
         Type::MultiArray(array) => byte_recordable_type(array.element.ty(), modes, visiting),
+        _ => false,
+    }
+}
+
+pub fn access_record_variable_length(
+    record: crate::types::AccessRecord,
+    modes: &ModeTable,
+) -> bool {
+    match record {
+        crate::types::AccessRecord::Scalar(scalar) => matches!(
+            scalar,
+            crate::types::Scalar::String
+                | crate::types::Scalar::BoundedString { varying: true, .. }
+                | crate::types::Scalar::WString
+                | crate::types::Scalar::WBoundedString { varying: true, .. }
+                | crate::types::Scalar::Bits
+                | crate::types::Scalar::BoundedBits { varying: true, .. }
+        ),
+        crate::types::AccessRecord::Struct(id) => {
+            modes.get(id).variant.is_none()
+                && modes
+                    .get(id)
+                    .fields
+                    .iter()
+                    .any(|field| record_type_variable_length(field.ty, modes))
+        }
+        crate::types::AccessRecord::Array { element, .. }
+        | crate::types::AccessRecord::MultiArray { element, .. } => {
+            record_element_variable_length(element, modes)
+        }
+        crate::types::AccessRecord::Ref(target) | crate::types::AccessRecord::Row(target) => {
+            match target {
+                crate::types::AccessRecordRefTarget::Struct(id) => modes
+                    .get(id)
+                    .fields
+                    .iter()
+                    .any(|field| record_type_variable_length(field.ty, modes)),
+                crate::types::AccessRecordRefTarget::Scalar(
+                    crate::types::Scalar::String
+                    | crate::types::Scalar::BoundedString { varying: true, .. }
+                    | crate::types::Scalar::WString
+                    | crate::types::Scalar::WBoundedString { varying: true, .. }
+                    | crate::types::Scalar::Bits
+                    | crate::types::Scalar::BoundedBits { varying: true, .. },
+                ) => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn record_element_variable_length(
+    element: crate::types::AccessRecordElement,
+    modes: &ModeTable,
+) -> bool {
+    match element {
+        crate::types::AccessRecordElement::Scalar(scalar) => matches!(
+            scalar,
+            crate::types::Scalar::String
+                | crate::types::Scalar::BoundedString { varying: true, .. }
+                | crate::types::Scalar::WString
+                | crate::types::Scalar::WBoundedString { varying: true, .. }
+                | crate::types::Scalar::Bits
+                | crate::types::Scalar::BoundedBits { varying: true, .. }
+        ),
+        crate::types::AccessRecordElement::Struct(id) => modes
+            .get(id)
+            .fields
+            .iter()
+            .any(|field| record_type_variable_length(field.ty, modes)),
+        crate::types::AccessRecordElement::Ref(target)
+        | crate::types::AccessRecordElement::Row(target) => match target {
+            crate::types::AccessRecordRefTarget::Struct(id) => modes
+                .get(id)
+                .fields
+                .iter()
+                .any(|field| record_type_variable_length(field.ty, modes)),
+            crate::types::AccessRecordRefTarget::Scalar(
+                crate::types::Scalar::String
+                | crate::types::Scalar::BoundedString { varying: true, .. }
+                | crate::types::Scalar::WString
+                | crate::types::Scalar::WBoundedString { varying: true, .. }
+                | crate::types::Scalar::Bits
+                | crate::types::Scalar::BoundedBits { varying: true, .. },
+            ) => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn record_type_variable_length(ty: Type, modes: &ModeTable) -> bool {
+    match ty {
+        Type::String
+        | Type::BoundedString { varying: true, .. }
+        | Type::WString
+        | Type::WBoundedString { varying: true, .. }
+        | Type::Bits
+        | Type::BoundedBits { varying: true, .. } => true,
+        Type::Struct(id) => modes
+            .get(id)
+            .fields
+            .iter()
+            .any(|field| record_type_variable_length(field.ty, modes)),
+        Type::Array(array) => record_type_variable_length(array.element.ty(), modes),
+        Type::MultiArray(array) => record_type_variable_length(array.element.ty(), modes),
         _ => false,
     }
 }

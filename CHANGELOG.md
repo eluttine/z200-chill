@@ -5,11 +5,13 @@
 ### Added
 
 - Generalized `ACCESS` record modes beyond narrow/wide character lines:
-  scalar/range, `FLOAT`, `BOOL`, `CHAR`/`WCHAR`, `BOOLS`, fixed structures, and
-  fixed array/multidimensional-array records in interpreter and LLVM, including
-  composite records with string/bit-string fields and arrays of strings or
-  structures, with sequential/indexed `READRECORD`/`WRITERECORD` and `TEXT` line
-  compatibility.
+  scalar/range, `FLOAT`, `BOOL`, `CHAR`/`WCHAR`, `BOOLS`, sets/powersets,
+  references/rows, NULL-only `PTR`, assignable module modes, fixed structures,
+  and fixed array/multidimensional-array records in interpreter and LLVM,
+  including composite records with string/bit-string/reference/powerset/nested
+  fields, arrays of strings or structures, and explicit variable-length
+  `DYNAMIC` records, with sequential/indexed `READRECORD`/`WRITERECORD` and
+  `TEXT` line compatibility.
 - Main module body now executes as a cooperative scheduler coroutine in the
   interpreter and LLVM runtime, with scheduler-managed delays, receive waits,
   timers, `STOP` termination, and action-boundary interleaving.

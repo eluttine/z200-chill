@@ -1377,7 +1377,7 @@ impl<'a> Generator<'a> {
                                     "call void @z_record_bytes_release(ptr {})",
                                     bytes
                                 ));
-                                if llvm_ty.is_array() {
+                                if llvm_ty.is_array() || llvm_ty == LlvmType::PowerSet {
                                     return Ok(Value {
                                         repr: temp,
                                         ty: llvm_ty,
@@ -1441,7 +1441,7 @@ impl<'a> Generator<'a> {
                             self.inst(&format!("call void @z_record_buffer_init(ptr {})", buffer));
                             let value = self.expr(record_expr)?;
                             let value = self.convert(value, llvm_ty)?;
-                            let slot = if llvm_ty.is_array() {
+                            let slot = if llvm_ty.is_array() || llvm_ty == LlvmType::PowerSet {
                                 value.repr
                             } else {
                                 let slot = self.temp("record_slot");

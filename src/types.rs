@@ -226,10 +226,91 @@ pub struct PowerSetType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AccessRecordRefTarget {
+    Scalar(Scalar),
+    Struct(ModeId),
+    Set(SetId),
+    PowerSet(PowerSetType),
+    Moreta(MoretaId),
+}
+
+impl AccessRecordRefTarget {
+    pub fn from_ref_target(target: RefTarget) -> Option<Self> {
+        Some(match target {
+            RefTarget::Int(kind) => Self::Scalar(Scalar::Int(kind)),
+            RefTarget::Float => Self::Scalar(Scalar::Float),
+            RefTarget::Bool => Self::Scalar(Scalar::Bool),
+            RefTarget::Char => Self::Scalar(Scalar::Char),
+            RefTarget::String => Self::Scalar(Scalar::String),
+            RefTarget::BoundedString { length, varying } => {
+                Self::Scalar(Scalar::BoundedString { length, varying })
+            }
+            RefTarget::WChar => Self::Scalar(Scalar::WChar),
+            RefTarget::WString => Self::Scalar(Scalar::WString),
+            RefTarget::WBoundedString { length, varying } => {
+                Self::Scalar(Scalar::WBoundedString { length, varying })
+            }
+            RefTarget::Bits => Self::Scalar(Scalar::Bits),
+            RefTarget::BoundedBits { length, varying } => {
+                Self::Scalar(Scalar::BoundedBits { length, varying })
+            }
+            RefTarget::Struct(id) => Self::Struct(id),
+            RefTarget::Set(id) => Self::Set(id),
+            RefTarget::PowerSet(set) => Self::PowerSet(set),
+            RefTarget::Moreta(id) => Self::Moreta(id),
+            RefTarget::Text { .. }
+            | RefTarget::Array(_)
+            | RefTarget::MultiArray(_)
+            | RefTarget::DynamicArray { .. }
+            | RefTarget::Association
+            | RefTarget::Access(_) => return None,
+        })
+    }
+
+    pub fn to_ref_target(self) -> RefTarget {
+        match self {
+            Self::Scalar(scalar) => match scalar {
+                Scalar::Int(kind) => RefTarget::Int(kind),
+                Scalar::Float => RefTarget::Float,
+                Scalar::Bool => RefTarget::Bool,
+                Scalar::Char => RefTarget::Char,
+                Scalar::String => RefTarget::String,
+                Scalar::BoundedString { length, varying } => {
+                    RefTarget::BoundedString { length, varying }
+                }
+                Scalar::WChar => RefTarget::WChar,
+                Scalar::WString => RefTarget::WString,
+                Scalar::WBoundedString { length, varying } => {
+                    RefTarget::WBoundedString { length, varying }
+                }
+                Scalar::Bits => RefTarget::Bits,
+                Scalar::BoundedBits { length, varying } => {
+                    RefTarget::BoundedBits { length, varying }
+                }
+            },
+            Self::Struct(id) => RefTarget::Struct(id),
+            Self::Set(id) => RefTarget::Set(id),
+            Self::PowerSet(set) => RefTarget::PowerSet(set),
+            Self::Moreta(id) => RefTarget::Moreta(id),
+        }
+    }
+
+    pub fn to_type(self) -> Type {
+        self.to_ref_target().ty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccessRecordElement {
     Scalar(Scalar),
     Range { low: i128, high: i128 },
     Struct(ModeId),
+    Set(SetId),
+    PowerSet(PowerSetType),
+    Moreta(MoretaId),
+    Ref(AccessRecordRefTarget),
+    Row(AccessRecordRefTarget),
+    Ptr,
 }
 
 impl AccessRecordElement {
@@ -255,6 +336,12 @@ impl AccessRecordElement {
                 Self::Scalar(Scalar::BoundedBits { length, varying })
             }
             Type::Struct(id) => Self::Struct(id),
+            Type::Set(id) => Self::Set(id),
+            Type::PowerSet(set) => Self::PowerSet(set),
+            Type::Moreta(id) => Self::Moreta(id),
+            Type::Ref(target) => Self::Ref(AccessRecordRefTarget::from_ref_target(target)?),
+            Type::Row(target) => Self::Row(AccessRecordRefTarget::from_ref_target(target)?),
+            Type::Ptr => Self::Ptr,
             _ => return None,
         })
     }
@@ -264,6 +351,12 @@ impl AccessRecordElement {
             Self::Scalar(scalar) => Type::from_scalar(scalar),
             Self::Range { low, high } => Type::Range { low, high },
             Self::Struct(id) => Type::Struct(id),
+            Self::Set(id) => Type::Set(id),
+            Self::PowerSet(set) => Type::PowerSet(set),
+            Self::Moreta(id) => Type::Moreta(id),
+            Self::Ref(target) => Type::Ref(target.to_ref_target()),
+            Self::Row(target) => Type::Row(target.to_ref_target()),
+            Self::Ptr => Type::Ptr,
         }
     }
 }
@@ -276,6 +369,12 @@ pub enum AccessRecord {
         high: i128,
     },
     Struct(ModeId),
+    Set(SetId),
+    PowerSet(PowerSetType),
+    Moreta(MoretaId),
+    Ref(AccessRecordRefTarget),
+    Row(AccessRecordRefTarget),
+    Ptr,
     Array {
         low: i128,
         high: i128,
@@ -311,6 +410,12 @@ impl AccessRecord {
                 Self::Scalar(Scalar::BoundedBits { length, varying })
             }
             Type::Struct(id) => Self::Struct(id),
+            Type::Set(id) => Self::Set(id),
+            Type::PowerSet(set) => Self::PowerSet(set),
+            Type::Moreta(id) => Self::Moreta(id),
+            Type::Ref(target) => Self::Ref(AccessRecordRefTarget::from_ref_target(target)?),
+            Type::Row(target) => Self::Row(AccessRecordRefTarget::from_ref_target(target)?),
+            Type::Ptr => Self::Ptr,
             Type::Array(array) => Self::Array {
                 low: array.low,
                 high: array.high,
@@ -334,6 +439,12 @@ impl AccessRecord {
             Self::Scalar(scalar) => Type::from_scalar(scalar),
             Self::Range { low, high } => Type::Range { low, high },
             Self::Struct(id) => Type::Struct(id),
+            Self::Set(id) => Type::Set(id),
+            Self::PowerSet(set) => Type::PowerSet(set),
+            Self::Moreta(id) => Type::Moreta(id),
+            Self::Ref(target) => Type::Ref(target.to_ref_target()),
+            Self::Row(target) => Type::Row(target.to_ref_target()),
+            Self::Ptr => Type::Ptr,
             Self::Array { low, high, element } => Type::Array(ArrayType {
                 low,
                 high,
@@ -367,6 +478,20 @@ impl AccessRecord {
         )
     }
 
+    pub fn is_varying_string(self) -> bool {
+        matches!(
+            self,
+            Self::Scalar(
+                Scalar::String
+                    | Scalar::BoundedString { varying: true, .. }
+                    | Scalar::WString
+                    | Scalar::WBoundedString { varying: true, .. }
+                    | Scalar::Bits
+                    | Scalar::BoundedBits { varying: true, .. }
+            )
+        )
+    }
+
     pub fn wide(self) -> bool {
         matches!(
             self,
@@ -380,6 +505,7 @@ pub struct AccessType {
     pub indexed: bool,
     pub index: Option<ArrayDimension>,
     pub wide: bool,
+    pub dynamic: bool,
     pub record: AccessRecord,
 }
 
@@ -846,6 +972,7 @@ pub fn resolve_mode_ref(
                 high: bounds.high,
             }),
             wide: record.wide(),
+            dynamic: mode.access_dynamic,
             record,
         }));
     }

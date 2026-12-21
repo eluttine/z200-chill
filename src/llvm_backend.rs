@@ -191,12 +191,16 @@ declare void @z_record_buffer_i32(ptr, i32)
 declare void @z_record_buffer_i64(ptr, i64)
 declare void @z_record_buffer_f64(ptr, double)
 declare void @z_record_buffer_string(ptr, ptr)
+declare void @z_record_buffer_powerset(ptr, ptr)
+declare void @z_record_buffer_ptr(ptr, ptr)
 declare void @z_record_reader_init(ptr, ptr, i64)
 declare i32 @z_record_reader_u8(ptr)
 declare i32 @z_record_reader_i32(ptr)
 declare i64 @z_record_reader_i64(ptr)
 declare double @z_record_reader_f64(ptr)
 declare void @z_record_reader_string(ptr, ptr)
+declare void @z_record_reader_powerset(ptr, ptr)
+declare ptr @z_record_reader_ptr(ptr)
 declare ptr @z_read_record_bytes(ptr, i32, i64, i64, i64, ptr)
 declare void @z_write_record_buffer(ptr, i32, i64, ptr, i64, i64)
 declare void @z_record_bytes_release(ptr)
@@ -548,12 +552,12 @@ pub fn generate(
     }
     let mut struct_list = struct_ids.into_iter().collect::<Vec<_>>();
     struct_list.sort_by_key(|id| id.0);
+    emit_moreta_types(&mut out, modes)?;
     emit_struct_types(&mut out, modes, &struct_list)?;
     if llvm_debug_enabled() {
         emit_debug_struct_markers(&mut out, modes, &struct_list, source_map, profile);
     }
     emit_struct_drop_functions(&mut out, modes, &struct_list)?;
-    emit_moreta_types(&mut out, modes)?;
     if llvm_debug_enabled() {
         emit_debug_moreta_markers(&mut out, modes, profile);
     }
@@ -8456,7 +8460,7 @@ impl<'a> Generator<'a> {
         buffer: &str,
     ) -> Result<(), String> {
         match ty {
-            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } | Type::Set(_) => {
                 let value = self.temp("record_i64");
                 self.inst(&format!("{} = load i64, ptr {}", value, value_ptr));
                 self.inst(&format!(
@@ -8502,6 +8506,59 @@ impl<'a> Generator<'a> {
                     "call void @z_record_buffer_string(ptr {}, ptr {})",
                     buffer, value
                 ));
+            }
+            Type::PowerSet(_) => {
+                self.inst(&format!(
+                    "call void @z_record_buffer_powerset(ptr {}, ptr {})",
+                    buffer, value_ptr
+                ));
+            }
+            Type::Ptr => {
+                let value = self.temp("record_ptr");
+                self.inst(&format!("{} = load ptr, ptr {}", value, value_ptr));
+                self.inst(&format!(
+                    "call void @z_record_buffer_ptr(ptr {}, ptr {})",
+                    buffer, value
+                ));
+            }
+            Type::Ref(target) | Type::Row(target) => {
+                let value = self.temp("record_ref");
+                self.inst(&format!("{} = load ptr, ptr {}", value, value_ptr));
+                let is_null = self.temp("record_ref_null");
+                self.inst(&format!("{} = icmp eq ptr {}, null", is_null, value));
+                let some_label = self.new_label("record_ref_some");
+                let end_label = self.new_label("record_ref_end");
+                self.inst(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    is_null, end_label, some_label
+                ));
+                self.inst(&format!(
+                    "call void @z_record_buffer_u8(ptr {}, i32 0)",
+                    buffer
+                ));
+                self.inst(&format!("br label %{}", end_label));
+                self.start_block(&some_label);
+                self.inst(&format!(
+                    "call void @z_record_buffer_u8(ptr {}, i32 1)",
+                    buffer
+                ));
+                let target_ty = llvm_type(&target.ty(), self.modes)?;
+                self.record_extended_encode(&value, target_ty, target.ty(), buffer)?;
+                self.inst(&format!("br label %{}", end_label));
+                self.start_block(&end_label);
+            }
+            Type::Moreta(id) => {
+                let components = moreta_var_components(id, self.modes);
+                for (name, component_ty) in components {
+                    let (component_ptr, component_llvm) =
+                        self.field_pointer_from(value_ptr.to_owned(), LlvmType::Moreta(id), &name)?;
+                    self.record_extended_encode(
+                        &component_ptr,
+                        component_llvm,
+                        component_ty,
+                        buffer,
+                    )?;
+                }
             }
             Type::Struct(id) => {
                 let fields = self
@@ -8577,7 +8634,7 @@ impl<'a> Generator<'a> {
         ty: Type,
     ) -> Result<(), String> {
         match ty {
-            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } | Type::Set(_) => {
                 let value = self.temp("record_i64");
                 self.inst(&format!(
                     "{} = call i64 @z_record_reader_i64(ptr {})",
@@ -8646,6 +8703,77 @@ impl<'a> Generator<'a> {
                         ));
                     }
                     _ => {}
+                }
+            }
+            Type::PowerSet(_) => {
+                self.inst(&format!(
+                    "call void @z_record_reader_powerset(ptr {}, ptr {})",
+                    reader, destination
+                ));
+            }
+            Type::Ptr => {
+                let value = self.temp("record_ptr");
+                self.inst(&format!(
+                    "{} = call ptr @z_record_reader_ptr(ptr {})",
+                    value, reader
+                ));
+                self.inst(&format!("store ptr {}, ptr {}", value, destination));
+            }
+            Type::Ref(target) | Type::Row(target) => {
+                let tag = self.temp("record_ref_tag");
+                self.inst(&format!(
+                    "{} = call i32 @z_record_reader_u8(ptr {})",
+                    tag, reader
+                ));
+                let is_null = self.temp("record_ref_is_null");
+                self.inst(&format!("{} = icmp eq i32 {}, 0", is_null, tag));
+                let result_slot = self.temp("record_ref_result");
+                self.inst(&format!("{} = alloca ptr", result_slot));
+                self.inst(&format!("store ptr null, ptr {}", result_slot));
+                let some_label = self.new_label("record_ref_some");
+                let end_label = self.new_label("record_ref_end");
+                self.inst(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    is_null, end_label, some_label
+                ));
+                self.start_block(&some_label);
+                let target_ty = llvm_type(&target.ty(), self.modes)?;
+                let size_ptr = self.temp("record_ref_size_ptr");
+                self.inst(&format!(
+                    "{} = getelementptr [1 x {}], ptr null, i64 1",
+                    size_ptr,
+                    target_ty.text()
+                ));
+                let size = self.temp("record_ref_size");
+                self.inst(&format!("{} = ptrtoint ptr {} to i64", size, size_ptr));
+                let object = self.temp("record_ref_object");
+                self.inst(&format!(
+                    "{} = call ptr @calloc(i64 1, i64 {})",
+                    object, size
+                ));
+                self.check_allocation(&object, "allocation failed");
+                self.record_extended_decode(reader, &object, target_ty, target.ty())?;
+                self.inst(&format!("store ptr {}, ptr {}", object, result_slot));
+                self.inst(&format!("br label %{}", end_label));
+                self.start_block(&end_label);
+                let result = self.temp("record_ref_value");
+                self.inst(&format!("{} = load ptr, ptr {}", result, result_slot));
+                self.inst(&format!("store ptr {}, ptr {}", result, destination));
+            }
+            Type::Moreta(id) => {
+                let components = moreta_var_components(id, self.modes);
+                for (name, component_ty) in components {
+                    let (component_ptr, component_llvm) = self.field_pointer_from(
+                        destination.to_owned(),
+                        LlvmType::Moreta(id),
+                        &name,
+                    )?;
+                    self.record_extended_decode(
+                        reader,
+                        &component_ptr,
+                        component_llvm,
+                        component_ty,
+                    )?;
                 }
             }
             Type::Struct(id) => {
@@ -8728,6 +8856,23 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
+    fn copy_moreta(
+        &mut self,
+        target: &str,
+        source: &str,
+        id: crate::types::MoretaId,
+    ) -> Result<(), String> {
+        let components = moreta_var_components(id, self.modes);
+        for (name, _) in components {
+            let (target_ptr, target_ty) =
+                self.field_pointer_from(target.to_owned(), LlvmType::Moreta(id), &name)?;
+            let (source_ptr, _) =
+                self.field_pointer_from(source.to_owned(), LlvmType::Moreta(id), &name)?;
+            self.copy_value_at(&target_ptr, &source_ptr, target_ty)?;
+        }
+        Ok(())
+    }
+
     fn copy_value_at(&mut self, target: &str, source: &str, ty: LlvmType) -> Result<(), String> {
         match ty {
             LlvmType::Ptr | LlvmType::Bits => {
@@ -8736,6 +8881,13 @@ impl<'a> Generator<'a> {
                 self.string_assign(target, &value);
             }
             LlvmType::Struct(_) => self.copy_struct(target, source, ty)?,
+            LlvmType::Moreta(id) => self.copy_moreta(target, source, id)?,
+            LlvmType::PowerSet => {
+                self.inst(&format!(
+                    "call void @z_ps_assign_slot(ptr {}, ptr {})",
+                    target, source
+                ));
+            }
             LlvmType::Array(element, len) if self.array_element_owns(element)? => {
                 for index in 0..len {
                     let target_ptr = self.temp("copy_array_dst");
