@@ -1231,7 +1231,7 @@ impl<'a> Generator<'a> {
                                     ty: LlvmType::Ptr,
                                 });
                             }
-                        } else {
+                        } else if crate::modes::access_record_byte_copyable(record, self.modes) {
                             let record_ty = record.to_type();
                             let llvm_ty = llvm_type(&record_ty, self.modes)?;
                             let size = crate::modes::layout_type_size(record_ty, self.modes)
@@ -1275,6 +1275,36 @@ impl<'a> Generator<'a> {
                                     LlvmType::PowerSet => {
                                         self.ps_assign(&destination.symbol, &value)?;
                                     }
+                                    LlvmType::Struct(_) if self.type_owns(destination.ty)? => {
+                                        let source =
+                                            self.struct_value_pointer(value, destination.ty)?;
+                                        self.copy_struct(
+                                            &destination.symbol,
+                                            &source,
+                                            destination.ty,
+                                        )?;
+                                    }
+                                    LlvmType::Array(element, _)
+                                        if self.array_element_owns(element)? =>
+                                    {
+                                        let source = self.temp("record_array_value");
+                                        self.inst(&format!(
+                                            "{} = alloca {}",
+                                            source,
+                                            destination.ty.text()
+                                        ));
+                                        self.inst(&format!(
+                                            "store {} {}, ptr {}",
+                                            destination.ty.text(),
+                                            value.repr,
+                                            source
+                                        ));
+                                        self.copy_value_at(
+                                            &destination.symbol,
+                                            &source,
+                                            destination.ty,
+                                        )?;
+                                    }
                                     _ => {
                                         self.inst(&format!(
                                             "store {} {}, ptr {}",
@@ -1303,6 +1333,68 @@ impl<'a> Generator<'a> {
                                     ty: llvm_ty,
                                 });
                             }
+                        } else {
+                            let record_ty = record.to_type();
+                            let llvm_ty = llvm_type(&record_ty, self.modes)?;
+                            let len_slot = self.temp("record_len");
+                            self.inst(&format!("{} = alloca i64", len_slot));
+                            let bytes = self.temp("record_bytes");
+                            self.inst(&format!(
+                                "{} = call ptr @z_read_record_bytes(ptr {}, i32 {}, i64 {}, i64 {}, i64 {}, ptr {})",
+                                bytes, target, has_index, index_value, low, high, len_slot
+                            ));
+                            let len = self.temp("record_bytes_len");
+                            self.inst(&format!("{} = load i64, ptr {}", len, len_slot));
+                            let reader = self.temp("record_reader");
+                            self.inst(&format!("{} = alloca %ZRecordReader, align 8", reader));
+                            self.inst(&format!(
+                                "call void @z_record_reader_init(ptr {}, ptr {}, i64 {})",
+                                reader, bytes, len
+                            ));
+                            if let Some(destination) = second {
+                                self.mark_defined_name(destination);
+                                let destination = self.location(destination)?;
+                                self.record_extended_decode(
+                                    &reader,
+                                    &destination.symbol,
+                                    destination.ty,
+                                    record_ty,
+                                )?;
+                                self.inst(&format!(
+                                    "call void @z_record_bytes_release(ptr {})",
+                                    bytes
+                                ));
+                            } else {
+                                let temp = self.temp("record_value_slot");
+                                self.inst(&format!("{} = alloca {}", temp, llvm_ty.text()));
+                                self.inst(&format!(
+                                    "store {} zeroinitializer, ptr {}",
+                                    llvm_ty.text(),
+                                    temp
+                                ));
+                                self.record_extended_decode(&reader, &temp, llvm_ty, record_ty)?;
+                                self.inst(&format!(
+                                    "call void @z_record_bytes_release(ptr {})",
+                                    bytes
+                                ));
+                                if llvm_ty.is_array() {
+                                    return Ok(Value {
+                                        repr: temp,
+                                        ty: llvm_ty,
+                                    });
+                                }
+                                let loaded = self.temp("record_value");
+                                self.inst(&format!(
+                                    "{} = load {}, ptr {}",
+                                    loaded,
+                                    llvm_ty.text(),
+                                    temp
+                                ));
+                                return Ok(Value {
+                                    repr: loaded,
+                                    ty: llvm_ty,
+                                });
+                            }
                         }
                     }
                     AssociationOp::WriteRecord => {
@@ -1315,7 +1407,7 @@ impl<'a> Generator<'a> {
                                 "call void @z_write_record(ptr {}, i32 {}, i64 {}, ptr {}, i64 {}, i64 {})",
                                 target, has_index, index_value, record.repr, low, high
                             ));
-                        } else {
+                        } else if crate::modes::access_record_byte_copyable(record, self.modes) {
                             let record_ty = record.to_type();
                             let llvm_ty = llvm_type(&record_ty, self.modes)?;
                             let size = crate::modes::layout_type_size(record_ty, self.modes)
@@ -1341,6 +1433,33 @@ impl<'a> Generator<'a> {
                                 "call void @z_write_record_hex(ptr {}, i32 {}, i64 {}, ptr {}, i64 {}, i64 {}, i64 {})",
                                 target, has_index, index_value, slot, size, low, high
                             ));
+                        } else {
+                            let record_ty = record.to_type();
+                            let llvm_ty = llvm_type(&record_ty, self.modes)?;
+                            let buffer = self.temp("record_write_buffer");
+                            self.inst(&format!("{} = alloca %ZRecordBuffer, align 8", buffer));
+                            self.inst(&format!("call void @z_record_buffer_init(ptr {})", buffer));
+                            let value = self.expr(record_expr)?;
+                            let value = self.convert(value, llvm_ty)?;
+                            let slot = if llvm_ty.is_array() {
+                                value.repr
+                            } else {
+                                let slot = self.temp("record_slot");
+                                self.inst(&format!("{} = alloca {}", slot, llvm_ty.text()));
+                                self.inst(&format!(
+                                    "store {} {}, ptr {}",
+                                    llvm_ty.text(),
+                                    value.repr,
+                                    slot
+                                ));
+                                slot
+                            };
+                            self.record_extended_encode(&slot, llvm_ty, record_ty, &buffer)?;
+                            self.inst(&format!(
+                                "call void @z_write_record_buffer(ptr {}, i32 {}, i64 {}, ptr {}, i64 {}, i64 {})",
+                                target, has_index, index_value, buffer, low, high
+                            ));
+                            self.inst(&format!("call void @z_record_buffer_free(ptr {})", buffer));
                         }
                     }
                     AssociationOp::Modify => {

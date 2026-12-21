@@ -184,6 +184,22 @@ declare ptr @z_read_record(ptr, i32, i64, i64, i64)
 declare void @z_write_record(ptr, i32, i64, ptr, i64, i64)
 declare i32 @z_read_record_hex(ptr, i32, i64, i64, i64, ptr, i64)
 declare void @z_write_record_hex(ptr, i32, i64, ptr, i64, i64, i64)
+declare void @z_record_buffer_init(ptr)
+declare void @z_record_buffer_free(ptr)
+declare void @z_record_buffer_u8(ptr, i32)
+declare void @z_record_buffer_i32(ptr, i32)
+declare void @z_record_buffer_i64(ptr, i64)
+declare void @z_record_buffer_f64(ptr, double)
+declare void @z_record_buffer_string(ptr, ptr)
+declare void @z_record_reader_init(ptr, ptr, i64)
+declare i32 @z_record_reader_u8(ptr)
+declare i32 @z_record_reader_i32(ptr)
+declare i64 @z_record_reader_i64(ptr)
+declare double @z_record_reader_f64(ptr)
+declare void @z_record_reader_string(ptr, ptr)
+declare ptr @z_read_record_bytes(ptr, i32, i64, i64, i64, ptr)
+declare void @z_write_record_buffer(ptr, i32, i64, ptr, i64, i64)
+declare void @z_record_bytes_release(ptr)
 declare void @z_connect_text_ex(ptr, ptr, i32, i32, i32, i32, i64, i64, i64, i32)
 declare void @z_disconnect_text(ptr)
 declare i64 @z_text_usage(ptr)
@@ -334,6 +350,8 @@ pub fn generate(
     out.push_str("%ZEvent = type { ptr, i64, i64 }\n");
     out.push_str("%ZSignal = type { ptr, ptr }\n");
     out.push_str("%ZBuffer = type { ptr, ptr, i64, i64, ptr, ptr }\n");
+    out.push_str("%ZRecordBuffer = type { ptr, i64, i64 }\n");
+    out.push_str("%ZRecordReader = type { ptr, i64, i64 }\n");
     out.push_str("%ZReceiveEntry = type { i32, ptr }\n");
     out.push_str("%ZPSRange = type { i64, i64 }\n\n");
     out.push_str(RUNTIME_DECLARATIONS);
@@ -8428,6 +8446,267 @@ impl<'a> Generator<'a> {
         self.inst(&format!("{} = alloca {}", slot, ty.text()));
         self.inst(&format!("store {} {}, ptr {}", ty.text(), value.repr, slot));
         Ok(slot)
+    }
+
+    fn record_extended_encode(
+        &mut self,
+        value_ptr: &str,
+        _llvm_ty: LlvmType,
+        ty: Type,
+        buffer: &str,
+    ) -> Result<(), String> {
+        match ty {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => {
+                let value = self.temp("record_i64");
+                self.inst(&format!("{} = load i64, ptr {}", value, value_ptr));
+                self.inst(&format!(
+                    "call void @z_record_buffer_i64(ptr {}, i64 {})",
+                    buffer, value
+                ));
+            }
+            Type::Float => {
+                let value = self.temp("record_f64");
+                self.inst(&format!("{} = load double, ptr {}", value, value_ptr));
+                self.inst(&format!(
+                    "call void @z_record_buffer_f64(ptr {}, double {})",
+                    buffer, value
+                ));
+            }
+            Type::Bool => {
+                let value = self.temp("record_bool");
+                let extended = self.temp("record_bool_i32");
+                self.inst(&format!("{} = load i1, ptr {}", value, value_ptr));
+                self.inst(&format!("{} = zext i1 {} to i32", extended, value));
+                self.inst(&format!(
+                    "call void @z_record_buffer_u8(ptr {}, i32 {})",
+                    buffer, extended
+                ));
+            }
+            Type::Char | Type::WChar => {
+                let value = self.temp("record_char");
+                self.inst(&format!("{} = load i32, ptr {}", value, value_ptr));
+                self.inst(&format!(
+                    "call void @z_record_buffer_i32(ptr {}, i32 {})",
+                    buffer, value
+                ));
+            }
+            Type::String
+            | Type::BoundedString { .. }
+            | Type::WString
+            | Type::WBoundedString { .. }
+            | Type::Bits
+            | Type::BoundedBits { .. } => {
+                let value = self.temp("record_string");
+                self.inst(&format!("{} = load ptr, ptr {}", value, value_ptr));
+                self.inst(&format!(
+                    "call void @z_record_buffer_string(ptr {}, ptr {})",
+                    buffer, value
+                ));
+            }
+            Type::Struct(id) => {
+                let fields = self
+                    .modes
+                    .get(id)
+                    .fields
+                    .iter()
+                    .map(|field| field.name.clone())
+                    .collect::<Vec<_>>();
+                for name in fields {
+                    let (field_ptr, field_ty) =
+                        self.field_pointer_from(value_ptr.to_owned(), LlvmType::Struct(id), &name)?;
+                    let field = self
+                        .modes
+                        .get(id)
+                        .fields
+                        .iter()
+                        .find(|field| field.name == name)
+                        .ok_or_else(|| format!("llvm backend: unknown field `{name}`"))?
+                        .ty;
+                    self.record_extended_encode(&field_ptr, field_ty, field, buffer)?;
+                }
+            }
+            Type::Array(array) => {
+                let len = (array.high - array.low + 1).max(0) as usize;
+                let element_ty = array.element.ty();
+                let element_llvm = llvm_type(&element_ty, self.modes)?;
+                for index in 0..len {
+                    let element_ptr = self.temp("record_array_element");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        element_ptr,
+                        len,
+                        element_llvm.text(),
+                        value_ptr,
+                        index
+                    ));
+                    self.record_extended_encode(&element_ptr, element_llvm, element_ty, buffer)?;
+                }
+            }
+            Type::MultiArray(array) => {
+                let len = array.total_len().max(0) as usize;
+                let element_ty = array.element.ty();
+                let element_llvm = llvm_type(&element_ty, self.modes)?;
+                for index in 0..len {
+                    let element_ptr = self.temp("record_array_element");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        element_ptr,
+                        len,
+                        element_llvm.text(),
+                        value_ptr,
+                        index
+                    ));
+                    self.record_extended_encode(&element_ptr, element_llvm, element_ty, buffer)?;
+                }
+            }
+            other => {
+                return Err(format!(
+                    "llvm backend: unsupported record mode `{}`",
+                    other.describe()
+                ))
+            }
+        }
+        Ok(())
+    }
+
+    fn record_extended_decode(
+        &mut self,
+        reader: &str,
+        destination: &str,
+        _llvm_ty: LlvmType,
+        ty: Type,
+    ) -> Result<(), String> {
+        match ty {
+            Type::Int(_) | Type::IntLiteral | Type::Range { .. } => {
+                let value = self.temp("record_i64");
+                self.inst(&format!(
+                    "{} = call i64 @z_record_reader_i64(ptr {})",
+                    value, reader
+                ));
+                self.inst(&format!("store i64 {}, ptr {}", value, destination));
+            }
+            Type::Float => {
+                let value = self.temp("record_f64");
+                self.inst(&format!(
+                    "{} = call double @z_record_reader_f64(ptr {})",
+                    value, reader
+                ));
+                self.inst(&format!("store double {}, ptr {}", value, destination));
+            }
+            Type::Bool => {
+                let raw = self.temp("record_bool_raw");
+                let value = self.temp("record_bool");
+                self.inst(&format!(
+                    "{} = call i32 @z_record_reader_u8(ptr {})",
+                    raw, reader
+                ));
+                self.inst(&format!("{} = trunc i32 {} to i1", value, raw));
+                self.inst(&format!("store i1 {}, ptr {}", value, destination));
+            }
+            Type::Char | Type::WChar => {
+                let value = self.temp("record_char");
+                self.inst(&format!(
+                    "{} = call i32 @z_record_reader_i32(ptr {})",
+                    value, reader
+                ));
+                self.inst(&format!("store i32 {}, ptr {}", value, destination));
+            }
+            Type::String
+            | Type::BoundedString { .. }
+            | Type::WString
+            | Type::WBoundedString { .. }
+            | Type::Bits
+            | Type::BoundedBits { .. } => {
+                self.inst(&format!(
+                    "call void @z_record_reader_string(ptr {}, ptr {})",
+                    reader, destination
+                ));
+                match ty {
+                    Type::BoundedString { length, varying }
+                    | Type::WBoundedString { length, varying } => {
+                        let value = self.temp("record_string_value");
+                        self.inst(&format!("{} = load ptr, ptr {}", value, destination));
+                        let wide = matches!(ty, Type::WBoundedString { .. });
+                        self.inst(&format!(
+                            "call void @z_check_bounded_string(ptr {}, i64 {}, i32 {}, i32 {})",
+                            value,
+                            length,
+                            i32::from(wide),
+                            i32::from(varying)
+                        ));
+                    }
+                    Type::BoundedBits { length, varying } => {
+                        let value = self.temp("record_bits_value");
+                        self.inst(&format!("{} = load ptr, ptr {}", value, destination));
+                        self.inst(&format!(
+                            "call void @z_check_bounded_bits(ptr {}, i64 {}, i32 {})",
+                            value,
+                            length,
+                            i32::from(varying)
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            Type::Struct(id) => {
+                let fields = self
+                    .modes
+                    .get(id)
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.clone(), field.ty))
+                    .collect::<Vec<_>>();
+                for (name, field) in fields {
+                    let (field_ptr, field_ty) = self.field_pointer_from(
+                        destination.to_owned(),
+                        LlvmType::Struct(id),
+                        &name,
+                    )?;
+                    self.record_extended_decode(reader, &field_ptr, field_ty, field)?;
+                }
+            }
+            Type::Array(array) => {
+                let len = (array.high - array.low + 1).max(0) as usize;
+                let element_ty = array.element.ty();
+                let element_llvm = llvm_type(&element_ty, self.modes)?;
+                for index in 0..len {
+                    let element_ptr = self.temp("record_array_element");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        element_ptr,
+                        len,
+                        element_llvm.text(),
+                        destination,
+                        index
+                    ));
+                    self.record_extended_decode(reader, &element_ptr, element_llvm, element_ty)?;
+                }
+            }
+            Type::MultiArray(array) => {
+                let len = array.total_len().max(0) as usize;
+                let element_ty = array.element.ty();
+                let element_llvm = llvm_type(&element_ty, self.modes)?;
+                for index in 0..len {
+                    let element_ptr = self.temp("record_array_element");
+                    self.inst(&format!(
+                        "{} = getelementptr [{} x {}], ptr {}, i64 0, i64 {}",
+                        element_ptr,
+                        len,
+                        element_llvm.text(),
+                        destination,
+                        index
+                    ));
+                    self.record_extended_decode(reader, &element_ptr, element_llvm, element_ty)?;
+                }
+            }
+            other => {
+                return Err(format!(
+                    "llvm backend: unsupported record mode `{}`",
+                    other.describe()
+                ))
+            }
+        }
+        Ok(())
     }
 
     fn copy_struct(&mut self, target: &str, source: &str, ty: LlvmType) -> Result<(), String> {

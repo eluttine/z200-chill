@@ -2133,7 +2133,7 @@ impl Checker {
                 )
             })?;
             if !record.is_line_string()
-                && !crate::modes::access_record_byte_copyable(record, &self.modes)
+                && !crate::modes::access_record_supported(record, &self.modes)
             {
                 return Err(Error::coded(
                     "E0400",

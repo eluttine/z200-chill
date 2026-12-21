@@ -75,7 +75,7 @@ These require design updates before implementation:
 
 - [ ] Moreta visibility/interface rules beyond the frozen 1.0 model.
 - [x] Association attribute model, `MODIFY` mutation, connection ownership, and truncation.
-- [x] Generalized association/file record modes beyond line records (scalar, fixed structure/array; pointer-backed composites excluded).
+- [x] Generalized association/file record modes beyond line records (scalar, strings/bit strings, fixed/nested structure/array composites; reference/powerset/moreta and non-value fields excluded).
 - [ ] Scheduler fairness/priority guarantees.
 - [x] Main module body as a coroutine.
 - [ ] Additional Z.200 conformance outside the documented subset.

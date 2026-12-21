@@ -12,7 +12,7 @@ and connection semantics.
   `existing`, `readable`, `writeable`, `indexable`, `sequencible`, and
   `variable` attributes.
 - `ACCESS CHARS` / `ACCESS WCHARS` describe line-record access; generalized
-  scalar/structure/array record modes are also supported.
+  scalar/structure/string/array record modes are also supported.
 - `CONNECT`/`DISCONNECT`, usage and position controls are implemented.
 - `CONNECT` enforces association attributes, usage directions, indexable vs
   sequencible connections, the sequential `READWRITE` restriction, and
@@ -31,13 +31,17 @@ and connection semantics.
 
 ## Generalized record modes
 
-`ACCESS` supports record modes beyond narrow/wide character lines:
-scalar integers/ranges, `FLOAT`, `BOOL`, `CHAR`/`WCHAR`, fixed structures
-composed of these scalar modes, and fixed arrays/multidimensional arrays of
-those elements. Binary records are stored as hexadecimal line records so the
-same sequential/indexed transfer, positioning, and attribute rules apply.
-String record modes (`CHARS`, `WCHARS`, bounded/varying forms) remain
-line-text records.
+`ACCESS` supports record modes beyond narrow/wide character line records:
+scalar integers/ranges, `FLOAT`, `BOOL`, `CHAR`/`WCHAR`, `BOOLS`/bounded bit
+strings, fixed structures composed of those modes and nested structures, and
+fixed arrays/multidimensional arrays of those elements. Structures and arrays
+may contain string/bit-string fields and nested composite values. Binary
+records use packed little-endian bytes for fixed scalar/range structure/array
+records and a recursive length-prefixed encoding for composite records with
+strings or bit strings; both are stored as hexadecimal line records so the same
+sequential/indexed transfer, positioning, and attribute rules apply. Scalar
+string record modes (`CHARS`, `WCHARS`, bounded/varying forms) remain line-text
+records.
 
 ## Remaining non-goals
 
@@ -45,8 +49,9 @@ The model still does not claim:
 
 - arbitrary host file systems or devices,
 - random access outside indexed `ACCESS` modes,
-- composite record modes containing pointer-backed fields (strings, references,
-  associations, access, text, or moreta values),
+- composite record modes containing references/pointers, sets, powersets, or
+  moreta values, and non-value fields such as association, access, or text
+  modes,
 - a stable cross-version runtime file-format contract.
 
 ## Rationale
@@ -67,11 +72,11 @@ Current coverage includes:
 - usage and position controls,
 - permission-sensitive readable/writeable behaviour,
 - text/access diagnostics,
-- generalized scalar/range, structure, array, multidimensional-array, and
-  wide-character record modes.
+- generalized scalar/range, bit-string, structure, nested string/string-array,
+  multidimensional-array, and wide-character record modes.
 
 ## Future extension
 
 Future file-model work beyond the documented record model should add richer
-host-file/device support and pointer-backed composite records while preserving
-interpreter/LLVM parity and the existing fixtures.
+host-file/device support and remaining reference/powerset/moreta record fields
+while preserving interpreter/LLVM parity and the existing fixtures.

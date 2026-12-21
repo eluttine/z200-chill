@@ -242,6 +242,18 @@ impl AccessRecordElement {
             Type::Bool => Self::Scalar(Scalar::Bool),
             Type::Char => Self::Scalar(Scalar::Char),
             Type::WChar => Self::Scalar(Scalar::WChar),
+            Type::String => Self::Scalar(Scalar::String),
+            Type::BoundedString { length, varying } => {
+                Self::Scalar(Scalar::BoundedString { length, varying })
+            }
+            Type::WString => Self::Scalar(Scalar::WString),
+            Type::WBoundedString { length, varying } => {
+                Self::Scalar(Scalar::WBoundedString { length, varying })
+            }
+            Type::Bits => Self::Scalar(Scalar::Bits),
+            Type::BoundedBits { length, varying } => {
+                Self::Scalar(Scalar::BoundedBits { length, varying })
+            }
             Type::Struct(id) => Self::Struct(id),
             _ => return None,
         })
@@ -293,6 +305,10 @@ impl AccessRecord {
             Type::WString => Self::Scalar(Scalar::WString),
             Type::WBoundedString { length, varying } => {
                 Self::Scalar(Scalar::WBoundedString { length, varying })
+            }
+            Type::Bits => Self::Scalar(Scalar::Bits),
+            Type::BoundedBits { length, varying } => {
+                Self::Scalar(Scalar::BoundedBits { length, varying })
             }
             Type::Struct(id) => Self::Struct(id),
             Type::Array(array) => Self::Array {

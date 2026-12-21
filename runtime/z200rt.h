@@ -421,6 +421,55 @@ void z_write_record_hex(
     int64_t low,
     int64_t high
 );
+typedef struct ZRecordBuffer {
+    unsigned char *data;
+    int64_t len;
+    int64_t cap;
+} ZRecordBuffer;
+typedef struct ZRecordReader {
+    const unsigned char *data;
+    int64_t len;
+    int64_t pos;
+} ZRecordReader;
+void z_record_buffer_init(ZRecordBuffer *buffer);
+void z_record_buffer_free(ZRecordBuffer *buffer);
+void z_record_buffer_u8(ZRecordBuffer *buffer, int value);
+void z_record_buffer_i32(ZRecordBuffer *buffer, int32_t value);
+void z_record_buffer_i64(ZRecordBuffer *buffer, int64_t value);
+void z_record_buffer_f64(ZRecordBuffer *buffer, double value);
+void z_record_buffer_string(ZRecordBuffer *buffer, const char *value);
+void z_record_reader_init(ZRecordReader *reader, const void *data, int64_t len);
+int z_record_reader_u8(ZRecordReader *reader);
+int32_t z_record_reader_i32(ZRecordReader *reader);
+int64_t z_record_reader_i64(ZRecordReader *reader);
+double z_record_reader_f64(ZRecordReader *reader);
+void z_record_reader_string(ZRecordReader *reader, const char **target);
+void *z_read_record_bytes(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    int64_t *out_len
+);
+void z_write_record_bytes(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const void *record,
+    int64_t len,
+    int64_t low,
+    int64_t high
+);
+void z_write_record_buffer(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const ZRecordBuffer *buffer,
+    int64_t low,
+    int64_t high
+);
+void z_record_bytes_release(void *bytes);
 const char *z_text_view(const ZText *text);
 const char **z_text_get_record(ZText *text);
 void z_text_set_record(ZText *text, const char **record);

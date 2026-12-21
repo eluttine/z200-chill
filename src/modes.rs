@@ -635,3 +635,67 @@ fn byte_copyable_type(ty: Type, modes: &ModeTable, visiting: &mut HashSet<ModeId
         _ => false,
     }
 }
+
+pub fn access_record_supported(record: crate::types::AccessRecord, modes: &ModeTable) -> bool {
+    match record {
+        crate::types::AccessRecord::Scalar(_) | crate::types::AccessRecord::Range { .. } => true,
+        crate::types::AccessRecord::Struct(id) => {
+            let mut visiting = HashSet::new();
+            byte_recordable_struct(id, modes, &mut visiting)
+        }
+        crate::types::AccessRecord::Array { element, .. }
+        | crate::types::AccessRecord::MultiArray { element, .. } => {
+            access_record_element_supported(element, modes)
+        }
+    }
+}
+
+fn access_record_element_supported(
+    element: crate::types::AccessRecordElement,
+    modes: &ModeTable,
+) -> bool {
+    match element {
+        crate::types::AccessRecordElement::Scalar(_)
+        | crate::types::AccessRecordElement::Range { .. } => true,
+        crate::types::AccessRecordElement::Struct(id) => {
+            let mut visiting = HashSet::new();
+            byte_recordable_struct(id, modes, &mut visiting)
+        }
+    }
+}
+
+fn byte_recordable_struct(id: ModeId, modes: &ModeTable, visiting: &mut HashSet<ModeId>) -> bool {
+    if !visiting.insert(id) {
+        return false;
+    }
+    let mode = modes.get(id);
+    let result = mode.variant.is_none()
+        && mode
+            .fields
+            .iter()
+            .all(|field| byte_recordable_type(field.ty, modes, visiting));
+    visiting.remove(&id);
+    result
+}
+
+fn byte_recordable_type(ty: Type, modes: &ModeTable, visiting: &mut HashSet<ModeId>) -> bool {
+    match ty {
+        Type::Int(_)
+        | Type::IntLiteral
+        | Type::Range { .. }
+        | Type::Float
+        | Type::Bool
+        | Type::Char
+        | Type::WChar
+        | Type::String
+        | Type::BoundedString { .. }
+        | Type::WString
+        | Type::WBoundedString { .. }
+        | Type::Bits
+        | Type::BoundedBits { .. } => true,
+        Type::Struct(id) => byte_recordable_struct(id, modes, visiting),
+        Type::Array(array) => byte_recordable_type(array.element.ty(), modes, visiting),
+        Type::MultiArray(array) => byte_recordable_type(array.element.ty(), modes, visiting),
+        _ => false,
+    }
+}

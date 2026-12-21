@@ -2983,16 +2983,249 @@ void z_write_record_hex(
     int64_t low,
     int64_t high
 ) {
+    z_write_record_bytes(access, has_index, index, record, size, low, high);
+}
+
+static void z_record_buffer_reserve(ZRecordBuffer *buffer, int64_t extra) {
+    if (extra < 0 || buffer->len > INT64_MAX - extra) {
+        z_fail("WRITEFAIL", "record is too large");
+    }
+    int64_t needed = buffer->len + extra;
+    if (needed <= buffer->cap) { return; }
+    int64_t cap = buffer->cap > 0 ? buffer->cap : 32;
+    while (cap < needed) {
+        if (cap > INT64_MAX / 2) { cap = needed; break; }
+        cap *= 2;
+    }
+    unsigned char *data = (unsigned char *)realloc(buffer->data, (size_t)cap);
+    if (data == NULL) { abort(); }
+    buffer->data = data;
+    buffer->cap = cap;
+}
+
+static void z_record_buffer_bytes(ZRecordBuffer *buffer, const void *data, int64_t len) {
+    if (len == 0) { return; }
+    z_record_buffer_reserve(buffer, len);
+    memcpy(buffer->data + buffer->len, data, (size_t)len);
+    buffer->len += len;
+}
+
+void z_record_buffer_init(ZRecordBuffer *buffer) {
+    buffer->data = NULL;
+    buffer->len = 0;
+    buffer->cap = 0;
+}
+
+void z_record_buffer_free(ZRecordBuffer *buffer) {
+    free(buffer->data);
+    buffer->data = NULL;
+    buffer->len = 0;
+    buffer->cap = 0;
+}
+
+void z_record_buffer_u8(ZRecordBuffer *buffer, int value) {
+    unsigned char byte = (unsigned char)(value & 0xff);
+    z_record_buffer_bytes(buffer, &byte, 1);
+}
+
+void z_record_buffer_i32(ZRecordBuffer *buffer, int32_t value) {
+    unsigned char bytes[4];
+    uint32_t raw = (uint32_t)value;
+    for (int index = 0; index < 4; index++) {
+        bytes[index] = (unsigned char)((raw >> (index * 8)) & 0xff);
+    }
+    z_record_buffer_bytes(buffer, bytes, 4);
+}
+
+void z_record_buffer_i64(ZRecordBuffer *buffer, int64_t value) {
+    unsigned char bytes[8];
+    uint64_t raw = (uint64_t)value;
+    for (int index = 0; index < 8; index++) {
+        bytes[index] = (unsigned char)((raw >> (index * 8)) & 0xff);
+    }
+    z_record_buffer_bytes(buffer, bytes, 8);
+}
+
+void z_record_buffer_f64(ZRecordBuffer *buffer, double value) {
+    uint64_t raw = 0;
+    memcpy(&raw, &value, sizeof(raw));
+    z_record_buffer_i64(buffer, (int64_t)raw);
+}
+
+void z_record_buffer_string(ZRecordBuffer *buffer, const char *value) {
+    if (value == NULL) { value = ""; }
+    int64_t length = (int64_t)strlen(value);
+    z_record_buffer_i64(buffer, length);
+    z_record_buffer_bytes(buffer, value, length);
+}
+
+void z_record_reader_init(ZRecordReader *reader, const void *data, int64_t len) {
+    reader->data = data != NULL ? (const unsigned char *)data : (const unsigned char *)"";
+    reader->len = len > 0 ? len : 0;
+    reader->pos = 0;
+}
+
+static int z_record_reader_take(
+    ZRecordReader *reader,
+    int64_t count,
+    const unsigned char **out
+) {
+    if (count < 0) {
+        z_fail("READFAIL", "malformed binary record");
+    }
+    if (reader->len == 0) {
+        return 0;
+    }
+    if (reader->pos > reader->len || count > reader->len - reader->pos) {
+        z_fail("READFAIL", "record size does not match record mode");
+    }
+    if (out != NULL) { *out = reader->data + reader->pos; }
+    reader->pos += count;
+    return 1;
+}
+
+int z_record_reader_u8(ZRecordReader *reader) {
+    const unsigned char *bytes = NULL;
+    if (!z_record_reader_take(reader, 1, &bytes)) { return 0; }
+    return (int)bytes[0];
+}
+
+int32_t z_record_reader_i32(ZRecordReader *reader) {
+    const unsigned char *bytes = NULL;
+    if (!z_record_reader_take(reader, 4, &bytes)) { return 0; }
+    uint32_t raw = (uint32_t)bytes[0]
+        | ((uint32_t)bytes[1] << 8)
+        | ((uint32_t)bytes[2] << 16)
+        | ((uint32_t)bytes[3] << 24);
+    return (int32_t)raw;
+}
+
+int64_t z_record_reader_i64(ZRecordReader *reader) {
+    const unsigned char *bytes = NULL;
+    if (!z_record_reader_take(reader, 8, &bytes)) { return 0; }
+    uint64_t raw = 0;
+    for (int index = 0; index < 8; index++) {
+        raw |= ((uint64_t)bytes[index]) << (index * 8);
+    }
+    return (int64_t)raw;
+}
+
+double z_record_reader_f64(ZRecordReader *reader) {
+    uint64_t raw = (uint64_t)z_record_reader_i64(reader);
+    double value = 0.0;
+    memcpy(&value, &raw, sizeof(value));
+    return value;
+}
+
+static void z_record_store_string(const char **target, char *value) {
+    const char *old = *target;
+    *target = value;
+    z_string_drop(old);
+}
+
+void z_record_reader_string(ZRecordReader *reader, const char **target) {
+    const unsigned char *length_bytes = NULL;
+    if (!z_record_reader_take(reader, 8, &length_bytes)) {
+        char *empty = (char *)z_rc_alloc(1);
+        empty[0] = '\0';
+        z_record_store_string(target, empty);
+        return;
+    }
+    uint64_t raw = 0;
+    for (int index = 0; index < 8; index++) {
+        raw |= ((uint64_t)length_bytes[index]) << (index * 8);
+    }
+    if (raw > (uint64_t)INT64_MAX) {
+        z_fail("READFAIL", "record string is too long");
+    }
+    int64_t length = (int64_t)raw;
+    const unsigned char *bytes = NULL;
+    if (length > 0 && !z_record_reader_take(reader, length, &bytes)) {
+        char *empty = (char *)z_rc_alloc(1);
+        empty[0] = '\0';
+        z_record_store_string(target, empty);
+        return;
+    }
+    char *text = (char *)z_rc_alloc((size_t)length + 1);
+    if (length > 0) { memcpy(text, bytes, (size_t)length); }
+    text[length] = '\0';
+    z_record_store_string(target, text);
+}
+
+void *z_read_record_bytes(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    int64_t low,
+    int64_t high,
+    int64_t *out_len
+) {
+    const char *line = z_read_record(access, has_index, index, low, high);
+    size_t length = strlen(line);
+    if (length == 0) {
+        if (out_len != NULL) { *out_len = 0; }
+        z_rc_release((void *)line);
+        return NULL;
+    }
+    if ((length & 1u) != 0) {
+        z_rc_release((void *)line);
+        z_fail("READFAIL", "malformed binary record");
+    }
+    size_t size = length / 2;
+    unsigned char *bytes = (unsigned char *)z_rc_alloc(size + 1);
+    for (size_t position = 0; position < size; position++) {
+        int high_nibble = z_hex_nibble(line[position * 2]);
+        int low_nibble = z_hex_nibble(line[position * 2 + 1]);
+        if (high_nibble < 0 || low_nibble < 0) {
+            z_rc_release((void *)line);
+            z_rc_release((void *)bytes);
+            z_fail("READFAIL", "malformed binary record");
+        }
+        bytes[position] = (unsigned char)((high_nibble << 4) | low_nibble);
+    }
+    bytes[size] = 0;
+    if (out_len != NULL) { *out_len = (int64_t)size; }
+    z_rc_release((void *)line);
+    return bytes;
+}
+
+void z_write_record_bytes(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const void *record,
+    int64_t len,
+    int64_t low,
+    int64_t high
+) {
     static const char digits[] = "0123456789abcdef";
+    if (len < 0) { z_fail("WRITEFAIL", "record is too large"); }
     const unsigned char *bytes = (const unsigned char *)record;
-    char *line = (char *)z_rc_alloc((size_t)size * 2 + 1);
-    for (int64_t position = 0; position < size; position++) {
+    char *line = (char *)z_rc_alloc((size_t)len * 2 + 1);
+    for (int64_t position = 0; position < len; position++) {
         line[position * 2] = digits[(bytes[position] >> 4) & 0x0f];
         line[position * 2 + 1] = digits[bytes[position] & 0x0f];
     }
-    line[size * 2] = '\0';
+    line[len * 2] = '\0';
     z_write_record(access, has_index, index, line, low, high);
     z_rc_release((void *)line);
+}
+
+void z_write_record_buffer(
+    ZAccess *access,
+    int has_index,
+    int64_t index,
+    const ZRecordBuffer *buffer,
+    int64_t low,
+    int64_t high
+) {
+    z_write_record_bytes(
+        access, has_index, index, buffer->data, buffer->len, low, high
+    );
+}
+
+void z_record_bytes_release(void *bytes) {
+    z_rc_release(bytes);
 }
 
 /* --- Text locations --------------------------------------------------- */
